@@ -1,0 +1,77 @@
+// Terminal output and input: the Frontend used by the REPL and one-shot mode.
+#pragma once
+
+#include <mutex>
+#include <string>
+#include <string_view>
+
+#include "agent.hpp"
+
+namespace ax {
+
+namespace ansi {
+constexpr const char* dim = "\x1b[2m";
+constexpr const char* bold = "\x1b[1m";
+constexpr const char* reset = "\x1b[0m";
+constexpr const char* cyan = "\x1b[36m";
+constexpr const char* red = "\x1b[31m";
+constexpr const char* yellow = "\x1b[33m";
+constexpr const char* green = "\x1b[32m";
+}  // namespace ansi
+
+enum class ReadResult { Line, Eof, Interrupted };
+// Reads one line from stdin; a SIGINT returns Interrupted (and clears g_cancel).
+ReadResult read_line(std::string& out);
+// Reads a prompt: trailing-backslash continuation, and on a terminal, lines that
+// arrive together (a multi-line paste) stay one prompt.
+ReadResult read_prompt(std::string& out, class Term& term);
+// Approval prompts read only what the user types after the question: drop any
+// typed-ahead or pasted input first.
+void discard_pending_input();
+// Approvals need a person at a terminal.
+bool can_ask_user();
+
+// Thread-safe printer that tracks whether the cursor is at a line start.
+class Term {
+ public:
+  explicit Term(bool color) : color_(color) {}
+  void out(std::string_view s);
+  void style(const char* code);
+  void ensure_newline();
+  void styled(const char* code, std::string_view s);
+  // First few lines of `text`, indented under a tool call.
+  void preview(const std::string& text, bool error, int max_lines = 4);
+  bool color() const { return color_; }
+  void mark_line_start() { last_ = '\n'; }
+
+ private:
+  std::recursive_mutex mu_;
+  bool color_;
+  char last_ = '\n';
+};
+
+class TerminalFrontend : public Frontend {
+ public:
+  TerminalFrontend(Term& term, bool show_thinking) : t_(term), show_thinking_(show_thinking) {}
+
+  void block_start(const std::string& type) override;
+  void text_delta(std::string_view text) override;
+  void thinking_delta(std::string_view text) override;
+  void block_stop(const json::Value& block) override;
+  void tool_start(const std::string& id, const std::string& name, const json::Value& input) override;
+  Approval approve(const std::string& id, const std::string& name, const json::Value& input,
+                   std::string& feedback) override;
+  void tool_end(const std::string& id, const std::string& name, const json::Value& input,
+                const ToolResult& result) override;
+  void notice(Level level, const std::string& message) override;
+  void turn_end(const TurnStats& stats) override;
+
+ private:
+  Term& t_;
+  bool show_thinking_;
+  bool in_thinking_ = false;
+};
+
+std::string fmt_tokens(int64_t n);
+
+}  // namespace ax
