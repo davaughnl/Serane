@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "feedback.hpp"
 #include "http.hpp"
 #include "json.hpp"
 #include "stream.hpp"
@@ -26,6 +27,7 @@ struct Config {
   bool show_thinking = true;   // request summarized thinking
   bool fallbacks = true;       // server-side refusal fallbacks
   bool auto_compact = true;    // server-side compaction when the context gets large
+  bool feedback = true;        // syntax checks, change reports, stale/repeat notes on tool results
   bool color = true;
   std::string cwd;             // working directory for tools (defaults to the process cwd)
   std::string base_url = "https://api.anthropic.com";
@@ -101,6 +103,7 @@ class Agent {
   Usage totals_;
   int64_t context_tokens_ = 0;
   bool on_demand_used_ = false;  // history carries an on-demand compaction block
+  Feedback feedback_;
 };
 
 }  // namespace ax

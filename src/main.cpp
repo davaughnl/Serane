@@ -35,6 +35,7 @@ void usage() {
       "      --no-fallback     disable server-side refusal fallbacks\n"
       "      --no-mcp          do not start MCP servers\n"
       "      --no-compact      disable automatic server-side context compaction\n"
+      "      --no-feedback     no syntax checks, change reports or repeat notes on tool results\n"
       "      --no-color        plain output\n"
       "  -h, --help            show this help\n"
       "  -v, --version         print the version\n\n"
@@ -108,6 +109,7 @@ int main(int argc, char** argv) {
     else if (a == "--no-fallback") cfg.fallbacks = false;
     else if (a == "--no-mcp") use_mcp = false;
     else if (a == "--no-compact") cfg.auto_compact = false;
+    else if (a == "--no-feedback") cfg.feedback = false;
     else if (a == "--no-color") cfg.color = false;
     else if (a == "--") {
       for (++i; i < argc; ++i) prompt += (prompt.empty() ? "" : " ") + std::string(argv[i]);

@@ -8,8 +8,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <chrono>
 #include <cstring>
+#include <map>
 #include <set>
 #include <vector>
 #include <cstdio>
@@ -105,6 +107,88 @@ bool write_all(const fs::path& p, const std::string& data, std::string& error) {
   if (!f) { error = "write failed for " + p.string(); return false; }
   return true;
 }
+
+}  // namespace
+
+ProcResult run_process(const std::vector<std::string>& argv, const std::string& cwd, long timeout_ms,
+                       const std::atomic<bool>* cancel_flag, const EnvList& env) {
+  static const std::atomic<bool> never{false};
+  const std::atomic<bool>& cancel = cancel_flag ? *cancel_flag : never;
+  ProcResult res;
+  int fds[2];
+  if (!make_pipe(fds)) {
+    res.spawn_error = "pipe() failed";
+    return res;
+  }
+  int devnull = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  SpawnSpec spec;
+  spec.argv = argv;
+  spec.env = env;
+  spec.cwd = cwd;
+  spec.stdin_fd = devnull;
+  spec.stdout_fd = fds[1];
+  spec.stderr_fd = fds[1];
+  pid_t pid = spawn_child(spec, res.spawn_error);  // own process group: we kill the whole tree
+  if (devnull >= 0) close(devnull);
+  close(fds[1]);
+  if (pid < 0) {
+    close(fds[0]);
+    if (res.spawn_error.empty()) res.spawn_error = "spawn failed";
+    return res;
+  }
+  fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
+
+  std::string& out = res.output;
+  auto start = std::chrono::steady_clock::now();
+  bool exited = false;
+  int status = 0;
+  char buf[16384];
+
+  auto drain = [&] {
+    for (;;) {
+      ssize_t r = read(fds[0], buf, sizeof buf);
+      if (r <= 0) return r;
+      size_t room = out.size() < kMaxCapture ? kMaxCapture - out.size() : 0;
+      size_t take = static_cast<size_t>(r) < room ? static_cast<size_t>(r) : room;
+      out.append(buf, take);
+      res.dropped += static_cast<size_t>(r) - take;
+    }
+  };
+
+  for (;;) {
+    pollfd pfd{fds[0], POLLIN, 0};
+    poll(&pfd, 1, 50);
+    ssize_t r = drain();
+    if (r == 0) break;  // EOF: every writer closed
+    if (!exited && waitpid(pid, &status, WNOHANG) == pid) {
+      // Child exited; background jobs may still hold the pipe, so drain what
+      // is buffered and stop instead of waiting for EOF.
+      exited = true;
+      poll(&pfd, 1, 20);
+      drain();
+      break;
+    }
+    if (cancel.load()) { res.interrupted = true; break; }
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    if (ms > timeout_ms) { res.timed_out = true; break; }
+  }
+  close(fds[0]);
+  if (!exited) {
+    if (res.timed_out || res.interrupted) kill(-pid, SIGKILL);
+    // Output closed but the child may still run; keep honoring timeout/cancel.
+    while (waitpid(pid, &status, WNOHANG) != pid) {
+      auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+      if (!res.timed_out && ms > timeout_ms) res.timed_out = true;
+      if (!res.interrupted && cancel.load()) res.interrupted = true;
+      if (res.timed_out || res.interrupted) kill(-pid, SIGKILL);
+      usleep(20000);
+    }
+  }
+  res.code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+  return res;
+}
+
+namespace {
 
 // ---------------------------------------------------------------- tools
 
@@ -204,8 +288,6 @@ ToolResult edit_file(const Value& in, const ToolContext& ctx) {
 }
 
 ToolResult bash(const Value& in, const ToolContext& ctx) {
-  static const std::atomic<bool> never{false};
-  const std::atomic<bool>& cancel = ctx.cancel ? *ctx.cancel : never;
   ToolResult e;
   std::string cmd;
   if (!get_str(in, "command", cmd, e)) return e;
@@ -213,80 +295,16 @@ ToolResult bash(const Value& in, const ToolContext& ctx) {
   if (timeout_ms <= 0) timeout_ms = 120000;
   if (timeout_ms > 600000) timeout_ms = 600000;
 
-  int fds[2];
-  if (!make_pipe(fds)) return err("pipe() failed");
-  int devnull = open("/dev/null", O_RDONLY | O_CLOEXEC);
-  std::string spawn_error;
-  SpawnSpec spec;
-  spec.argv = {access("/bin/bash", X_OK) == 0 ? "/bin/bash" : "/bin/sh", "-c", cmd};
-  spec.cwd = ctx.cwd;
-  spec.stdin_fd = devnull;
-  spec.stdout_fd = fds[1];
-  spec.stderr_fd = fds[1];
-  pid_t pid = spawn_child(spec, spawn_error);  // own process group: we kill the whole tree
-  if (devnull >= 0) close(devnull);
-  close(fds[1]);
-  if (pid < 0) {
-    close(fds[0]);
-    return err(spawn_error);
-  }
-  fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
-
-  std::string out;
-  size_t dropped = 0;
-  auto start = std::chrono::steady_clock::now();
-  bool timed_out = false, interrupted = false, exited = false;
-  int status = 0;
-  char buf[16384];
-
-  auto drain = [&] {
-    for (;;) {
-      ssize_t r = read(fds[0], buf, sizeof buf);
-      if (r <= 0) return r;
-      size_t room = out.size() < kMaxCapture ? kMaxCapture - out.size() : 0;
-      size_t take = static_cast<size_t>(r) < room ? static_cast<size_t>(r) : room;
-      out.append(buf, take);
-      dropped += static_cast<size_t>(r) - take;
-    }
-  };
-
-  for (;;) {
-    pollfd pfd{fds[0], POLLIN, 0};
-    poll(&pfd, 1, 50);
-    ssize_t r = drain();
-    if (r == 0) break;  // EOF: every writer closed
-    if (!exited && waitpid(pid, &status, WNOHANG) == pid) {
-      // Child exited; background jobs may still hold the pipe, so drain what
-      // is buffered and stop instead of waiting for EOF.
-      exited = true;
-      poll(&pfd, 1, 20);
-      drain();
-      break;
-    }
-    if (cancel.load()) { interrupted = true; break; }
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-    if (ms > timeout_ms) { timed_out = true; break; }
-  }
-  close(fds[0]);
-  if (!exited) {
-    if (timed_out || interrupted) kill(-pid, SIGKILL);
-    // Output closed but the child may still run; keep honoring timeout/cancel.
-    while (waitpid(pid, &status, WNOHANG) != pid) {
-      auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-      if (!timed_out && ms > timeout_ms) timed_out = true;
-      if (!interrupted && cancel.load()) interrupted = true;
-      if (timed_out || interrupted) kill(-pid, SIGKILL);
-      usleep(20000);
-    }
-  }
-
-  if (dropped) out += "\n[" + std::to_string(dropped) + " more bytes not captured]";
+  ProcResult r = run_process({access("/bin/bash", X_OK) == 0 ? "/bin/bash" : "/bin/sh", "-c", cmd}, ctx.cwd,
+                             timeout_ms, ctx.cancel, is_read_only_command(cmd) ? git_safe_env() : EnvList{});
+  if (!r.spawn_error.empty()) return err(r.spawn_error);
+  std::string out = std::move(r.output);
+  if (r.dropped) out += "\n[" + std::to_string(r.dropped) + " more bytes not captured]";
   std::string text = clip(out);
   if (text.empty()) text = "(no output)";
-  if (timed_out) return err(text + "\n[command timed out after " + std::to_string(timeout_ms) + " ms]");
-  if (interrupted) return err(text + "\n[command interrupted by user]");
-  int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
-  if (code != 0) return {text + "\n[exit code: " + std::to_string(code) + "]", true};
+  if (r.timed_out) return err(text + "\n[command timed out after " + std::to_string(timeout_ms) + " ms]");
+  if (r.interrupted) return err(text + "\n[command interrupted by user]");
+  if (r.code != 0) return {text + "\n[exit code: " + std::to_string(r.code) + "]", true};
   return {text, false};
 }
 
@@ -345,6 +363,7 @@ namespace {
 std::vector<std::string> split_words(const std::string& s) {
   std::vector<std::string> out;
   std::string cur;
+  bool in_word = false;  // '' is a word even though it is empty
   char quote = 0;
   for (char c : s) {
     if (quote) {
@@ -352,13 +371,16 @@ std::vector<std::string> split_words(const std::string& s) {
       else cur.push_back(c);
     } else if (c == '\'' || c == '"') {
       quote = c;
+      in_word = true;
     } else if (c == ' ' || c == '\t') {
-      if (!cur.empty()) out.push_back(std::move(cur)), cur.clear();
+      if (in_word) out.push_back(std::move(cur)), cur.clear();
+      in_word = false;
     } else {
       cur.push_back(c);
+      in_word = true;
     }
   }
-  if (!cur.empty()) out.push_back(std::move(cur));
+  if (in_word) out.push_back(std::move(cur));
   return out;
 }
 
@@ -370,7 +392,7 @@ bool is_simple(const std::string& cmd, bool allow_pipes, std::vector<std::string
   std::string cur;
   for (size_t i = 0; i < cmd.size(); ++i) {
     char c = cmd[i];
-    if (c == '\n' || c == '\r') return false;
+    if (c == '\n' || c == '\r' || c == '\0') return false;
     if (quote == '\'') {
       if (c == '\'') quote = 0;
       cur.push_back(c);
@@ -403,30 +425,141 @@ bool is_simple(const std::string& cmd, bool allow_pipes, std::vector<std::string
   return true;
 }
 
-bool has_any(const std::vector<std::string>& w, std::initializer_list<const char*> bad) {
-  for (const auto& x : w)
-    for (const char* b : bad)
-      if (x == b || (x.rfind(b, 0) == 0 && x.size() > std::strlen(b) && x[std::strlen(b)] == '=')) return true;
-  return false;
+// The options a program may be given without approval. Anything else asks, so
+// an option we don't know about can never run a program or write a file.
+struct SafeOptions {
+  // Letters allowed after a single dash. Every letter of the word must be here,
+  // including any attached value: whether -xy means "-x -y" or "-x with value y"
+  // varies by platform, and this is safe either way.
+  std::string letters;
+  std::set<std::string> words;  // allowed exactly (before any '='), e.g. "--files" or find's "-name"
+  bool any = false;             // no option of this program is risky
+};
+
+const SafeOptions* safe_options(const std::string& prog) {
+  // Left out on purpose: sort -o/-T/--compress-program, tree -o/-R/-H, file -C/-z,
+  // diff -l (runs pr), rg --pre/--hostname-bin/-z, fd -x/-X/-l, printf -v.
+  static const std::map<std::string, SafeOptions> table = [] {
+    std::map<std::string, SafeOptions> t;
+    for (const char* prog : {"ls", "pwd", "echo", "true", "type", "uname", "whoami", "id", "ps", "sw_vers"})
+      t[prog].any = true;
+    t["printf"] = {};
+    t["hostname"] = {"fs", {}};
+    t["date"] = {"uIR", {}};
+    t["cat"] = {"nbetvsuAET", {}};
+    t["head"] = {"ncqv", {"--lines", "--bytes"}};
+    t["tail"] = {"ncqvrfF", {"--lines", "--bytes"}};
+    t["wc"] = {"lwcmL", {}};
+    t["nl"] = {"abdfhilnpstvw", {}};
+    t["cut"] = {"bcdfns", {}};
+    t["tr"] = {"cCdsu", {}};
+    t["uniq"] = {"cdfisu", {}};
+    t["sort"] = {"bcdfghikMnrRstuVz", {"--reverse", "--numeric-sort", "--human-numeric-sort", "--unique", "--key",
+                                       "--field-separator", "--version-sort"}};
+    t["column"] = {"tsnc", {}};
+    t["basename"] = {"asz", {}};
+    t["dirname"] = {"z", {}};
+    t["realpath"] = {"emqsz", {}};
+    t["readlink"] = {"efmn", {}};
+    t["which"] = {"as", {}};
+    t["whereis"] = {"bms", {}};
+    t["stat"] = {"cfFlLnrstx", {"--format", "--printf"}};
+    t["du"] = {"acdghHkLmPsx", {"--max-depth", "--summarize", "--human-readable"}};
+    t["df"] = {"ahiklmPtT", {}};
+    t["file"] = {"bhiIL", {"--brief", "--mime", "--mime-type"}};
+    t["tree"] = {"aCdDfghiILnpPsu", {"--dirsfirst", "--gitignore", "--noreport", "--du", "--prune", "--filelimit"}};
+    t["cmp"] = {"bilns", {}};
+    t["diff"] = {"abBcCiNqrstuUwy", {"--brief", "--recursive", "--unified", "--color", "--ignore-all-space"}};
+    t["md5"] = {"qr", {}};
+    t["md5sum"] = t["sha256sum"] = {"bct", {}};
+    t["jq"] = {"acCejMnrsS", {"--raw-output", "--compact-output", "--slurp", "--null-input", "--exit-status",
+                              "--sort-keys", "--tab", "--arg", "--argjson"}};
+    t["grep"] = t["egrep"] = t["fgrep"] = {
+        "aABcCeEFGhHiIlLmnoPqrRsvwxy",
+        {"--include", "--exclude", "--exclude-dir", "--color", "--colour", "--line-number", "--ignore-case",
+         "--recursive", "--count", "--files-with-matches", "--files-without-match", "--only-matching",
+         "--extended-regexp", "--fixed-strings", "--perl-regexp", "--word-regexp", "--invert-match", "--max-count",
+         "--context", "--after-context", "--before-context", "--no-filename", "--with-filename", "--regexp"}};
+    t["rg"] = {
+        "aABcCeFgHiIlLmMnNopPqrsStTuUvwx",
+        {"--files", "--hidden", "--no-ignore", "--no-ignore-vcs", "--glob", "--iglob", "--type", "--type-not",
+         "--type-list", "--line-number", "--no-line-number", "--ignore-case", "--smart-case", "--case-sensitive",
+         "--word-regexp", "--invert-match", "--count", "--count-matches", "--files-with-matches",
+         "--files-without-match", "--only-matching", "--fixed-strings", "--regexp", "--context", "--after-context",
+         "--before-context", "--heading", "--no-heading", "--with-filename", "--no-filename", "--max-count",
+         "--max-depth", "--max-columns", "--multiline", "--pcre2", "--json", "--sort", "--stats", "--color",
+         "--column", "--vimgrep", "--trim", "--null", "--no-messages", "--replace"}};
+    t["fd"] = {"adeEgHiILpst",
+               {"--hidden", "--no-ignore", "--glob", "--extension", "--exclude", "--type", "--max-depth",
+                "--absolute-path", "--full-path", "--fixed-strings", "--ignore-case", "--case-sensitive"}};
+    t["find"] = {"",
+                 {"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-type",
+                  "-maxdepth", "-mindepth", "-size", "-mtime", "-mmin", "-newer", "-empty", "-perm", "-user",
+                  "-group", "-links", "-not", "-and", "-or", "-a", "-o", "-true", "-false", "-print", "-print0",
+                  "-ls", "-prune", "-quit", "-depth", "-xdev", "-mount", "-follow", "-readable", "-writable",
+                  "-executable", "-H", "-L", "-P", "-E"}};
+    // Shared by the read-only subcommands. Not here: -o, --output, -O,
+    // --open-files-in-pager, --ext-diff.
+    t["git"] = {
+        "abBcCdDeEFghHiIlLmMnpPqrsStuUvwWxzAG",
+        {"--no-pager", "--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary", "--cached",
+         "--staged", "--patch", "--no-patch", "--unified", "--color", "--no-color", "--word-diff", "--color-words",
+         "--ignore-all-space", "--ignore-space-change", "--ignore-blank-lines", "--diff-filter", "--find-renames",
+         "--merge-base", "--exit-code", "--quiet", "--check", "--oneline", "--graph", "--decorate", "--no-decorate",
+         "--all", "--branches", "--remotes", "--tags", "--format", "--pretty", "--date", "--abbrev-commit",
+         "--abbrev", "--since", "--until", "--after", "--before", "--author", "--committer", "--grep", "--follow",
+         "--first-parent", "--merges", "--no-merges", "--reverse", "--max-count", "--skip", "--not", "--short",
+         "--branch", "--show-stash", "--porcelain", "--long", "--ignored", "--untracked-files", "--others",
+         "--modified", "--deleted", "--stage", "--exclude-standard", "--full-name", "--line-number",
+         "--ignore-case", "--word-regexp", "--count", "--files-with-matches", "--extended-regexp",
+         "--fixed-strings", "--perl-regexp", "--show-toplevel", "--show-prefix", "--abbrev-ref", "--git-dir",
+         "--is-inside-work-tree", "--verify", "--symbolic-full-name", "--always", "--dirty", "--match", "--name-status",
+         "--line-porcelain", "--numbered", "--email", "--list", "--show-current"}};
+    return t;
+  }();
+  auto it = table.find(prog);
+  return it == table.end() ? nullptr : &it->second;
+}
+
+bool option_allowed(const SafeOptions& safe, const std::string& word) {
+  if (safe.any || word.size() < 2 || word[0] != '-' || word == "--") return true;
+  if (safe.words.count(word.substr(0, word.find('=')))) return true;
+  if (word[1] == '-') return false;
+  for (size_t i = 1; i < word.size(); ++i) {
+    unsigned char c = static_cast<unsigned char>(word[i]);
+    if (c >= 0x80) return false;
+    if (std::isalpha(c) && safe.letters.find(static_cast<char>(c)) == std::string::npos) return false;
+  }
+  return true;  // only allowed letters, plus digits and punctuation such as -20, -t: or -f1,2
 }
 
 bool read_only_segment(const std::vector<std::string>& w) {
   if (w.empty()) return false;
   std::string prog = w[0];
-  if (prog.find('=') != std::string::npos) return false;  // VAR=x cmd
-  if (size_t slash = prog.rfind('/'); slash != std::string::npos) prog = prog.substr(slash + 1);
-  static const std::set<std::string> plain = {
-      "ls", "pwd", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "tree", "file", "stat", "du", "df",
-      "which", "whereis", "type", "echo", "printf", "date", "uname", "whoami", "id", "hostname", "basename",
-      "dirname", "realpath", "readlink", "uniq", "cut", "tr", "diff", "cmp", "jq", "true", "nl", "column",
-      "md5", "md5sum", "shasum", "sha256sum", "sw_vers", "ps", "rg", "find", "fd", "sort", "ag"};
-  if (!plain.count(prog) && prog != "git") return false;
-  if (prog == "find" && has_any(w, {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0",
-                                     "-fprintf", "-fls"}))
-    return false;
-  if (prog == "rg" && has_any(w, {"--pre", "--pre-glob"})) return false;
-  if (prog == "fd" && has_any(w, {"-x", "--exec", "-X", "--exec-batch"})) return false;
-  if ((prog == "sort" || prog == "tree") && has_any(w, {"-o", "--output"})) return false;
+  if (size_t slash = prog.rfind('/'); slash != std::string::npos) {
+    std::string dir = prog.substr(0, slash);
+    if (dir != "/bin" && dir != "/usr/bin") return false;  // ./ls is the workspace's program, not ls
+    prog = prog.substr(slash + 1);
+  }
+  const SafeOptions* safe = safe_options(prog);
+  if (!safe) return false;
+  // Words after "--" are checked too: it may really be the value of an option before it.
+  for (size_t i = 1; i < w.size(); ++i) {
+    // find's -10k and -7 are values: none of its actions start with a digit.
+    bool find_number = prog == "find" && w[i].size() > 1 && w[i][0] == '-' &&
+                       std::isdigit(static_cast<unsigned char>(w[i][1]));
+    if (!find_number && !option_allowed(*safe, w[i])) return false;
+  }
+
+  // Programs whose plain arguments can write or change something.
+  if (prog == "uniq") {  // a second file is the output, even one named like an option
+    for (size_t i = 1; i < w.size(); ++i)
+      if ((w[i] == "--" || w[i] == "-" || w[i][0] != '-') && i + 1 != w.size()) return false;
+  }
+  if (prog == "hostname" || prog == "date") {  // a plain argument sets the name or the clock
+    for (size_t i = 1; i < w.size(); ++i)
+      if (w[i].empty() || (w[i][0] != '-' && !(prog == "date" && w[i][0] == '+'))) return false;
+  }
   if (prog == "git") {
     size_t i = 1;
     while (i < w.size() && w[i] == "--no-pager") ++i;
@@ -434,7 +567,6 @@ bool read_only_segment(const std::vector<std::string>& w) {
     const std::string& sub = w[i];
     static const std::set<std::string> git_ro = {"status", "diff", "log", "show", "blame", "ls-files", "rev-parse",
                                                  "describe", "shortlog", "grep", "ls-tree", "cat-file"};
-    if (has_any(w, {"--output", "--ext-diff", "-o"})) return false;
     if (git_ro.count(sub)) return true;
     // Listing forms only.
     auto only = [&](std::initializer_list<const char*> ok) {
@@ -448,10 +580,101 @@ bool read_only_segment(const std::vector<std::string>& w) {
     if (sub == "branch") return only({"-a", "-r", "-v", "-vv", "--list", "--show-current", "--all"});
     if (sub == "remote") return only({"-v"});
     if (sub == "tag") return only({"-l", "--list"});
-    if (sub == "stash") return i + 1 < w.size() && w[i + 1] == "list";
+    if (sub == "stash") return i + 2 == w.size() && w[i + 1] == "list";
     return false;
   }
   return true;
+}
+
+// True when bash could turn part of the command into words this parser never
+// sees. `globs` is set if there is any unquoted glob.
+bool has_hidden_words(const std::string& cmd, bool& globs) {
+  globs = false;
+  char quote = 0;
+  char word_start = 0;  // first raw character of the current word
+  for (size_t i = 0; i < cmd.size(); ++i) {
+    char c = cmd[i];
+    if (quote == '\'') {
+      if (c == quote) quote = 0;
+      continue;
+    }
+    if (quote == '"') {
+      if (c == quote) quote = 0;
+      // "foo$" is literal, but "$VAR" could become an option and "$[..]" is evaluated.
+      else if (c == '$' && (i + 1 >= cmd.size() || !std::strchr("\" |)/", cmd[i + 1]))) return true;
+      continue;
+    }
+    if (c == ' ' || c == '\t' || c == '|') {
+      word_start = 0;
+      continue;
+    }
+    // In some locales bash splits words on other blank bytes, such as 0xA0.
+    if (static_cast<unsigned char>(c) >= 0x80 || static_cast<unsigned char>(c) < 0x20) return true;
+    if (!word_start) word_start = c;
+    if (std::strchr("${()", c)) return true;  // $VAR, $'..', {a,b}, functions and subshells
+    if (c == '\'' || c == '"') {
+      quote = c;
+    } else if (c == '*' || c == '?' || c == '[') {
+      globs = true;
+      // The workspace chooses its file names: `*` can expand to --pre=x, but src/*.cpp can't.
+      if (!std::isalnum(static_cast<unsigned char>(word_start)) && !std::strchr("._/", word_start)) return true;
+    }
+  }
+  return false;
+}
+
+bool uses_git(const std::vector<std::string>& segments) {
+  for (const auto& seg : segments) {
+    std::vector<std::string> w = split_words(seg);
+    if (!w.empty() && fs::path(w[0]).filename() == "git") return true;
+  }
+  return false;
+}
+
+// Repository config keys that cannot make a read-only git command run a program.
+// Anything else needs approval. fsmonitor and hooksPath are overridden by git_safe_env().
+bool harmless_git_key(const std::string& key) {
+  static const std::set<std::string> exact = {
+      "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
+      "core.precomposeunicode", "core.symlinks", "core.autocrlf", "core.eol", "core.safecrlf", "core.longpaths",
+      "core.hookspath", "core.fsmonitor", "core.untrackedcache", "core.sparsecheckout", "core.sparsecheckoutcone",
+      "extensions.objectformat", "extensions.worktreeconfig", "extensions.refstorage", "user.name", "user.email",
+      "user.signingkey", "commit.gpgsign", "pull.rebase", "pull.ff", "push.default", "push.autosetupremote",
+      "fetch.prune", "init.defaultbranch", "lfs.repositoryformatversion"};
+  if (exact.count(key)) return true;
+  size_t first = key.find('.'), last = key.rfind('.');
+  if (first == std::string::npos || first == last) return false;
+  std::string section = key.substr(0, first), name = key.substr(last + 1);
+  if (section == "branch") return true;
+  static const std::set<std::string> remote = {"url", "pushurl", "fetch", "tagopt", "prune", "gh-resolved"};
+  return section == "remote" && remote.count(name) > 0;
+}
+
+bool git_repo_is_harmless(const std::string& cwd) {
+  const EnvList env = git_safe_env();
+  // Listing config and the index runs nothing.
+  ProcResult r = run_process({"git", "config", "--list", "--show-scope", "--name-only", "-z"}, cwd, 5000, nullptr, env);
+  if (!r.spawn_error.empty() || r.code != 0 || r.dropped) return false;
+  bool in_repo = false;
+  size_t pos = 0;
+  auto next = [&](std::string& out) {
+    size_t end = r.output.find('\0', pos);
+    if (end == std::string::npos) return false;
+    out = r.output.substr(pos, end - pos);
+    pos = end + 1;
+    return true;
+  };
+  for (std::string scope, key; next(scope);) {
+    if (!next(key)) return false;
+    if (scope == "system" || scope == "global" || scope == "command") continue;  // the user's own config
+    in_repo = true;
+    if (!harmless_git_key(key)) return false;
+  }
+  if (pos != r.output.size()) return false;
+  if (!in_repo) return true;
+  // Submodules have their own config, which status and diff would use.
+  r = run_process({"git", "ls-files", "--format=%(objectmode)", "--", ":/"}, cwd, 5000, nullptr, env);
+  return r.spawn_error.empty() && r.code == 0 && !r.dropped && r.output.find("160000") == std::string::npos;
 }
 
 }  // namespace
@@ -459,9 +682,38 @@ bool read_only_segment(const std::vector<std::string>& w) {
 bool is_read_only_command(const std::string& cmd) {
   std::vector<std::string> segments;
   if (cmd.find_first_not_of(" \t") == std::string::npos || !is_simple(cmd, true, &segments)) return false;
-  for (const auto& seg : segments)
-    if (!read_only_segment(split_words(seg))) return false;
+  bool globs = false;
+  if (has_hidden_words(cmd, globs)) return false;
+  for (const auto& seg : segments) {
+    std::vector<std::string> w = split_words(seg);
+    // One glob can become several arguments, which matters to uniq; git keeps asking for any glob.
+    if (globs && !w.empty() && (fs::path(w[0]).filename() == "uniq" || fs::path(w[0]).filename() == "git"))
+      return false;
+    if (!read_only_segment(w)) return false;
+  }
   return true;
+}
+
+bool can_auto_run(const std::string& cmd, const std::string& cwd) {
+  if (!is_read_only_command(cmd)) return false;
+  std::vector<std::string> segments;
+  is_simple(cmd, true, &segments);
+  return !uses_git(segments) || git_repo_is_harmless(cwd);
+}
+
+EnvList git_safe_env() {
+  const char* count = std::getenv("GIT_CONFIG_COUNT");  // keep any settings the user passes this way
+  int n = count ? std::atoi(count) : 0;
+  if (n < 0) n = 0;
+  auto idx = [](const char* prefix, int i) { return prefix + std::to_string(i); };
+  return {{"GIT_OPTIONAL_LOCKS", "0"},
+          {"GIT_NO_LAZY_FETCH", "1"},
+          {"GIT_ALLOW_PROTOCOL", "none"},
+          {"GIT_CONFIG_COUNT", std::to_string(n + 2)},
+          {idx("GIT_CONFIG_KEY_", n), "core.fsmonitor"},
+          {idx("GIT_CONFIG_VALUE_", n), "false"},
+          {idx("GIT_CONFIG_KEY_", n + 1), "core.hooksPath"},
+          {idx("GIT_CONFIG_VALUE_", n + 1), "/dev/null"}};
 }
 
 namespace {
@@ -469,12 +721,12 @@ namespace {
 std::vector<std::string> command_prefix(const std::string& cmd) {
   if (!is_simple(cmd, false)) return {};
   std::vector<std::string> w = split_words(cmd);
-  if (w.empty() || w[0].find('=') != std::string::npos) return {};
+  if (w.empty() || w[0].empty() || w[0].find('=') != std::string::npos) return {};
   static const std::set<std::string> multi = {"git", "npm", "pnpm", "yarn", "bun", "npx", "cargo", "go",
                                               "make", "docker", "kubectl", "brew", "pip", "pip3", "uv",
                                               "swift", "xcodebuild", "gradle", "mvn", "dotnet", "cmake", "gh"};
   std::vector<std::string> p{w[0]};
-  if (multi.count(w[0]) && w.size() > 1 && w[1][0] != '-') p.push_back(w[1]);
+  if (multi.count(w[0]) && w.size() > 1 && !w[1].empty() && w[1][0] != '-') p.push_back(w[1]);
   return p;
 }
 }  // namespace

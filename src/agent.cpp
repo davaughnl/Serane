@@ -40,6 +40,10 @@ std::string system_prompt(const std::string& cwd) {
              "- Commands run without stdin or a TTY. Do not start interactive programs.\n"
              "- Do not run destructive commands (rm -rf, git reset --hard, force pushes) unless the user "
              "asked for them.\n"
+             "- Tool results may end with [ax] notes from the harness: syntax checks after edits, files that "
+             "changed while a command ran (not necessarily because of it), files that changed since you "
+             "read them, and repeated failures. Use them as hints about where to look. They skip ignored "
+             "files, and a syntax check does not replace a build or tests.\n"
              "- Tools named mcp__<server>__<tool> come from MCP servers the user configured.\n"
              "- Be concise. Use plain text or light Markdown.\n\n"
              "Environment:\n- Working directory: ") +
@@ -62,11 +66,13 @@ std::string api_error_text(const std::string& body) {
 Agent::Agent(Config cfg, Frontend* frontend, McpManager* mcp, std::atomic<bool>* cancel)
     : cfg_(std::move(cfg)), fe_(frontend), mcp_(mcp), cancel_(cancel) {
   if (cfg_.cwd.empty()) cfg_.cwd = std::filesystem::current_path().string();
+  feedback_ = Feedback(cfg_.cwd);
   system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_.cwd)}})});
 }
 
 void Agent::clear() {
   messages_.clear();
+  feedback_.clear();
   on_demand_used_ = false;
 }
 
@@ -217,7 +223,7 @@ bool Agent::needs_approval(const std::string& name, const json::Value& input) co
   if (cfg_.yolo) return false;
   for (const auto& key : always_allow_)
     if (always_covers(key, name, input)) return false;
-  if (name == "bash") return !is_read_only_command(input["command"].as_str());
+  if (name == "bash") return !can_auto_run(input["command"].as_str(), cfg_.cwd);
   if (is_builtin_tool(name)) return tool_needs_approval(name);
   if (mcp_)
     if (const McpTool* t = mcp_->find(name)) return !t->read_only;
@@ -225,7 +231,13 @@ bool Agent::needs_approval(const std::string& name, const json::Value& input) co
 }
 
 ToolResult Agent::execute(const std::string& name, const json::Value& input) {
-  if (is_builtin_tool(name)) return run_tool(name, input, ToolContext{cfg_.cwd, cancel_});
+  if (is_builtin_tool(name)) {
+    if (!cfg_.feedback) return run_tool(name, input, ToolContext{cfg_.cwd, cancel_});
+    feedback_.before(name, input);
+    ToolResult res = run_tool(name, input, ToolContext{cfg_.cwd, cancel_});
+    feedback_.after(name, input, res, cancel_);
+    return res;
+  }
   if (mcp_ && mcp_->has_tool(name)) return mcp_->call(name, input, *cancel_);
   return {"unknown tool: " + name, true, Value()};
 }

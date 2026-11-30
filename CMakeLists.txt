@@ -23,6 +23,7 @@ add_library(axcore STATIC
   src/term_ui.cpp
   src/acp_agent.cpp
   src/acp_client.cpp
+  src/feedback.cpp
 )
 target_include_directories(axcore PUBLIC src)
 target_link_libraries(axcore PUBLIC CURL::libcurl)
