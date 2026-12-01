@@ -4,15 +4,19 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "feedback.hpp"
 #include "http.hpp"
 #include "instructions.hpp"
 #include "json.hpp"
 #include "process.hpp"
+#include "session.hpp"
 #include "stream.hpp"
 #include "tools.hpp"
 
@@ -38,6 +42,7 @@ struct Config {
   bool auto_compact = true;    // summarize earlier messages when the context gets large
   bool feedback = true;        // syntax checks, change reports and stale-file notes on tool results
   bool instructions = true;    // load AGENTS.md files
+  bool save = false;           // save conversations, so they can be resumed
   bool color = true;
   std::string cwd;             // working directory for tools (defaults to the process cwd)
   std::string base_url = "https://api.anthropic.com";
@@ -100,6 +105,21 @@ class Agent {
   // Summarizes the conversation now (on-demand compaction). Returns false on failure.
   bool compact();
 
+  // Continues a saved conversation. Call it once, before anything else, with a
+  // config for the same provider and folder.
+  // `forked` if it is a new copy of one.
+  void resume(std::unique_ptr<SessionLog> log, SavedSession saved, bool forked = false);
+  // Adds `text` to the next prompt, as a note from ax. `label` is saved, to show with the prompt.
+  void attach(std::string label, std::string text);
+  struct Attachment {
+    std::string label, text;
+  };
+  std::vector<Attachment>& attachments() { return attachments_; }  // for the next prompt
+  void add_usage(const Usage& u) { totals_ += u; }  // of an agent this one replaces
+  // The end of the model's last reply, to remind the user where they were.
+  std::string last_reply() const;
+  std::string session_id() const { return log_ ? log_->id() : ""; }  // "" if it isn't being saved
+
   Processes& processes() { return processes_; }
   Config& config() { return cfg_; }
   const Usage& totals() const { return totals_; }
@@ -124,7 +144,15 @@ class Agent {
   bool compact_earlier();
   void compact_if_needed();  // near the limit
   void forget_context();  // after the model loses sight of earlier messages
-  void undo_turn();
+  void undo_turn(std::string undone);
+  // Replaces `remove` messages from `at` with `add`. The history must only change through this
+  // and the results of a reply (see run_turn), so that the saved conversation matches.
+  // `more` is added to the record (see session.hpp).
+  void change(size_t at, size_t remove, json::Array add, json::Object more = {});
+  void push(json::Value message) { change(messages_.size(), 0, {std::move(message)}); }
+  void start_saving(const std::string& title);
+  void save(const json::Value& record, bool sync = false);
+  void check_saved_tools(const json::Array& mcp_tools);
   bool prepare_tools();  // false if cancelled while MCP servers connect
   std::string build_body(size_t count, bool compact_now);
   bool starts_with_summary() const;
@@ -154,6 +182,12 @@ class Agent {
   int64_t context_tokens_ = 0;
   int64_t compact_at_ = 0;  // next automatic compaction, in tokens
   std::string code_;     // see tagged()
+  std::unique_ptr<SessionLog> log_;
+  bool cannot_save_ = false;  // so it isn't tried again, or reported again, in this conversation
+  bool resumed_ = false;
+  std::vector<Attachment> attachments_;
+  std::string resume_note_;                    // for the next prompt
+  std::map<std::string, std::string> broken_;  // saved MCP tools that can't be called now, and why
   std::string session_;  // identifies the conversation to the provider, for caching. Not a secret, unlike code_
   std::string undone_;   // what the tools did in turns that were removed, for the next prompt
   // To undo the current turn: how many messages came before it, and those messages
@@ -164,7 +198,7 @@ class Agent {
     json::Array messages;
     int64_t context_tokens = 0;
     Instructions instructions;
-    std::string undone;
+    std::string undone, resume_note;
   } turn_;
   Feedback feedback_;
   Instructions instructions_;

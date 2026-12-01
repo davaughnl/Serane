@@ -889,6 +889,16 @@ std::vector<std::string> Processes::list() const {
   return out;
 }
 
+int Processes::last_id() const {
+  std::lock_guard<std::mutex> g(mu_);
+  return next_id_ - 1;
+}
+
+void Processes::number_after(int id) {
+  std::lock_guard<std::mutex> g(mu_);
+  next_id_ = std::max(next_id_, id + 1);
+}
+
 bool Processes::stop(int id) {
   const auto p = find(id);
   if (!p) return false;

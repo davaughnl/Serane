@@ -32,7 +32,9 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
 // The models the provider lists, one per line.
 bool list_models(const Config& cfg, std::vector<std::string>& out, std::string& error);
 
-// Every variable that holds a provider's key or address.
+// Every variable that holds a provider's key or token.
+std::vector<std::string> provider_keys();
+// Those variables and the ones that hold a provider's address.
 std::vector<std::string> provider_variables();
 
 }  // namespace ax

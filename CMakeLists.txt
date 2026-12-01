@@ -30,6 +30,8 @@ add_library(axcore STATIC
   src/responses.cpp
   src/provider.cpp
   src/chatgpt.cpp
+  src/session.cpp
+  src/history.cpp
 )
 target_include_directories(axcore PUBLIC src)
 target_link_libraries(axcore PUBLIC CURL::libcurl)
@@ -56,7 +58,7 @@ add_test(NAME core COMMAND ax_tests)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/cli_test.py $<TARGET_FILE:ax>)
-  set_tests_properties(cli PROPERTIES TIMEOUT 240)
+  set_tests_properties(cli PROPERTIES TIMEOUT 400)
   add_test(NAME providers COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/provider_test.py $<TARGET_FILE:ax>)
   set_tests_properties(providers PROPERTIES TIMEOUT 180)
 endif()

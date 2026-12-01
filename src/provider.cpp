@@ -46,11 +46,17 @@ const Provider* find_provider(const std::string& id) {
   return nullptr;
 }
 
-std::vector<std::string> provider_variables() {
+std::vector<std::string> provider_keys() {
   std::vector<std::string> out = {"ANTHROPIC_AUTH_TOKEN"};
   for (const Provider& p : providers())
-    for (const char* name : {p.key_env, p.base_env})
-      if (*name) out.push_back(name);
+    if (*p.key_env) out.push_back(p.key_env);
+  return out;
+}
+
+std::vector<std::string> provider_variables() {
+  std::vector<std::string> out = provider_keys();
+  for (const Provider& p : providers())
+    if (*p.base_env) out.push_back(p.base_env);
   return out;
 }
 

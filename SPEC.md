@@ -13,7 +13,7 @@ inside each phase; phases are roughly in build order.
 
 | Metric | Budget | Today |
 |---|---|---|
-| Binary size, stripped, macOS arm64 | **< 3 MB** (stretch: < 1 MB) | ~1.12 MB |
+| Binary size, stripped, macOS arm64 | **< 3 MB** (stretch: < 1 MB) | ~1.32 MB |
 | Cold start (`ax --version`) | < 5 ms | ~2.4 ms |
 | Peak RSS, 50-turn session | < 20 MB | ~8.5 MB (short session) |
 | Runtime dependencies | libcurl + libc++ only | ✓ |
@@ -187,7 +187,7 @@ benchmark shows it helps.
 - [x] Modes (`ask`, `yolo`) and config options (model, effort)
 - [ ] Use the client's `fs/read_text_file` / `fs/write_text_file` when offered (unsaved buffers)
 - [ ] Use the client's `terminal/*` when offered, embed terminals in tool calls
-- [ ] `session/load`, `session/list`, `session/resume` (needs Phase 2 sessions)
+- [ ] `session/load`, `session/list`, `session/resume` (sessions are saved only in the terminal so far)
 - [ ] `plan` updates from a todo tool; `available_commands_update` for slash commands
 - [ ] Images in prompts (`promptCapabilities.image`)
 
@@ -209,8 +209,40 @@ benchmark shows it helps.
 
 ## Phase 2 — sessions, context, speed proofs  ← next
 
-- [ ] Session persistence: append-only JSONL per session under `~/.ax/sessions/`;
-      `ax -c` (continue last in this folder), `ax -r` (pick), `--session <id>`
+- [x] Session persistence: append-only JSONL per session in `~/.ax/sessions/` (folder 0700, files 0600); `ax -c`
+      (continue last in this folder), `ax -r` (pick), `--session <id>`, `--no-save`. The format is in `session.hpp`
+      - Every change to the history (prompts, replies, compaction, undone turns, replaced results) is a `splice` record,
+        made by `Agent::change()`, so loading can't bring back what was removed. Tool results are the one exception:
+        they are saved one by one, and a `results` record makes them a message.
+      - The system prompt (with its date and tag code), tools and cache id are saved and sent again unchanged, because
+        thinking and the prompt cache depend on them. So built-in tools must keep accepting the inputs that saved
+        definitions describe. MCP tools that are gone, changed or new can't be called, and the user is told.
+      - A call is recorded before it runs, and synced to disk first if it may change something. After a crash, calls
+        with a result keep it, started ones have an unknown outcome, and the others didn't run. None is run again.
+      - A half-written last record is cut off. Any other damage, or another version, is an error. Tests cut a
+        conversation off after every record and partway through each one.
+      - If saving fails, the file is renamed to `.incomplete`, which works on a full disk, and ax carries on without
+        saving. Resuming tells the model that part is missing, and then any call without a result is unknown.
+      - `flock` keeps a session open in one ax at a time. Sessions stay with their folder and provider: the prompt
+        names the folder, and histories differ between APIs.
+      - After resuming, approvals, processes and the files that count as read start afresh, but process numbers aren't
+        reused. A note gives the date and says all this, and instructions are sent again.
+- [x] Chat history: `ax sessions`, `/history` and `/show`. Records mark where turns start and which are undone, so a
+      chat can be rebuilt in full after compaction. Tool output is shown as a short preview, and ax's notes and tag
+      codes are left out. Reading one takes no lock, so it works while another ax has it open
+- [x] Switching: `/resume`. The other conversation is opened first, so a failure changes nothing. Then a new `Agent`
+      takes over: processes stop, and approvals and unsent attachments are dropped
+- [x] Forking: `--fork [--at n]` and `/fork [n]`. The records up to the end of that turn are copied byte for byte, so
+      the prompt, tools and thinking stay valid, and a fork from before a compaction has the full history. The folder,
+      provider and sign-in are checked first, and the copy is checked before it gets its name, so a failure leaves
+      nothing behind. A turn in progress in another ax can't be copied, but earlier ones can
+- [x] Attaching past chats: `--attach` and `/attach`, with optional turns. They go in an `<ax-note>` (so this works
+      in sessions with older system prompts) that says they are background, not instructions. Tool output is left
+      out: it can be long, out of date, or written by someone else. So are notes, so attached chats don't nest. They
+      go with one prompt and aren't sent again if it is rejected or refused, since they may be why
+- [ ] Search across saved chats, and a tool for the model to look something up in one (with approval)
+- [ ] Undo file changes when forking (needs F5 checkpoints)
+- [ ] Delete old sessions: a command, and a limit on age or size
 - [x] Context management: on-demand compaction only (beta `compact-2026-09-04`), since threshold compaction can't
       run once the history has an on-demand summary. At about 150K tokens, or if a request turns out to be too
       long, ax summarizes everything before the model's latest reply. That is exactly what an earlier request
@@ -301,10 +333,21 @@ benchmark shows it helps.
 - [x] "Always" remembers the exact command, except for `git add …` and `git commit …`. Other programs'
       arguments can run code (`bash -c`, `npm test --script-shell`, `go test -exec`). Chained commands can't
       be remembered.
+- [x] For `write_file` and `edit_file`, "always" covers that tool on ordinary files in the workspace, checked again
+      for each call (`ordinary_write`). Links are followed the way the write does (`follow_links`), so a link to a
+      missing file can't create one outside. Anything outside, hidden (`.git`, `.mcp.json`, `.vscode` …), secret,
+      hard-linked or not a regular file asks, existing or not, with no "always". So does every write if the workspace
+      contains the home folder, or is in a `.git`, `.ax` or `.gx` folder. This isn't a sandbox: another process
+      could still change a path between the check and the write.
 - [x] Reading outside the workspace (after following symlinks) or reading a file that usually holds secrets
       (`.env`, keys, `.ssh/` …) asks, for `read_file` and for auto-approved commands that name one; so do
       `jq` and `ps` forms that can print environment variables. This isn't a sandbox: `grep -r` or `git diff`
       can still show a secret file they weren't given by name.
+- [x] Child processes don't get providers' API keys. `spawn_child` removes them unless `keep_keys` is set, so a new
+      launcher is safe by default. Only `ax -a` agents and their sign-in set it. The login shell gets them as explicit
+      `env`, since startup files may check them. The user can name keys to pass on in `AX_PASS_KEYS`, and an MCP
+      server's `env` still works. Addresses (`*_BASE_URL`) and other variables are passed on. This isn't a sandbox:
+      commands run as the same user, so they can read files and ax's starting environment (`ps eww` does on macOS; `/proc` is untested).
 - [ ] Persistent permission rules with wildcards: `bash(git status*)`, `edit(src/**)`, `mcp__github__*`;
       allow / ask / deny; user + session scopes
 - [ ] Auto mode: a cheap reviewer model (e.g. Haiku) classifies risky actions, with quoted

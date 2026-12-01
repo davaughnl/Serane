@@ -14,11 +14,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+
+#include "provider.hpp"
 
 extern char** environ;
 
@@ -93,10 +96,26 @@ bool make_pipe(int fds[2]) {
 #endif
 }
 
-std::vector<std::string> build_env(const EnvList& extra) {
+// Providers' keys that child processes don't get: all but those the user names in
+// $AX_PASS_KEYS, separated by commas or spaces.
+std::vector<std::string> withheld_keys() {
+  std::vector<std::string> keys = provider_keys();
+  const char* allowed = std::getenv("AX_PASS_KEYS");
+  const std::string list = allowed ? allowed : "";
+  for (size_t pos = 0; (pos = list.find_first_not_of(", \t", pos)) != std::string::npos;) {
+    const size_t end = std::min(list.find_first_of(", \t", pos), list.size());
+    keys.erase(std::remove(keys.begin(), keys.end(), list.substr(pos, end - pos)), keys.end());
+    pos = end;
+  }
+  return keys;
+}
+
+std::vector<std::string> build_env(const EnvList& extra, bool keep_keys) {
+  const std::vector<std::string> withheld = keep_keys ? std::vector<std::string>() : withheld_keys();
   std::vector<std::string> envs;
   for (char** e = environ; e && *e; ++e) {
     std::string kv = *e;
+    if (std::find(withheld.begin(), withheld.end(), kv.substr(0, kv.find('='))) != withheld.end()) continue;
     bool overridden = false;
     for (const auto& [k, v] : extra)
       if (kv.compare(0, k.size() + 1, k + "=") == 0) overridden = true;
@@ -116,7 +135,7 @@ pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
     error = "command not found: " + spec.argv[0];
     return -1;
   }
-  std::vector<std::string> envs = build_env(spec.env);
+  std::vector<std::string> envs = build_env(spec.env, spec.keep_keys);
   std::vector<char*> cargv, cenv;
   for (const auto& a : spec.argv) cargv.push_back(const_cast<char*>(a.c_str()));
   cargv.push_back(nullptr);
@@ -198,13 +217,14 @@ pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
 }
 
 bool spawn_process(const std::vector<std::string>& argv, const EnvList& env, const std::string& cwd,
-                   Process& p, std::string& error) {
+                   Process& p, std::string& error, bool keep_keys) {
   int in[2], out[2], err[2];
   if (!make_pipe(in) || !make_pipe(out) || !make_pipe(err)) {
     error = std::string("pipe: ") + std::strerror(errno);
     return false;
   }
   SpawnSpec spec{argv, env, cwd, in[0], out[1], err[1], true};
+  spec.keep_keys = keep_keys;
   pid_t pid = spawn_child(spec, error);
   close(in[0]);
   close(out[1]);

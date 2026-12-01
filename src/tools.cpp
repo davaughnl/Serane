@@ -170,16 +170,24 @@ bool write_in_place(const fs::path& p, const std::string& data, bool regular, st
 
 }  // namespace
 
-bool write_all(const std::string& path, const std::string& data, std::string& error) {
-  // Write to the file a symlink leads to, even one that doesn't exist yet, and keep the link.
-  fs::path p = path;
+// Follows symlinks at the end of `p`, even to a file that doesn't exist yet. Approvals use this too,
+// so they check the file that would be written.
+static bool follow_links(fs::path& p) {
   std::error_code ec;
   for (int hops = 0; fs::is_symlink(fs::symlink_status(p, ec)); ++hops) {
     const fs::path to = fs::read_symlink(p, ec);
-    if (ec || hops >= 40) { error = "cannot follow the link " + path; return false; }
+    if (ec || hops >= 40) return false;
     // Not lexically_normal(): in link/.., the link has to be followed first.
     p = to.is_absolute() ? to : p.parent_path() / to;
   }
+  return true;
+}
+
+bool write_all(const std::string& path, const std::string& data, std::string& error) {
+  // Write to the file a symlink leads to, and keep the link.
+  fs::path p = path;
+  std::error_code ec;
+  if (!follow_links(p)) { error = "cannot follow the link " + path; return false; }
   auto fail = [&](const char* what) {
     error = std::string(what) + " " + p.string() + ": " + std::strerror(errno);
     return false;
@@ -554,8 +562,12 @@ bool secret_name(const fs::path& p) {
       ".env", ".envrc", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd",
       "credentials", "credentials.json", "chatgpt.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"};
   static const std::set<std::string> exts = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"};
-  for (const auto& part : p)
-    if (dirs.count(lower(part.string()))) return true;
+  std::string parent;
+  for (const auto& part : p) {
+    const std::string dir = lower(part.string());
+    if (dirs.count(dir) || (parent == ".ax" && dir == "sessions")) return true;  // saved conversations
+    parent = dir;
+  }
   const std::string name = lower(p.filename().string());
   if (files.count(name) || exts.count(fs::path(name).extension().string())) return true;
   if (name.rfind(".env.", 0) != 0) return false;
@@ -580,6 +592,40 @@ bool sensitive_path(const fs::path& p, const std::string& cwd, bool must_exist, 
   if (ec || secret_name(full) || secret_name(real)) return true;
   const auto mismatch = std::mismatch(root.begin(), root.end(), real.begin(), real.end());
   return mismatch.first != root.end();
+}
+
+// Whether "always" may cover writing to `path`: an ordinary file in cwd once symlinks are followed,
+// whether or not it exists yet. Not secrets, and nothing hidden, since hidden files often hold settings
+// that run commands (.git/hooks, .mcp.json, .vscode, .husky).
+bool ordinary_write(const std::string& path, const std::string& cwd) {
+  if (path.empty()) return false;
+  std::error_code ec;
+  const fs::path root = fs::canonical(cwd.empty() ? fs::current_path() : fs::path(cwd), ec);
+  if (ec) return false;
+  fs::path target = path;
+  if (!follow_links(target)) return false;
+  const fs::path real = fs::weakly_canonical(target, ec);
+  if (ec || secret_name(path) || secret_name(real)) return false;
+
+  auto inside = [](const fs::path& p, const fs::path& dir) {
+    return std::mismatch(dir.begin(), dir.end(), p.begin(), p.end()).first == dir.end();
+  };
+  if (!inside(real, root)) return false;
+  // Much of a home folder can run programs or hold credentials, hidden or not.
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    const fs::path h = fs::weakly_canonical(home, ec);
+    if (ec || inside(h, root)) return false;
+  }
+  for (const auto& part : real.lexically_relative(root))
+    if (part.string()[0] == '.') return false;
+  for (const auto& part : root) {  // for when ax runs in one of these
+    const std::string name = lower(part.string());
+    if (name == ".git" || name == ".ax" || name == ".gx") return false;
+  }
+
+  struct stat st {};
+  if (stat(real.c_str(), &st) != 0) return errno == ENOENT;
+  return S_ISREG(st.st_mode) && st.st_nlink == 1;  // another name for it could be anywhere
 }
 
 }  // namespace
@@ -1091,7 +1137,9 @@ EnvList git_safe_env() {
           {idx("GIT_CONFIG_VALUE_", n + 1), "/dev/null"}};
 }
 
-std::string always_key(const std::string& name, const json::Value& input) {
+std::string always_key(const std::string& name, const json::Value& input, const std::string& cwd) {
+  if (name == "write_file" || name == "edit_file")
+    return ordinary_write(tool_path(ToolContext{cwd, nullptr}, name, input), cwd) ? name : "";
   if (name == "read_file") return "read_file=" + input["path"].as_str();  // it only asks for sensitive paths
   if (name == "process" || (name == "bash" && wants_terminal(input))) return "";  // typing is never remembered
   if (name != "bash") return name;
@@ -1106,16 +1154,17 @@ std::string always_key(const std::string& name, const json::Value& input) {
   return "bash=" + cmd;
 }
 
-std::string always_label(const std::string& name, const json::Value& input) {
-  std::string key = always_key(name, input);
+std::string always_label(const std::string& name, const json::Value& input, const std::string& cwd) {
+  std::string key = always_key(name, input, cwd);
   if (key.empty()) return "";
   if (name == "read_file") return "reading this file";
+  if (name == "write_file" || name == "edit_file") return name + " on ordinary files in this folder";
   if (name != "bash") return "all " + name + " calls";
   return key.rfind("bash:", 0) == 0 ? "`" + key.substr(5) + " …` commands" : "this exact command";
 }
 
-bool always_covers(const std::string& key, const std::string& name, const json::Value& input) {
-  return !key.empty() && key == always_key(name, input);
+bool always_covers(const std::string& key, const std::string& name, const json::Value& input, const std::string& cwd) {
+  return !key.empty() && key == always_key(name, input, cwd);
 }
 
 std::string tool_path(const ToolContext& ctx, const std::string& name, const json::Value& input) {
@@ -1226,6 +1275,12 @@ std::vector<DiffLine> approval_details(const std::string& name, const Value& inp
   }
   out.insert(out.end(), diff.begin(), diff.end());
   return out;
+}
+
+std::string clip_text(const std::string& s, size_t max) {
+  if (s.size() <= max) return s;
+  while (max > 0 && (static_cast<unsigned char>(s[max]) & 0xC0) == 0x80) --max;
+  return s.substr(0, max);
 }
 
 std::string visible(std::string_view s) {

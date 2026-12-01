@@ -332,6 +332,7 @@ int run_interactive(const std::vector<std::string>& argv, const EnvList& env) {
   SpawnSpec spec;
   spec.argv = argv;
   spec.env = env;
+  spec.keep_keys = true;
   spec.new_process_group = false;
   std::string err;
   pid_t pid = spawn_child(spec, err);
@@ -406,7 +407,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   Process proc;
   std::vector<std::string> argv = *launch;
   argv[0] = expand_home(argv[0]);
-  if (!spawn_process(argv, spec->env, cwd, proc, err)) {
+  if (!spawn_process(argv, spec->env, cwd, proc, err, /*keep_keys=*/true)) {
     std::fprintf(stderr, "ax: %s\n", err.c_str());
     return 1;
   }

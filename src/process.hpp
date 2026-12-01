@@ -59,6 +59,8 @@ class Processes {
   std::vector<std::string> list() const;  // running processes, for the user
   bool stop(int id);                      // false if there is no such process
   size_t stop_all();                      // also deletes the logs; returns how many were running
+  int last_id() const;                    // the last number given out
+  void number_after(int id);              // so a number the model has already seen isn't used again
   std::string log_dir() const;            // symlinks resolved; "" until there is a log
 
  private:

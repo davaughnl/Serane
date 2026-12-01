@@ -159,7 +159,7 @@ class AcpFrontend : public Frontend {
                    std::string& feedback) override {
     feedback.clear();
     Array options{Value(Object{{"optionId", "allow"}, {"name", "Allow"}, {"kind", "allow_once"}})};
-    std::string scope = always_label(name, input);
+    std::string scope = always_label(name, input, cwd_);
     if (!scope.empty())
       options.push_back(Value(Object{{"optionId", "always"}, {"name", "Always allow " + scope + " this session"},
                                      {"kind", "allow_always"}}));

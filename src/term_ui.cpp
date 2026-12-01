@@ -183,7 +183,7 @@ Frontend::Approval TerminalFrontend::approve(const std::string&, const std::stri
     t_.styled(ansi::yellow, "  denied: approval needs a terminal (stdin is not a TTY); pass -y to allow tools\n");
     return Approval::Deny;
   }
-  std::string scope = always_label(name, input);
+  std::string scope = always_label(name, input, "");
   if (!about.empty()) t_.styled(ansi::dim, "  " + visible(about) + "\n");
   t_.diff(approval_details(name, input, ""));
   discard_pending_input();

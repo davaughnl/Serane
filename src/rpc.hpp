@@ -38,12 +38,15 @@ std::string expand_home(const std::string& path);
 
 struct SpawnSpec {
   std::vector<std::string> argv;  // argv[0] is looked up on PATH
-  EnvList env;                    // added to (or overriding) the current environment
+  EnvList env;                    // added to (or overriding) the current environment, less providers' keys
   std::string cwd;                // empty: inherit
   int stdin_fd = -1, stdout_fd = -1, stderr_fd = -1;  // -1: inherit ours
   bool new_process_group = true;
   bool new_session = false;  // no controlling terminal; also a new process group
   std::string tty;           // with new_session: the terminal to control. The fds must be open on it
+  // Also pass on providers' API keys. Only for programs that sign in with them: anything else could
+  // leak them. Without this, only the ones in `env` or named in $AX_PASS_KEYS are passed on.
+  bool keep_keys = false;
 };
 
 // The child gets fds 0-2 only (nothing else leaks), default signal handling and
@@ -57,7 +60,7 @@ bool make_pipe(int fds[2]);
 
 // Spawns argv with pipes for stdin/stdout/stderr, in its own process group.
 bool spawn_process(const std::vector<std::string>& argv, const EnvList& env, const std::string& cwd,
-                   Process& p, std::string& error);
+                   Process& p, std::string& error, bool keep_keys = false);
 // Closes stdin, waits up to grace_ms, then SIGTERM, then SIGKILL (whole group).
 void terminate_process(Process& p, int grace_ms = 1500);
 

@@ -112,6 +112,11 @@ bool load_login_env() {
   const std::string mark = "printf %s%s AXENV " + id;
   const std::string cmd = mark + "; /usr/bin/env -0; " + mark;
 
+  // Startup files may check these, for example to fetch a key only if there isn't one.
+  EnvList keys;
+  for (const std::string& name : provider_keys())
+    if (const char* value = std::getenv(name.c_str())) keys.emplace_back(name, value);
+
   // Many people set PATH in the interactive startup file (.zshrc, .bashrc), but
   // that file may need a terminal, so fall back to the login files alone.
   for (bool interactive : {true, false}) {
@@ -119,7 +124,7 @@ bool load_login_env() {
     if (interactive) argv.push_back("-i");
     argv.insert(argv.end(), {"-c", cmd});
     // In its own session: an interactive shell would otherwise try to take over our terminal.
-    ProcResult r = run_process(argv, home, interactive ? kInteractiveMs : kLoginOnlyMs, nullptr, {}, {}, true);
+    ProcResult r = run_process(argv, home, interactive ? kInteractiveMs : kLoginOnlyMs, nullptr, keys, {}, true);
     EnvList login;
     if (!r.spawn_error.empty() || r.dropped || !parse_env_dump(r.output, "AXENV" + id, login)) continue;
     for (const auto& [name, value] : login_env_changes(login)) setenv(name.c_str(), value.c_str(), 1);

@@ -2,20 +2,26 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "chatgpt.hpp"
 #include "provider.hpp"
 #include "acp.hpp"
 #include "agent.hpp"
+#include "history.hpp"
 #include "login_env.hpp"
 #include "mcp.hpp"
 #include "process.hpp"
+#include "session.hpp"
 #include "term_ui.hpp"
 
 namespace {
@@ -31,9 +37,19 @@ void usage() {
       "  ax login | ax logout       sign in with ChatGPT, to use your ChatGPT plan, or sign out\n"
       "  ax models [-p <provider>]  list a provider's models\n"
       "  ax acp                     run as an ACP agent on stdio (for Zed, gx, ...)\n"
+      "  ax sessions [--all]        list the conversations saved in this folder, or in all of them\n"
+      "  ax sessions <chat>         show one\n"
       "  ax agents                  list ACP agents ax can drive\n"
       "  ax mcp                     connect to configured MCP servers and list their tools\n\n"
       "options:\n"
+      "  -c, --continue        continue the last conversation in this folder\n"
+      "  -r, --resume          choose a conversation from this folder to continue\n"
+      "      --session <id>    continue this one\n"
+      "      --fork            with one of those: continue a copy, and leave the original as it is\n"
+      "      --at <n>          with --fork: keep only its first n turns\n"
+      "      --attach <chat>   give the model a past conversation as background (can be repeated)\n"
+      "                        <chat> is an id, or some of its turns: <id>:3 or <id>:2-5\n"
+      "      --no-save         do not save the conversation in ~/.ax/sessions\n"
       "  -p, --provider <id>   anthropic | chatgpt (or codex) | openai | vercel | xai (or grok) | opencode |\n"
       "                        opencode-go (or $AX_PROVIDER; by default, the one you have set up)\n"
       "  -a, --agent <id>      use an ACP agent instead\n"
@@ -62,13 +78,123 @@ void usage() {
       "  ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY, AI_GATEWAY_API_KEY (vercel),\n"
       "  XAI_API_KEY, OPENCODE_API_KEY    API keys. chatgpt uses `ax login` instead\n"
       "  ANTHROPIC_BASE_URL, OPENAI_BASE_URL, AI_GATEWAY_BASE_URL, XAI_BASE_URL, OPENCODE_BASE_URL\n"
-      "                                   other addresses to send requests to\n\n"
-      "interactive commands: /compact  /clear  /usage  /mcp  /ps  /stop <id>  /exit   (end a line with \\ to continue it)");
+      "                                   other addresses to send requests to\n"
+      "  AX_PASS_KEYS                     the API keys above that commands and MCP servers may have, such\n"
+      "                                   as OPENAI_API_KEY,XAI_API_KEY (default: none)\n\n"
+      "interactive commands: /compact  /clear  /usage  /mcp  /ps  /stop <id>  /exit   (end a line with \\ to continue it)\n"
+      "  /history [all]    list saved conversations, numbered; <chat> below can be one of these numbers\n"
+      "  /show [<chat>]    show this conversation, or another one, with its turns numbered\n"
+      "  /resume [<chat>]  switch to another conversation from this folder\n"
+      "  /fork [<n>]       switch to a copy of this conversation, or of its first n turns\n"
+      "  /attach <chat>    give the model a past conversation with your next message; /detach undoes it");
 }
 
 const char* env(const char* k) {
   const char* v = std::getenv(k);
   return (v && *v) ? v : nullptr;
+}
+
+constexpr size_t kListed = 20;  // conversations shown at once in an interactive list
+
+// Lets the user look at conversations and choose one to continue. Returns its id, or "" if they didn't.
+std::string choose_session(const std::vector<ax::SessionInfo>& sessions, ax::Term& term) {
+  const size_t n = std::min(sessions.size(), kListed);
+  ax::print_sessions(term, sessions, kListed, false);
+  if (!ax::can_ask_user()) {
+    std::fflush(stdout);
+    std::fputs("ax: choosing a conversation needs a terminal; use --session <id>\n", stderr);
+    return "";
+  }
+  for (;;) {
+    term.styled(ax::ansi::yellow, "continue which one? [1-" + std::to_string(n) + ", v1 to view one, or Enter to cancel] ");
+    std::string ans;
+    const ax::ReadResult r = ax::read_line(ans);
+    term.mark_line_start();
+    if (r != ax::ReadResult::Line || ans.empty()) return "";
+    const bool view = ans[0] == 'v';
+    size_t k = 0;
+    auto [end, err] = std::from_chars(ans.data() + (view ? 1 : 0), ans.data() + ans.size(), k);
+    if (err != std::errc() || end != ans.data() + ans.size() || k < 1 || k > n) continue;
+    if (!view) return sessions[k - 1].id;
+    std::string error;
+    if (!ax::print_chat(term, {sessions[k - 1].id}, error)) term.styled(ax::ansi::yellow, ax::visible(error) + "\n");
+    term.out("\n");
+  }
+}
+
+// What to continue, and how.
+struct Open {
+  std::string id;
+  bool fork = false, ours = false;        // see SessionLog::fork
+  size_t turns = 0;                       // for a fork: how many to keep (0 for all of them)
+  std::string provider, model, effort;    // chosen by the user ("" to keep the saved ones)
+};
+
+// Opens or forks a saved conversation and sets cfg up for it. Everything else that can fail
+// is checked first, so a fork isn't left behind.
+bool open_session(const Open& what, ax::Config& cfg, std::unique_ptr<ax::SessionLog>& log, ax::SavedSession& saved,
+                  std::string& error) {
+  ax::SessionInfo info;
+  if (!ax::find_session(what.id, info, error)) return false;
+  if (info.cwd != cfg.cwd) {
+    error = "session " + what.id + " is from another folder; run ax from " + info.cwd + " to continue it";
+    return false;
+  }
+  // Another provider may not be able to read the history, and it would also send it to someone new.
+  if (!what.provider.empty()) {
+    const ax::Provider* p = ax::find_provider(what.provider);
+    if (!p || p->id != info.provider) {
+      error = "session " + what.id + " uses " + info.provider + ", and can't be continued with " + what.provider;
+      return false;
+    }
+  }
+  if (!ax::set_provider(cfg, info.provider, what.model.empty() ? info.model : what.model, error)) return false;
+  log = std::make_unique<ax::SessionLog>();
+  if (what.fork ? !log->fork(what.id, what.turns, what.ours, saved, error) : !log->open(what.id, saved, error)) return false;
+  if (what.model.empty()) cfg.model = saved.model;
+  cfg.effort = what.effort.empty() ? saved.effort : what.effort;
+  return true;
+}
+
+// Adds a past conversation to what goes with the next prompt, and says so.
+bool attach(ax::Agent& agent, const ax::Reference& ref, ax::Term& term, std::string& error) {
+  size_t total = ref.text.size();
+  for (const auto& a : agent.attachments()) total += a.text.size();
+  if (total > ax::kMaxReferences) {
+    error = "that's too much to attach to one message; choose fewer turns, such as <chat>:2-5";
+    return false;
+  }
+  term.styled(ax::ansi::dim, "attached " + ref.label + " (about " + ax::fmt_tokens(static_cast<int64_t>(ref.text.size() / 4)) +
+                                 " tokens)\n");
+  if (!ref.left_out.empty())
+    term.styled(ax::ansi::yellow, "  turns " + ref.left_out + " don't fit; you can attach them separately\n");
+  if (const std::string& now = agent.config().provider; ref.provider != now)
+    term.styled(ax::ansi::yellow, "  it was with " + ref.provider + ", and will be sent to " + now + "\n");
+  agent.attach(ref.label, ref.text);
+  return true;
+}
+
+void print_start(ax::Term& term, const ax::Config& cfg) {
+  term.styled(ax::ansi::bold, "ax");
+  term.styled(ax::ansi::dim, " · " + cfg.provider + " · " + cfg.model + " · " + cfg.cwd + "\n");
+  if (cfg.provider == "chatgpt")
+    term.styled(ax::ansi::dim, "Using ChatGPT plan · manage usage: https://chatgpt.com/settings/usage\n");
+}
+
+void print_continuing(ax::Term& term, const ax::Agent& agent, const std::string& title, const std::string& forked_from) {
+  term.styled(ax::ansi::dim, (forked_from.empty() ? "Continuing " : "Forked " + forked_from + " as ") + agent.session_id() + ": ");
+  term.out(title + "\n");
+  if (!forked_from.empty()) term.styled(ax::ansi::dim, "The original is unchanged. Files weren't changed back.\n");
+  std::string reply = agent.last_reply();
+  constexpr size_t kShown = 1500;
+  if (reply.size() > kShown) {
+    size_t cut = reply.size() - kShown;
+    while (cut < reply.size() && (static_cast<unsigned char>(reply[cut]) & 0xC0) == 0x80) ++cut;
+    reply = "…" + reply.substr(cut);
+  }
+  if (!reply.empty()) term.out("\n" + reply);
+  term.ensure_newline();
+  term.out("\n");
 }
 
 // MCP servers from the user's config plus the project's, if the user trusts it.
@@ -104,7 +230,9 @@ int main(int argc, char** argv) {
   ax::Config cfg;
   cfg.color = isatty(STDOUT_FILENO) && !env("NO_COLOR");
   std::string prompt, agent_id, command, provider, model;
-  bool use_mcp = true;
+  Open what;
+  std::vector<std::string> attach_args;
+  bool use_mcp = true, effort_set = false, all = false, at_set = false, resume_last = false, resume_pick = false, resume_id = false, no_save = false;
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -120,7 +248,29 @@ int main(int argc, char** argv) {
     if (a == "-a" || a == "--agent") agent_id = next("--agent");
     else if (a == "-p" || a == "--provider") provider = next("--provider");
     else if (a == "-m" || a == "--model") model = next("--model");
-    else if (a == "-e" || a == "--effort") cfg.effort = next("--effort");
+    else if (a == "-e" || a == "--effort") {
+      cfg.effort = next("--effort");
+      effort_set = true;
+    }
+    else if (a == "-c" || a == "--continue") resume_last = true;
+    else if (a == "-r" || a == "--resume") resume_pick = true;
+    else if (a == "--session") {
+      what.id = next("--session");
+      resume_id = true;
+    }
+    else if (a == "--fork") what.fork = true;
+    else if (a == "--at") {
+      const std::string v = next("--at");
+      auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), what.turns);
+      if (err != std::errc() || end != v.data() + v.size() || what.turns < 1) {
+        std::fprintf(stderr, "ax: --at needs a positive number\n");
+        return 2;
+      }
+      at_set = true;
+    }
+    else if (a == "--attach") attach_args.push_back(next("--attach"));
+    else if (a == "--all") all = true;
+    else if (a == "--no-save") no_save = true;
     else if (a == "-y" || a == "--yolo") cfg.yolo = true;
     else if (a == "--max-turns") {
       const std::string v = next("--max-turns");
@@ -142,7 +292,8 @@ int main(int argc, char** argv) {
     } else if (!a.empty() && a[0] == '-') {
       std::fprintf(stderr, "ax: unknown option %s (try --help)\n", a.c_str());
       return 2;
-    } else if (prompt.empty() && command.empty() && (a == "acp" || a == "agents" || a == "mcp" || a == "login" || a == "logout" || a == "models")) {
+    } else if (prompt.empty() && command.empty() && (a == "acp" || a == "agents" || a == "mcp" || a == "login" || a == "logout" || a == "models" ||
+                                                        a == "sessions")) {
       command = a;
     } else {
       prompt += (prompt.empty() ? "" : " ") + a;
@@ -151,6 +302,29 @@ int main(int argc, char** argv) {
 
   if (!agent_id.empty() && cfg.max_turns > 0) {
     std::fprintf(stderr, "ax: --max-turns can't be used with --agent\n");
+    return 2;
+  }
+
+  const bool resuming = resume_last || resume_pick || resume_id;
+  if (resume_last + resume_pick + resume_id + no_save > 1) {
+    std::fprintf(stderr, "ax: use only one of --continue, --resume, --session and --no-save\n");
+    return 2;
+  }
+  if (what.fork && !resuming) {
+    std::fprintf(stderr, "ax: --fork needs one of --continue, --resume and --session\n");
+    return 2;
+  }
+  if (at_set && !what.fork) {
+    std::fprintf(stderr, "ax: --at needs --fork\n");
+    return 2;
+  }
+  if (all && command != "sessions") {
+    std::fprintf(stderr, "ax: --all is only for ax sessions\n");
+    return 2;
+  }
+  if ((resuming || !attach_args.empty()) && (!agent_id.empty() || !command.empty())) {
+    std::fprintf(stderr, "ax: --continue, --resume, --session and --attach can't be used with %s\n",
+                 agent_id.empty() ? command.c_str() : "--agent");
     return 2;
   }
 
@@ -174,6 +348,30 @@ int main(int argc, char** argv) {
 
   ax::Term term(cfg.color);
   bool tty_in = isatty(STDIN_FILENO);
+
+  auto fail = [&](const std::string& why) {
+    std::fflush(stdout);
+    std::fprintf(stderr, "ax: %s\n", ax::visible(why).c_str());
+    return 1;
+  };
+  if (command == "sessions") {
+    std::string error;
+    if (!prompt.empty()) {
+      ax::ChatRef ref;
+      if (all || prompt.find(' ') != std::string::npos) {
+        std::fprintf(stderr, "ax: use: ax sessions [--all], or ax sessions <chat>. To send a prompt that starts with it, "
+                             "use: ax -- sessions ...\n");
+        return 2;
+      }
+      if (!ax::parse_chat_ref(prompt, ax::list_sessions(cfg.cwd), ref, error) || !ax::print_chat(term, ref, error))
+        return fail(error);
+      return 0;
+    }
+    const auto sessions = ax::list_sessions(all ? "" : cfg.cwd);
+    if (sessions.empty()) term.out(all ? "no saved conversations\n" : "no saved conversations from this folder (try --all)\n");
+    ax::print_sessions(term, sessions, 0, all);
+    return 0;
+  }
 
   if (command == "login" || command == "logout" || command == "models") {
     if (!prompt.empty()) {
@@ -233,27 +431,171 @@ int main(int argc, char** argv) {
     std::_Exit(rc);
   }
 
-  if (std::string error; !ax::set_provider(cfg, provider, model, error)) {
-    std::fprintf(stderr, "ax: %s\n", error.c_str());
-    return 1;
+  std::vector<ax::Reference> references;
+  for (const auto& arg : attach_args) {
+    ax::ChatRef ref;
+    std::string error;
+    references.emplace_back();
+    if (!ax::parse_chat_ref(arg, {}, ref, error) || !ax::make_reference(ref, references.back(), error)) return fail(error);
+  }
+  size_t total = 0;
+  for (const auto& ref : references) total += ref.text.size();
+  if (total > ax::kMaxReferences)
+    return fail("that's too much to attach to one message; choose fewer turns, such as <id>:2-5");
+
+  std::unique_ptr<ax::SessionLog> log;
+  ax::SavedSession saved;
+  std::string error;
+  cfg.save = !no_save;
+  if (resuming) {
+    if (!resume_id) {
+      const auto sessions = ax::list_sessions(cfg.cwd);
+      if (sessions.empty()) return fail("there are no saved conversations from this folder");
+      what.id = resume_last ? sessions[0].id : choose_session(sessions, term);
+      if (what.id.empty()) return 1;
+    }
+    what.provider = provider;
+    what.model = model;
+    if (effort_set) what.effort = cfg.effort;
+    if (!open_session(what, cfg, log, saved, error)) return fail(error);
+  } else if (!ax::set_provider(cfg, provider, model, error)) {
+    return fail(error);
   }
 
   ax::stop_processes_on({SIGTERM, SIGHUP});
   ax::McpManager mcp;
   if (use_mcp) mcp.start(mcp_servers(cfg.cwd, term, tty_in), cfg.cwd);  // connects while you type
   ax::TerminalFrontend fe(term, cfg.show_thinking);
-  ax::Agent agent(cfg, &fe, &mcp, &ax::g_cancel);
+  auto agent = std::make_unique<ax::Agent>(cfg, &fe, &mcp, &ax::g_cancel);
+  const std::string title = saved.title;
+  if (resuming) agent->resume(std::move(log), std::move(saved), what.fork);
+
+  auto attach_all = [&] {
+    for (const auto& ref : references)
+      if (!attach(*agent, ref, term, error)) term.styled(ax::ansi::yellow, error + "\n");
+  };
 
   int rc = 0;
   if (!prompt.empty()) {
-    rc = ax::exit_code(agent.run_turn(prompt));
-    if (!agent.processes().list().empty()) term.styled(ax::ansi::yellow, "stopping these processes, because ax is exiting\n");
+    attach_all();
+    rc = ax::exit_code(agent->run_turn(prompt));
+    if (!agent->processes().list().empty()) term.styled(ax::ansi::yellow, "stopping these processes, because ax is exiting\n");
   } else {
-    term.styled(ax::ansi::bold, "ax");
-    term.styled(ax::ansi::dim, " · " + cfg.provider + " · " + cfg.model + " · " + cfg.cwd + "\n");
-    if (cfg.provider == "chatgpt")
-      term.styled(ax::ansi::dim, "Using ChatGPT plan · manage usage: https://chatgpt.com/settings/usage\n");
-    term.styled(ax::ansi::dim, "Ctrl-C interrupts · /mcp lists MCP servers · /exit or Ctrl-D quits\n\n");
+    print_start(term, cfg);
+    term.styled(ax::ansi::dim, "Ctrl-C interrupts · /history lists saved chats · /mcp lists MCP servers · /exit or Ctrl-D quits\n\n");
+    if (resuming) print_continuing(term, *agent, title, what.fork ? what.id : "");
+    attach_all();
+
+    std::vector<ax::SessionInfo> shown;  // the last list, for its numbers
+    auto warn = [&](const std::string& why) { term.styled(ax::ansi::yellow, ax::visible(why) + "\n"); };
+    auto continue_with = [&](const Open& next) {
+      // Nothing happens to the current conversation unless this works.
+      ax::Config next_cfg = agent->config();
+      std::unique_ptr<ax::SessionLog> next_log;
+      ax::SavedSession next_saved;
+      if (!open_session(next, next_cfg, next_log, next_saved, error)) return warn(error);
+      if (!agent->attachments().empty()) warn("the chats you attached weren't sent; attach them again here");
+      const ax::Usage used = agent->totals();
+      agent->clear();  // stops its processes and closes its file
+      agent = std::make_unique<ax::Agent>(next_cfg, &fe, &mcp, &ax::g_cancel);
+      agent->add_usage(used);
+      const std::string next_title = next_saved.title;
+      agent->resume(std::move(next_log), std::move(next_saved), next.fork);
+      print_start(term, next_cfg);
+      print_continuing(term, *agent, next_title, next.fork ? next.id : "");
+    };
+    // The commands for saved conversations. Returns false if it's something else.
+    auto history_command = [&](const std::string& input) {
+      const size_t space = input.find_first_of(" \t");
+      const std::string name = input.substr(0, space);
+      std::string arg = space == std::string::npos ? "" : input.substr(space);
+      arg.erase(0, std::min(arg.size(), arg.find_first_not_of(" \t")));
+      arg.erase(arg.find_last_not_of(" \t") + 1);
+      if (name != "/history" && name != "/show" && name != "/resume" && name != "/fork" && name != "/attach" && name != "/detach")
+        return false;
+      const std::string current = agent->session_id();
+      if (arg.find_first_of(" \t\n") != std::string::npos) {
+        warn(name + " takes one thing at most (see ax --help)");
+      } else if (name == "/history") {
+        if (!arg.empty() && arg != "all") {
+          warn("use /history or /history all");
+          return true;
+        }
+        shown = ax::list_sessions(arg == "all" ? "" : agent->config().cwd);
+        if (shown.empty()) term.out("no saved conversations\n");
+        ax::print_sessions(term, shown, kListed, arg == "all");
+        shown.resize(std::min(shown.size(), kListed));
+      } else if (name == "/show") {
+        ax::ChatRef ref{current};
+        if (arg.empty() && current.empty()) warn("this conversation isn't saved");
+        else if ((!arg.empty() && !ax::parse_chat_ref(arg, shown, ref, error)) || !ax::print_chat(term, ref, error)) warn(error);
+      } else if (name == "/resume" || name == "/fork") {
+        Open next;
+        if (!agent->config().save) {
+          warn("--no-save is on, so there's nowhere to save it; start ax without it");
+          return true;
+        }
+        if (name == "/fork") {
+          next.id = current;
+          next.fork = next.ours = true;
+          auto [end, err] = std::from_chars(arg.data(), arg.data() + arg.size(), next.turns);
+          if (!arg.empty() && (err != std::errc() || end != arg.data() + arg.size() || next.turns < 1)) {
+            warn("/fork takes how many turns to keep; /show numbers them");
+          } else if (current.empty()) {
+            warn("there's nothing to fork: this conversation isn't saved");
+          } else {
+            next.model = agent->config().model;
+            next.effort = agent->config().effort;
+            continue_with(next);
+          }
+          return true;
+        }
+        ax::ChatRef ref;
+        if (arg.empty()) {
+          const auto sessions = ax::list_sessions(agent->config().cwd);
+          if (sessions.empty()) {
+            term.out("no saved conversations\n");
+            return true;
+          }
+          if (!ax::can_ask_user()) {
+            warn("choosing a conversation needs a terminal; use /resume <id>");
+            return true;
+          }
+          ref.id = choose_session(sessions, term);
+          if (ref.id.empty()) return true;
+        } else if (!ax::parse_chat_ref(arg, shown, ref, error)) {
+          warn(error);
+          return true;
+        }
+        if (ref.first) {
+          warn("/resume continues a whole conversation; use /fork after it to keep only its first turns");
+        } else if (ref.id == current) {
+          warn("you're already in that conversation");
+        } else {
+          next.id = ref.id;
+          continue_with(next);
+        }
+      } else if (name == "/attach") {
+        ax::ChatRef ref;
+        ax::Reference reference;
+        if (arg.empty()) {
+          if (agent->attachments().empty()) term.out("nothing is attached; use /attach <chat> (/history lists them)\n");
+          for (const auto& a : agent->attachments()) term.out("attached " + a.label + "\n");
+        } else if (!ax::parse_chat_ref(arg, shown, ref, error)) {
+          warn(error);
+        } else if (ref.id == current) {
+          warn("that's this conversation");
+        } else if (!ax::make_reference(ref, reference, error) || !attach(*agent, reference, term, error)) {
+          warn(error);
+        }
+      } else if (agent->attachments().empty()) {
+        term.out("nothing is attached\n");
+      } else {
+        agent->attachments().clear();
+        term.out("nothing will be attached to your next message\n");
+      }
+      return true;
+    };
     for (;;) {
       term.styled(ax::ansi::bold, "›");
       term.out(" ");
@@ -270,18 +612,19 @@ int main(int argc, char** argv) {
       if (input.find_first_not_of(" \t\r\n") == std::string::npos) continue;
       if (input == "/exit" || input == "/quit") break;
       if (input == "/clear") {
-        agent.clear();
+        agent->clear();
         term.out("conversation cleared\n");
         continue;
       }
+      if (history_command(input)) continue;
       if (input == "/compact") {
-        if (agent.compact()) term.styled(ax::ansi::dim, "conversation compacted into a summary\n");
+        if (agent->compact()) term.styled(ax::ansi::dim, "conversation compacted into a summary\n");
         continue;
       }
       if (input == "/ps" || input.rfind("/stop ", 0) == 0) {
-        if (input != "/ps" && !agent.processes().stop(std::atoi(input.c_str() + 6)))
+        if (input != "/ps" && !agent->processes().stop(std::atoi(input.c_str() + 6)))
           term.styled(ax::ansi::yellow, "no such process\n");
-        auto lines = agent.processes().list();
+        auto lines = agent->processes().list();
         if (lines.empty()) term.out("no processes running\n");
         for (const auto& l : lines) term.out(ax::visible(l) + "\n");
         continue;
@@ -293,15 +636,17 @@ int main(int argc, char** argv) {
         continue;
       }
       if (input == "/usage") {
-        const auto& u = agent.totals();
+        const auto& u = agent->totals();
         term.out("input " + ax::fmt_tokens(u.input) + " · cache read " + ax::fmt_tokens(u.cache_read) +
                  " · cache write " + ax::fmt_tokens(u.cache_write) + " · output " + ax::fmt_tokens(u.output) +
-                 " · context " + ax::fmt_tokens(agent.context_tokens()) + "\n");
+                 " · context " + ax::fmt_tokens(agent->context_tokens()) + "\n");
         continue;
       }
-      agent.run_turn(input);
+      agent->run_turn(input);
       term.out("\n");
     }
+    if (const std::string id = agent->session_id(); !id.empty())
+      term.styled(ax::ansi::dim, "To continue this conversation: ax --session " + id + "\n");
   }
   ax::stop_all_processes();
   std::fflush(stdout);

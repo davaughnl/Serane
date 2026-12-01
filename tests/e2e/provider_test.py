@@ -299,6 +299,42 @@ def test_compaction():
           str(s.bodies[2]["input"]).count("THE SUMMARY") == 1 and said(s.bodies[2])[-1] == "c", "/compact works, twice", out)
 
 
+def test_resume():
+    put("a.txt", "file contents\n")
+    calls = [["read_file", {"path": "a.txt"}], ["bash", {"command": "pwd"}]]
+    s = Server([calls, "FIRST", calls, "SECOND", "THIRD", "FOURTH"])
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", HOME=tempfile.mkdtemp(dir=work))
+    ax(s, "-m", "gpt-x", env=env)
+    code, out = ax(s, "-c", env={**env, "ANTHROPIC_API_KEY": "other"})
+    old, new = s.bodies[1], s.bodies[2]
+    n = len(old["input"])
+    check(code == 0 and json.dumps(new["input"][:n]) == json.dumps(old["input"]) and "ENC2" in json.dumps(new["input"][n:]) and
+          all(json.dumps(old[k]) == json.dumps(new[k]) for k in ("instructions", "tools", "model", "prompt_cache_key", "reasoning")),
+          "resuming sends the same request, with its encrypted reasoning", out + str(new)[:500])
+    check("has been resumed" in str(said(new)), "and a note", str(said(new)))
+    code, out = ax(s, "-c", "-m", "gpt-y", env=env)
+    check(code == 0 and "ENC" not in json.dumps(s.bodies[4]) and s.bodies[4]["model"] == "gpt-y",
+          "another model doesn't get it", out)
+    code, out = ax(s, "-c", stdin="/compact\n", env=env)
+    code, out = ax(s, "-c", env=env)
+    last = said(s.bodies[-1])
+    check(code == 0 and len(s.summaries) == 1 and "THE SUMMARY" in last[0] and "file contents" not in str(s.bodies[-1]),
+          "a summary is restored", out + str(last))
+    code, out = ax(s, "-c", "-p", "xai", env={**env, "XAI_API_KEY": "x", "XAI_BASE_URL": s.url + "/v1"})
+    check(code == 1 and "can't be continued with xai" in out, "a session stays with its provider", out)
+
+    sid = re.search("([0-9]{8}-[0-9]{6}-[0-9a-f]{8})", ax(s, "sessions", env=env, prompt=False)[1]).group(1)
+    code, out = ax(s, "--session", sid, "--fork", "--at", "1", env=env)
+    fork = s.bodies[-1]
+    check(code == 0 and json.dumps(fork["input"][:n]) == json.dumps(old["input"]) and "ENC2" in json.dumps(fork["input"][n:]) and
+          "THE SUMMARY" not in str(fork) and all(json.dumps(old[k]) == json.dumps(fork[k]) for k in ("instructions", "tools", "model")),
+          "a fork from before a summary has the original items", out + str(fork)[:500])
+    x = Server()
+    code, out = ax(x, "-p", "xai", "--attach", sid, env={**env, "XAI_API_KEY": "x", "XAI_BASE_URL": x.url + "/v1"})
+    check(code == 0 and "it was with openai, and will be sent to xai" in out and "FIRST" in str(said(x.bodies[0])) and
+          "ENC" not in str(x.bodies[0]), "a chat can be attached for another provider, and ax says so", out)
+
+
 def test_models():
     def listing(headers, form):
         return 200, {"object": "list", "data": [
@@ -593,7 +629,7 @@ with tempfile.TemporaryDirectory() as work:
     work = os.path.realpath(work)
     ws = os.path.join(work, "ws")
     os.makedirs(ws)
-    tests = [test_choice, test_request, test_loop, test_images, test_failures, test_compaction, test_models, test_acp]
+    tests = [test_choice, test_request, test_loop, test_images, test_failures, test_compaction, test_resume, test_models, test_acp]
     if shutil.which("openssl"):
         make_key()
         tests += [test_login, test_login_refused, test_refresh]

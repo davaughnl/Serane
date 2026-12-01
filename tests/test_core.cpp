@@ -8,17 +8,20 @@
 #include "json.hpp"
 #include "login_env.hpp"
 #include "process.hpp"
+#include "provider.hpp"
 #include "mcp.hpp"
 #include "rpc.hpp"
 #include "tools.hpp"
 #include <cstdlib>
 #include "stream.hpp"
 #include "feedback.hpp"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <thread>
 #include <fcntl.h>
 #include <sys/resource.h>
@@ -123,26 +126,26 @@ static void test_bash_rules() {
                           "ls &", "echo \"$(id)\"", "echo 'unterminated", "python3 x.py", "git push", "", "sed -i s/a/b/ f"})
     if (is_read_only_command(bad)) { std::fprintf(stderr, "should need approval: %s\n", bad); ++failures; }
   auto cmd = [](const char* c) { return json::Value(json::Object{{"command", c}}); };
-  CHECK(always_key("bash", cmd("git commit -m 'x y'")) == "bash:git commit");
-  CHECK(always_key("bash", cmd("git commit -m x && git push")).empty());  // chained: never remembered
-  CHECK(always_key("bash", cmd(" ")).empty() && !always_covers("", "bash", cmd(" ")));
-  CHECK(always_covers("bash:git commit", "bash", cmd("git commit --amend")));
-  CHECK(!always_covers("bash:git commit", "bash", cmd("git commit -m x; rm -rf /")));
-  CHECK(!always_covers("bash:git commit", "bash", cmd("git commit -m \"$X\"")));
-  CHECK(!always_covers("bash:git commit", "bash", cmd("git push")));
+  CHECK(always_key("bash", cmd("git commit -m 'x y'"), "") == "bash:git commit");
+  CHECK(always_key("bash", cmd("git commit -m x && git push"), "").empty());  // chained: never remembered
+  CHECK(always_key("bash", cmd(" "), "").empty() && !always_covers("", "bash", cmd(" "), ""));
+  CHECK(always_covers("bash:git commit", "bash", cmd("git commit --amend"), ""));
+  CHECK(!always_covers("bash:git commit", "bash", cmd("git commit -m x; rm -rf /"), ""));
+  CHECK(!always_covers("bash:git commit", "bash", cmd("git commit -m \"$X\""), ""));
+  CHECK(!always_covers("bash:git commit", "bash", cmd("git push"), ""));
   // Everything else is remembered exactly, never by its first words.
   const char* pairs[][2] = {{"bash build.sh", "bash -c 'echo a; rm -rf x'"}, {"python3 t.py", "python3 -c 'import os'"},
                             {"rm a.o", "rm -rf src"}, {"npm test", "npm test --script-shell=./x"},
                             {"npm run lint", "npm run deploy"}, {"go test", "go test -exec ./x"}, {"make", "make install"},
                             {"git -C . add x", "git -c alias.x=!id x"}, {"env make", "env rm -rf x"}};
   for (auto& pr : pairs) {
-    std::string key = always_key("bash", cmd(pr[0]));
-    CHECK(always_covers(key, "bash", cmd(pr[0])));
-    if (always_covers(key, "bash", cmd(pr[1]))) { std::fprintf(stderr, "%s must not allow %s\n", pr[0], pr[1]); ++failures; }
+    std::string key = always_key("bash", cmd(pr[0]), "");
+    CHECK(always_covers(key, "bash", cmd(pr[0]), ""));
+    if (always_covers(key, "bash", cmd(pr[1]), "")) { std::fprintf(stderr, "%s must not allow %s\n", pr[0], pr[1]); ++failures; }
   }
-  CHECK(always_key("edit_file", json::Value(json::Object{})) == "edit_file");
+  CHECK(always_key("edit_file", json::Value(json::Object{}), "").empty());  // no path
   auto path = [](const char* p) { return json::Value(json::Object{{"path", p}}); };
-  CHECK(!always_covers(always_key("read_file", path(".env")), "read_file", path("/etc/passwd")));
+  CHECK(!always_covers(always_key("read_file", path(".env"), ""), "read_file", path("/etc/passwd"), ""));
 }
 
 static void test_hashes() {
@@ -442,6 +445,67 @@ static void test_sensitive_reads() {
                         std::string("find . -name '*.pem'"), std::string("ps aux"), std::string("jq .a a.txt"),
                         std::string("git log main..dev --format='%h %s'")})
     if (!can_auto_run(c, dir)) { std::fprintf(stderr, "should not ask: %s\n", c.c_str()); ++failures; }
+  fs::remove_all(root);
+}
+
+// "Always" for writes covers only ordinary files in the workspace.
+static void test_always_writes() {
+  namespace fs = std::filesystem;
+  char tmpl[] = "/tmp/ax_always_XXXXXX";
+  const std::string root = fs::canonical(mkdtemp(tmpl)).string(), dir = root + "/ws";
+  for (const char* d : {"/ws/src", "/ws/.git/hooks", "/ws-other", "/out", "/home/proj", "/ws/.ax"})
+    fs::create_directories(root + d);
+  for (const char* f : {"/ws/a.txt", "/ws/src/a.cpp", "/out/x", "/out/shared"}) write_text(root + f, "x\n");
+  fs::create_symlink(root + "/out/x", dir + "/link.txt");
+  fs::create_symlink(root + "/out/new", dir + "/dangling");  // writing to it would create out/new
+  fs::create_symlink("dangling", dir + "/chain");
+  fs::create_symlink(root + "/out", dir + "/outdir");
+  fs::create_symlink(".git", dir + "/gitdir");
+  fs::create_symlink("loop", dir + "/loop");
+  fs::create_symlink("src/a.cpp", dir + "/inner");
+  fs::create_hard_link(root + "/out/shared", dir + "/hard.txt");
+  mkfifo((dir + "/fifo").c_str(), 0600);
+
+  const char* old_home = std::getenv("HOME");
+  const std::string saved = old_home ? old_home : "";
+  setenv("HOME", (root + "/home").c_str(), 1);
+  auto in = [](const std::string& p) { return json::Value(json::Object{{"path", p}}); };
+  for (const char* tool : {"write_file", "edit_file"}) {
+    const std::string key = always_key(tool, in("a.txt"), dir);
+    CHECK(key == tool);
+    CHECK(always_label(tool, in("a.txt"), dir).find("in this folder") != std::string::npos);
+    for (const std::string& p : {std::string("a.txt"), std::string("new.txt"), std::string("new/dir/b.txt"),
+                                 std::string("src/../a.txt"), dir + "/src/a.cpp", std::string("inner")})
+      if (!always_covers(key, tool, in(p), dir)) { std::fprintf(stderr, "always should cover: %s\n", p.c_str()); ++failures; }
+    for (const std::string& p :
+         {std::string(""), std::string("../out/x"), std::string("../out/missing"), root + "/ws-other/x", std::string("~/.zshrc"),
+          std::string("~/notes.txt"), std::string("link.txt"), std::string("dangling"), std::string("chain"),
+          std::string("outdir/x"), std::string("outdir/missing"), std::string("loop"), std::string("hard.txt"),
+          std::string("fifo"), std::string(".git/hooks/pre-commit"), std::string(".GIT/config"),
+          std::string("gitdir/hooks/post-merge"), std::string("sub/.git/config"), std::string(".mcp.json"),
+          std::string(".ax/new.json"), std::string(".vscode/tasks.json"), std::string(".env"), std::string("new.pem"),
+          std::string("id_rsa")}) {
+      if (always_covers(key, tool, in(p), dir)) { std::fprintf(stderr, "always must not cover: %s\n", p.c_str()); ++failures; }
+      CHECK(always_key(tool, in(p), dir).empty() && always_label(tool, in(p), dir).empty());  // so it isn't offered
+    }
+    // A remembered tool doesn't cover a file that has since become a link to somewhere else.
+    write_text(dir + "/swap", "x\n");
+    CHECK(always_covers(key, tool, in("swap"), dir));
+    fs::remove(dir + "/swap");
+    fs::create_symlink(root + "/out/x", dir + "/swap");
+    CHECK(!always_covers(key, tool, in("swap"), dir));
+    fs::remove(dir + "/swap");
+    // One tool's "always" doesn't cover the other.
+    CHECK(!always_covers(key, std::string(tool) == "write_file" ? "edit_file" : "write_file", in("a.txt"), dir));
+
+    CHECK(always_key(tool, in("a.txt"), root + "/home/proj") == tool);
+    CHECK(always_key(tool, in("a.txt"), root + "/home").empty());  // the home folder itself
+    CHECK(always_key(tool, in("ws/a.txt"), root).empty());         // and folders that contain it
+    CHECK(always_key(tool, in("pre-push"), dir + "/.git/hooks").empty());
+    CHECK(always_key(tool, in("mcp.json"), dir + "/.ax").empty());
+  }
+  if (old_home) setenv("HOME", saved.c_str(), 1);
+  else unsetenv("HOME");
   fs::remove_all(root);
 }
 
@@ -884,6 +948,44 @@ static void test_login_env() {
   CHECK(r.timed_out);
 }
 
+// Child processes don't get providers' keys unless the user, or whoever starts them, says so.
+static void test_withheld_keys() {
+  const std::vector<std::string> keys = provider_keys();
+  CHECK(std::find(keys.begin(), keys.end(), "ANTHROPIC_AUTH_TOKEN") != keys.end() && keys.size() >= 6);
+  std::map<std::string, std::string> saved;
+  for (const std::string& k : keys) {
+    if (const char* v = std::getenv(k.c_str())) saved[k] = v;
+    setenv(k.c_str(), ("secret-" + k).c_str(), 1);
+  }
+  const char* pass = std::getenv("AX_PASS_KEYS");
+  const std::string saved_pass = pass ? pass : "";
+  unsetenv("AX_PASS_KEYS");
+  setenv("OPENAI_API_KEY_FILE", "kept", 1);  // only whole names match
+
+  auto child = [](const EnvList& env = {}) { return run_process({"/usr/bin/env"}, "/", 5000, nullptr, env).output; };
+  std::string out = child();
+  CHECK(out.find("secret-") == std::string::npos && out.find("OPENAI_API_KEY_FILE=kept\n") != std::string::npos);
+  CHECK(out.find("PATH=") != std::string::npos);
+  CHECK(child({{"OPENAI_API_KEY", "given"}}).find("OPENAI_API_KEY=given\n") != std::string::npos);
+
+  setenv("AX_PASS_KEYS", " OPENAI_API_KEY,XAI_API_KEY\tNOT_A_KEY,", 1);
+  out = child();
+  CHECK(out.find("secret-OPENAI_API_KEY\n") != std::string::npos && out.find("secret-XAI_API_KEY\n") != std::string::npos);
+  CHECK(out.find("secret-ANTHROPIC") == std::string::npos && out.find("secret-OPENCODE") == std::string::npos);
+  for (const char* none : {"", " , ", "1", "*", "openai_api_key"}) {
+    setenv("AX_PASS_KEYS", none, 1);
+    CHECK(child().find("secret-") == std::string::npos);
+  }
+
+  if (pass) setenv("AX_PASS_KEYS", saved_pass.c_str(), 1);
+  else unsetenv("AX_PASS_KEYS");
+  unsetenv("OPENAI_API_KEY_FILE");
+  for (const std::string& k : keys) {
+    if (saved.count(k)) setenv(k.c_str(), saved[k].c_str(), 1);
+    else unsetenv(k.c_str());
+  }
+}
+
 static void test_line_endings() {
   namespace fs = std::filesystem;
   char tmpl[] = "/tmp/ax_eol_XXXXXX";
@@ -1257,9 +1359,9 @@ static void test_process_approvals() {
   CHECK(!asks("bash", {{"command", "ls"}}) && !asks("bash", {{"command", "ls"}, {"tty", false}}));
   CHECK(asks("bash", {{"command", "ls"}, {"tty", true}}) && asks("bash", {{"command", "ls"}, {"tty", "false"}}));
   const json::Value plain(json::Object{{"command", "make"}}), tty(json::Object{{"command", "make"}, {"tty", true}});
-  CHECK(always_key("bash", tty).empty() && !always_covers(always_key("bash", plain), "bash", tty));
+  CHECK(always_key("bash", tty, "").empty() && !always_covers(always_key("bash", plain, ""), "bash", tty, ""));
   const json::Value typing(json::Object{{"id", 1}, {"input", "a"}});
-  CHECK(always_key("process", typing).empty() && always_label("process", typing).empty());
+  CHECK(always_key("process", typing, "").empty() && always_label("process", typing, "").empty());
   CHECK(flat(approval_details("process", json::Value(json::Object{{"id", 1}, {"input", "rm x\n\x03"}}), ws)) ==
         " > rm x\n   \x03\n~(without pressing Enter)\n");
   CHECK(flat(approval_details("process", json::Value(json::Object{{"id", 1}, {"input", "y\n"}}), ws)) == " > y\n");
@@ -1280,9 +1382,11 @@ int main() {
   test_processes();
   test_process_approvals();
   test_login_env();
+  test_withheld_keys();
   test_line_endings();
   test_instructions();
   test_sensitive_reads();
+  test_always_writes();
   test_write_guard();
   test_partial_reads();
   test_safe_writes();

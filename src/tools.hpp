@@ -72,11 +72,13 @@ bool can_auto_run(const std::string& command, const std::string& cwd, const std:
 // What "always allow" remembers for this call ("" = can't be remembered, e.g. a
 // chained shell command), and how to describe it to the user. For bash that is the
 // exact command, except for `git add` and `git commit`, whose arguments can't name
-// another program to run.
-std::string always_key(const std::string& name, const json::Value& input);
-std::string always_label(const std::string& name, const json::Value& input);
+// another program to run. For write_file and edit_file it is the tool, but only for
+// ordinary files in cwd: anything outside once links are followed, hidden or secret
+// always asks. So does any file if cwd contains the user's home folder.
+std::string always_key(const std::string& name, const json::Value& input, const std::string& cwd);
+std::string always_label(const std::string& name, const json::Value& input, const std::string& cwd);
 // Whether a remembered key covers this call.
-bool always_covers(const std::string& key, const std::string& name, const json::Value& input);
+bool always_covers(const std::string& key, const std::string& name, const json::Value& input, const std::string& cwd);
 std::string tool_summary(const std::string& name, const json::Value& input);
 
 // A line diff: ' ' context, '-' removed, '+' added, '~' a note. Nothing that changes is left out.
@@ -95,6 +97,8 @@ bool current_text(const std::string& abs_path, std::string& out);
 // Makes control characters and invisible or direction-changing Unicode visible, so
 // text can't hide or disguise part of itself in a terminal. Keeps \n, \t and \r\n.
 std::string visible(std::string_view s);
+// At most the first `max` bytes of s, without cutting a character in two.
+std::string clip_text(const std::string& s, size_t max);
 // Absolute path a file tool's `path` refers to, or "" for other tools.
 std::string tool_path(const ToolContext& ctx, const std::string& name, const json::Value& input);
 ToolResult run_tool(const std::string& name, const json::Value& input, const ToolContext& ctx);

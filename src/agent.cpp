@@ -54,6 +54,32 @@ bool may_change_things(const std::string& name, const Value& input, const McpMan
   return !t || !t->read_only;
 }
 
+std::string today() {
+  char date[32];
+  std::time_t t = std::time(nullptr);
+  std::strftime(date, sizeof date, "%Y-%m-%d", std::localtime(&t));
+  return date;
+}
+
+// Whether two JSON values are the same, whatever order their keys are in.
+bool same(const Value& a, const Value& b) {
+  if (a.is_object() && b.is_object()) {
+    if (a.size() != b.size()) return false;
+    for (const auto& [k, v] : a.members()) {
+      const Value* other = b.find(k);
+      if (!other || !same(v, *other)) return false;
+    }
+    return true;
+  }
+  if (a.is_array() && b.is_array()) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+      if (!same(a.at(i), b.at(i))) return false;
+    return true;
+  }
+  return a.type() == b.type() && a.dump() == b.dump();
+}
+
 std::string system_prompt(const std::string& cwd, const std::string& code) {
   // Suggest only what ax's shell can run; an alias or shell function there doesn't count.
   std::string search;
@@ -61,9 +87,6 @@ std::string system_prompt(const std::string& cwd, const std::string& code) {
     if (!which(prog).empty()) search += (search.empty() ? "" : ", ") + std::string(prog);
   utsname u{};
   uname(&u);
-  char date[32];
-  std::time_t t = std::time(nullptr);
-  std::strftime(date, sizeof date, "%Y-%m-%d", std::localtime(&t));
   return std::string(
              "You are ax, a fast, minimal coding agent. You help with software engineering tasks in "
              "the user's working directory using the tools provided.\n\n"
@@ -80,6 +103,9 @@ std::string system_prompt(const std::string& cwd, const std::string& code) {
              "stop ones you no longer need.\n"
              "- Commands have no input unless you set tty. Never type passwords or other secrets; ask the user to "
              "run that command themselves.\n"
+             "- Commands and MCP servers don't get model providers' API keys (such as ANTHROPIC_API_KEY) unless the user "
+             "allows it. If one is needed, ask the user to name it in AX_PASS_KEYS and restart ax, or to run the command "
+             "themselves. Don't look for keys elsewhere.\n"
              "- If something fails, look for another way with the tools, programs and MCP servers you have. Never "
              "work around a denied approval or a safety limit. If you are still blocked, say what you tried and "
              "exactly what you need.\n"
@@ -100,7 +126,7 @@ std::string system_prompt(const std::string& cwd, const std::string& code) {
              "- Tools named mcp__<server>__<tool> come from MCP servers the user configured.\n"
              "- Be concise. Use plain text or light Markdown.\n\n"
              "Environment:\n- Working directory: ") +
-         cwd + "\n- Platform: " + u.sysname + " " + u.machine + "\n- Date: " + date + "\n";
+         cwd + "\n- Platform: " + u.sysname + " " + u.machine + "\n- Date: " + today() + "\n";
 }
 
 bool retryable(long status) { return status == 408 || status == 409 || status == 429 || status >= 500; }
@@ -155,7 +181,102 @@ Agent::Agent(Config cfg, Frontend* frontend, McpManager* mcp, std::atomic<bool>*
   system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_.cwd, code_)}})});
 }
 
+void Agent::resume(std::unique_ptr<SessionLog> log, SavedSession saved, bool forked) {
+  log_ = std::move(log);
+  resumed_ = true;
+  code_ = saved.code;
+  session_ = saved.cache_id;
+  system_ = saved.system;
+  tools_ = saved.tools;
+  undone_ = saved.undone;
+  context_tokens_ = saved.context_tokens;
+  processes_.number_after(saved.last_process);
+  Array results = unfinished_results(saved);
+  messages_ = std::move(saved.messages);
+  save(Value(Object{{"type", "resume"}, {"model", cfg_.model}, {"effort", cfg_.effort}, {"gap", saved.gap}}), true);
+  if (saved.gap && log_) log_->clear_mark();
+  if (!results.empty()) push(Value(Object{{"role", "user"}, {"content", Value(std::move(results))}}));
+
+  if (messages_.empty() && !saved.gap) return;
+  resume_note_ = (forked ? "This conversation is a copy of another one, which may have gone on after this point. Files weren't "
+                           "changed back, so they may include work that isn't shown here. Today's date is "
+                         : "This conversation was saved and has been resumed. Today's date is ") + today() +
+                 ". Files may have changed since, so read them again before relying on what you saw. ax no longer controls "
+                 "processes started before, and their saved output may be gone. They were stopped if ax exited normally, but "
+                 "may still be running if it was killed or the original conversation is open. Earlier approvals no longer apply.";
+  if (saved.gap)
+    resume_note_ += " The end of the conversation couldn't be saved, so messages and tool calls are missing after the "
+                    "last ones you see. They may have changed things: check the current state before you continue.";
+}
+
+std::string Agent::last_reply() const {
+  for (size_t i = messages_.size(); i-- > 0;) {
+    if (messages_[i]["role"].as_str() != "assistant") continue;
+    std::string text;
+    for (const Value& b : messages_[i]["content"].items())
+      if (b["type"].as_str() == "text") text += b["text"].as_str();
+    if (!text.empty()) return text;
+  }
+  return "";
+}
+
+void Agent::save(const Value& record, bool sync) {
+  std::string error;
+  if (!log_ || log_->write(record, sync, error)) return;
+  fe_->notice(Frontend::Level::Warn, "This conversation is no longer being saved (" + error +
+                                         "). If you resume it later, anything from here on will be missing.");
+  log_.reset();
+  cannot_save_ = true;
+}
+
+void Agent::start_saving(const std::string& title) {
+  if (!cfg_.save || log_ || cannot_save_) return;
+  SavedSession s;
+  s.cwd = cfg_.cwd;
+  s.provider = cfg_.provider;
+  s.model = cfg_.model;
+  s.effort = cfg_.effort;
+  s.title = title;
+  s.code = code_;
+  s.cache_id = session_;
+  s.system = system_;
+  s.tools = tools_;
+  auto log = std::make_unique<SessionLog>();
+  std::string error;
+  if (log->create(s, error)) {
+    log_ = std::move(log);
+  } else {
+    cannot_save_ = true;
+    fe_->notice(Frontend::Level::Warn, "This conversation won't be saved: " + error);
+  }
+}
+
+void Agent::attach(std::string label, std::string text) {
+  attachments_.push_back({std::move(label), std::move(text)});
+}
+
+void Agent::change(size_t at, size_t remove, Array add, Object more) {
+  Value record(Object{{"type", "splice"}, {"at", at}, {"remove", remove}, {"tokens", context_tokens_}, {"add", Value(std::move(add))}});
+  if (!undone_.empty()) record.set("undone", undone_);
+  for (auto& [k, v] : more) record.set(k, std::move(v));
+  save(record);
+  const auto first = messages_.begin() + static_cast<std::ptrdiff_t>(at);
+  const auto next = messages_.erase(first, first + static_cast<std::ptrdiff_t>(remove));
+  Array& items = record.find("add")->items_mut();
+  messages_.insert(next, std::make_move_iterator(items.begin()), std::make_move_iterator(items.end()));
+}
+
 void Agent::clear() {
+  log_.reset();  // it can still be resumed; the next prompt starts another
+  cannot_save_ = false;
+  if (resumed_) {  // nothing needs the old system prompt and tools any more
+    resumed_ = false;
+    resume_note_.clear();
+    broken_.clear();
+    tools_ready_ = false;
+    code_ = random_code();
+    system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_.cwd, code_)}})});
+  }
   messages_.clear();
   feedback_.clear();
   instructions_.reset();
@@ -163,6 +284,7 @@ void Agent::clear() {
     fe_->notice(Frontend::Level::Info, "stopped " + std::to_string(n) + (n == 1 ? " process" : " processes"));
   session_ = random_code();
   undone_.clear();
+  attachments_.clear();
   turn_ = TurnStart();
   context_tokens_ = 0;
   compact_at_ = kCompactAt;
@@ -222,10 +344,9 @@ bool Agent::compact() {
   }
   if (!summarized(acc)) return false;
   // The summary replaces everything it covered and goes first, exactly as returned.
-  messages_.clear();
-  messages_.push_back(Value(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}}));
-  forget_context();
   context_tokens_ = 0;
+  change(0, messages_.size(), {Value(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}})});
+  forget_context();
   compact_at_ = kCompactAt;
   return true;
 }
@@ -262,30 +383,34 @@ bool Agent::compact_earlier() {
       turn_.messages.assign(messages_.begin(), messages_.begin() + static_cast<std::ptrdiff_t>(turn_.count));
     }
   }
-  messages_.erase(messages_.begin() + 1, messages_.begin() + static_cast<std::ptrdiff_t>(cut));
-  messages_[0] = Value(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}});
-  forget_context();
   context_tokens_ = 0;
+  change(0, cut, {Value(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}})});
+  forget_context();
   compact_at_ = kCompactAt;
 
   // The last message hasn't been sent yet, so what the summary dropped can still go in it:
   // before a prompt, but after tool results.
   if (unaccepted() < messages_.size()) {
-    Array& content = messages_.back().find("content")->items_mut();
+    Value message = messages_.back();
+    Array& content = message.find("content")->items_mut();
+    const size_t before = content.size();
     const bool results = !content.empty() && content[0]["type"].as_str() == "tool_result";
     size_t at = results ? content.size() : 0;
     for (const std::string& text : {cfg_.instructions ? report(instructions_.start()) : std::string(),
                                     tagged("ax-note", processes_.news())})
       if (!text.empty())
         content.insert(content.begin() + static_cast<std::ptrdiff_t>(at++), Value(Object{{"type", "text"}, {"text", text}}));
+    if (content.size() != before) change(messages_.size() - 1, 1, {std::move(message)});
   }
   return true;
 }
 
-void Agent::undo_turn() {
-  if (turn_.summarized) messages_ = std::move(turn_.messages);
-  else messages_.resize(turn_.count);
+void Agent::undo_turn(std::string undone) {
   context_tokens_ = turn_.context_tokens;
+  undone_ = std::move(undone);
+  resume_note_ = turn_.resume_note;
+  if (turn_.summarized) change(0, messages_.size(), std::move(turn_.messages), {{"kind", "undo"}});
+  else change(turn_.count, messages_.size() - turn_.count, {}, {{"kind", "undo"}});
   processes_.forget();
   feedback_.forget_content();
   instructions_ = turn_.instructions;
@@ -293,15 +418,54 @@ void Agent::undo_turn() {
 
 bool Agent::prepare_tools() {
   if (tools_ready_) return true;
-  Array defs = tool_definitions().items();
+  Array mcp_tools;
   if (mcp_) {
     if (!mcp_->wait_ready(cancel_)) return false;
     for (const auto& f : mcp_->failures()) fe_->notice(Frontend::Level::Warn, "MCP server " + visible(f));
-    for (Value& d : mcp_->tool_definitions()) defs.push_back(std::move(d));
+    mcp_tools = mcp_->tool_definitions();
   }
-  tools_ = Value(std::move(defs));
+  if (resumed_) {
+    check_saved_tools(mcp_tools);
+  } else {
+    Array defs = tool_definitions().items();
+    for (Value& d : mcp_tools) defs.push_back(std::move(d));
+    tools_ = Value(std::move(defs));
+  }
   tools_ready_ = true;
   return true;
+}
+
+// The tools have to stay as they were saved, or the API may reject earlier thinking. So MCP tools that
+// are gone or different now can't be called, and new ones can't be added.
+void Agent::check_saved_tools(const Array& mcp_tools) {
+  std::map<std::string, const Value*> now;
+  for (const Value& t : mcp_tools) now[t["name"].as_str()] = &t;
+  std::string gone, changed, added;
+  auto list = [](std::string& names, const std::string& name) { names += (names.empty() ? "" : ", ") + name; };
+  for (const Value& t : tools_.items()) {
+    const std::string& name = t["name"].as_str();
+    if (name.rfind("mcp__", 0) != 0) continue;
+    const auto it = now.find(name);
+    if (it == now.end()) {
+      list(gone, name);
+      broken_[name] = "Not run: " + name + " isn't available now. Its MCP server isn't running, or no longer has it.";
+    } else if (!same(t, *it->second)) {
+      list(changed, name);
+      broken_[name] = "Not run: " + name + " has changed since this conversation started, so it can't be used here. "
+                      "The user can start a new conversation to use it.";
+    }
+    if (it != now.end()) now.erase(it);
+  }
+  for (const auto& entry : now) {
+    list(added, entry.first);
+    broken_[entry.first] = "Not run: " + entry.first + " was added after this conversation started, so it can't be used here.";
+  }
+  if (!gone.empty())
+    fe_->notice(Frontend::Level::Warn, "not available in this resumed conversation: " + gone);
+  if (!changed.empty())
+    fe_->notice(Frontend::Level::Warn, "changed since this conversation started, so only new ones can use them: " + changed);
+  if (!added.empty())
+    fe_->notice(Frontend::Level::Info, "added since this conversation started, so only new ones can use them: " + added);
 }
 
 std::string Agent::build_body(size_t count, bool compact_now) {
@@ -524,7 +688,7 @@ bool Agent::send(StreamAccumulator& acc, bool compact_now, Rejected& rejected) {
   Rejected again;
   for (size_t n = 0; n < attempts.size() && !ok; ++n) {
     for (Value* b : attempts[n]) {
-      b->set("content", "[ax: this tool ran, but the API didn't accept its result (" + rejected.problem.substr(0, 300) +
+      b->set("content", "[ax: this call may have run, but the API didn't accept its result (" + rejected.problem.substr(0, 300) +
                             "). Check what it did before running it again, and ask for less output.]");
       b->set("is_error", true);
     }
@@ -532,6 +696,7 @@ bool Agent::send(StreamAccumulator& acc, bool compact_now, Rejected& rejected) {
     if (!ok && again.problem.empty()) break;  // cancelled, or a failure that says nothing about the results
   }
   if (ok) {
+    for (size_t i = from; i < messages_.size(); ++i) change(i, 1, {Value(messages_[i])});  // save what was replaced
     feedback_.forget_content();
     fe_->notice(Frontend::Level::Warn, "The API didn't accept a tool result, so the model was told that instead: " + rejected.problem);
     return true;
@@ -555,7 +720,7 @@ bool Agent::fallbacks() const { return cfg_.fallbacks && cfg_.model.find("haiku"
 bool Agent::needs_approval(const std::string& name, const json::Value& input) const {
   if (cfg_.yolo) return false;
   for (const auto& key : always_allow_)
-    if (always_covers(key, name, input)) return false;
+    if (always_covers(key, name, input, cfg_.cwd)) return false;
   if (is_builtin_tool(name)) return tool_needs_approval(name, input, cfg_.cwd, processes_.log_dir());
   if (mcp_)
     if (const McpTool* t = mcp_->find(name)) return !t->read_only;
@@ -563,6 +728,7 @@ bool Agent::needs_approval(const std::string& name, const json::Value& input) co
 }
 
 std::string Agent::refuse(const std::string& name, const json::Value& input) const {
+  if (const auto it = broken_.find(name); it != broken_.end()) return it->second;
   return name == "process" ? processes_.refuse(input) : feedback_.refuse_write(name, input);
 }
 
@@ -615,7 +781,21 @@ std::string Agent::run_turn(const std::string& text) {
 }
 
 std::string Agent::run_turn(json::Array user_content) {
-  turn_ = {messages_.size(), false, {}, context_tokens_, instructions_, undone_};
+  // First, so the conversation can be saved before any of it is sent.
+  cancel_->store(false);
+  if (!prepare_tools()) {
+    fe_->notice(Frontend::Level::Warn, "Your message was not added to the conversation.");
+    TurnStats stats;
+    stats.stop_reason = "cancelled";
+    fe_->turn_end(stats);
+    return stats.stop_reason;
+  }
+  std::string title;
+  for (const Value& b : user_content)
+    if (title.empty()) title = b["text"].as_str().substr(0, 400);
+  if (messages_.empty()) start_saving(title);
+
+  turn_ = {messages_.size(), false, {}, context_tokens_, instructions_, undone_, resume_note_};
   size_t listed = 0;
   std::string did;  // what tools may have changed, in case this turn has to be undone
   std::string news = processes_.news();
@@ -623,19 +803,30 @@ std::string Agent::run_turn(json::Array user_content) {
     news = "An earlier turn was removed from this conversation, but these tool calls had already run, so their effects remain. "
            "Check the current state before relying on it:" + undone_ + (news.empty() ? "" : "\n\n") + news;
   undone_.clear();
+  if (!resume_note_.empty()) news = resume_note_ + (news.empty() ? "" : "\n\n") + news;
+  resume_note_.clear();
+  // These are only sent once, even if the prompt is undone: they may be why.
+  Array attached;
+  for (size_t i = attachments_.size(); i-- > 0;) {
+    user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", tagged("ax-note", attachments_[i].text)}}));
+    attached.insert(attached.begin(), attachments_[i].label);
+  }
+  attachments_.clear();
   if (!news.empty())
     user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", tagged("ax-note", news)}}));
   if (cfg_.instructions)
     if (std::string text = report(instructions_.start()); !text.empty())
       user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", text}}));
-  messages_.push_back(Value(Object{{"role", "user"}, {"content", Value(std::move(user_content))}}));
+  const bool had_attachments = !attached.empty();
+  Object more{{"kind", "prompt"}};
+  if (had_attachments) more.emplace_back("attached", Value(std::move(attached)));
+  change(messages_.size(), 0, {Value(Object{{"role", "user"}, {"content", Value(std::move(user_content))}})}, std::move(more));
 
   auto t0 = std::chrono::steady_clock::now();
   const Usage used_before = totals_;
   TurnStats stats;
   stats.stop_reason = "end_turn";
   StreamAccumulator acc{StreamCallbacks{}};
-  cancel_->store(false);
 
   for (int requests = 0;; ++requests) {
     if (cfg_.max_turns > 0 && requests >= cfg_.max_turns) {
@@ -655,10 +846,9 @@ std::string Agent::run_turn(json::Array user_content) {
       stats.stop_reason = cancel_->load() ? "cancelled" : "error";
       if (first && !rejected.problem.empty()) {
         // Keeping the prompt could make every later request fail too.
-        const std::string undone = turn_.undone;
-        undo_turn();
-        undone_ = undone;
-        fe_->notice(Frontend::Level::Warn, "Your message was not added to the conversation.");
+        undo_turn(turn_.undone);
+        fe_->notice(Frontend::Level::Warn, std::string("Your message was not added to the conversation.") +
+                                               (had_attachments ? " Neither were the chats attached to it." : ""));
       }
       break;
     }
@@ -667,22 +857,22 @@ std::string Agent::run_turn(json::Array user_content) {
     if (acc.stop_reason == "refusal") {
       // A refusal can cut a tool call off mid-input, and what led to it would probably be refused
       // again, so drop the whole turn. What its tools did still happened, so tell the model next time.
-      const std::string undone = turn_.undone;
-      undo_turn();
-      undone_ = undone + did;
+      undo_turn(turn_.undone + did);
       fe_->notice(Frontend::Level::Warn, std::string("The model declined this request; it was removed from the conversation.") +
-                                             (did.empty() ? "" : " Anything its tools changed is still there."));
+                                             (did.empty() ? "" : " Anything its tools changed is still there.") +
+                                             (had_attachments ? " The chats attached to it were removed too." : ""));
       stats.stop_reason = "refusal";
       break;
     }
 
     // An empty message would make the next request fail.
     if (!acc.blocks.empty()) {
-      messages_.push_back(Value(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}}));
+      Value reply(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}});
       if (cfg_.responses) {
-        messages_.back().set("items", Value(acc.items));
-        messages_.back().set("model", cfg_.model);
+        reply.set("items", Value(acc.items));
+        reply.set("model", cfg_.model);
       }
+      push(std::move(reply));
     }
     if (acc.stop_reason == "pause_turn") continue;
 
@@ -725,7 +915,7 @@ std::string Agent::run_turn(json::Array user_content) {
           back_to_back = false;  // the user can take any amount of time
           Frontend::Approval a = fe_->approve(id, name, input, name == "process" ? processes_.about(input) : "", feedback);
           if (a == Frontend::Approval::AllowAlways) {
-            std::string key = always_key(name, input);
+            std::string key = always_key(name, input, cfg_.cwd);
             if (!key.empty()) always_allow_.insert(key);
           }
           allowed = a != Frontend::Approval::Deny;
@@ -738,6 +928,8 @@ std::string Agent::run_turn(json::Array user_content) {
                  true, Value()};
           if (feedback.empty()) stop = true;  // a plain "no" hands control back
         } else {
+          // On disk first if it may change something, so it's never taken for a call that didn't start.
+          save(Value(Object{{"type", "call"}, {"id", id}}), may_change_things(name, input, mcp_));
           fe_->tool_running(id);
           res = execute(name, input, back_to_back);
           if (may_change_things(name, input, mcp_)) {
@@ -771,7 +963,9 @@ std::string Agent::run_turn(json::Array user_content) {
       else r.emplace_back("content", res.text.empty() ? std::string("(empty)") : res.text);
       if (res.is_error) r.emplace_back("is_error", true);
       results.push_back(Value(std::move(r)));
+      if (log_) save(Value(Object{{"type", "result"}, {"process", processes_.last_id()}, {"block", results.back()}}));
     }
+    save(Value(Object{{"type", "results"}}));  // the same as pushing this message
     messages_.push_back(Value(Object{{"role", "user"}, {"content", Value(std::move(results))}}));
     if (stop) {
       stats.stop_reason = cancel_->load() ? "cancelled" : "denied";
