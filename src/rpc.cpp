@@ -3,9 +3,13 @@
 #include <fcntl.h>
 #if defined(__APPLE__)
 #include <spawn.h>
+#include <sys/event.h>
+#elif defined(__linux__)
+#include <sys/syscall.h>
 #endif
 #include <pthread.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -57,6 +61,23 @@ std::string which(const std::string& raw) {
     start = end + 1;
   }
   return "";
+}
+
+int open_exit_fd(pid_t pid) {
+#if defined(__APPLE__)
+  int kq = kqueue();  // pollable itself; not inherited by children
+  if (kq < 0) return -1;
+  struct kevent ev;
+  EV_SET(&ev, pid, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, nullptr);
+  if (kevent(kq, &ev, 1, nullptr, 0, nullptr) == 0) return kq;
+  close(kq);
+  return -1;
+#elif defined(__linux__) && defined(SYS_pidfd_open)
+  return static_cast<int>(syscall(SYS_pidfd_open, pid, 0));  // close-on-exec
+#else
+  (void)pid;
+  return -1;
+#endif
 }
 
 bool make_pipe(int fds[2]) {
@@ -111,7 +132,10 @@ pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
   posix_spawn_file_actions_init(&fa);
   posix_spawnattr_init(&attr);
   for (int i = 0; i < 3; ++i) {
-    if (std_fds[i] >= 0) posix_spawn_file_actions_adddup2(&fa, std_fds[i], i);
+    // A session leader gets its controlling terminal by opening one.
+    if (i == 0 && spec.new_session && !spec.tty.empty())
+      posix_spawn_file_actions_addopen(&fa, 0, spec.tty.c_str(), O_RDWR, 0);
+    else if (std_fds[i] >= 0) posix_spawn_file_actions_adddup2(&fa, std_fds[i], i);
     else posix_spawn_file_actions_addinherit_np(&fa, i);
   }
 #pragma clang diagnostic push
@@ -119,7 +143,9 @@ pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
   if (!spec.cwd.empty()) posix_spawn_file_actions_addchdir_np(&fa, spec.cwd.c_str());
 #pragma clang diagnostic pop
   short flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
-  if (spec.new_process_group) {
+  if (spec.new_session) {
+    flags |= POSIX_SPAWN_SETSID;
+  } else if (spec.new_process_group) {
     flags |= POSIX_SPAWN_SETPGROUP;
     posix_spawnattr_setpgroup(&attr, 0);
   }
@@ -150,7 +176,8 @@ pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
     return -1;
   }
   if (pid == 0) {
-    if (spec.new_process_group) setpgid(0, 0);
+    if (spec.new_session) setsid();
+    else if (spec.new_process_group) setpgid(0, 0);
     signal(SIGINT, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
     signal(SIGTERM, SIG_DFL);
@@ -159,12 +186,13 @@ pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
     sigprocmask(SIG_SETMASK, &none, nullptr);
     for (int i = 0; i < 3; ++i)
       if (std_fds[i] >= 0) dup2(std_fds[i], i);
+    if (spec.new_session && !spec.tty.empty()) ioctl(0, TIOCSCTTY, 0);
     for (long fd = 3; fd < max_fd; ++fd) close(static_cast<int>(fd));
     if (!spec.cwd.empty() && chdir(spec.cwd.c_str()) != 0) _exit(126);
     execve(exe.c_str(), cargv.data(), cenv.data());
     _exit(127);
   }
-  if (spec.new_process_group) setpgid(pid, pid);
+  if (spec.new_process_group && !spec.new_session) setpgid(pid, pid);
   return pid;
 #endif
 }

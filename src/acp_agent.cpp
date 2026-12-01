@@ -13,6 +13,8 @@
 
 #include "acp.hpp"
 
+#include "provider.hpp"
+
 namespace ax {
 
 namespace {
@@ -31,7 +33,7 @@ std::string relative(const std::string& path, const std::string& cwd) {
 std::string tool_kind(const std::string& name) {
   if (name == "read_file") return "read";
   if (name == "write_file" || name == "edit_file") return "edit";
-  if (name == "bash") return "execute";
+  if (name == "bash" || name == "process") return "execute";
   return "other";
 }
 
@@ -41,6 +43,7 @@ std::string tool_title(const std::string& name, const Value& in, const std::stri
   if (name == "write_file") return "Write " + relative(p, cwd);
   if (name == "edit_file") return "Edit " + relative(p, cwd);
   if (name == "bash") return "`" + tool_summary(name, in) + "`";
+  if (name == "process") return "Process " + tool_summary(name, in);
   if (name.rfind("mcp__", 0) == 0) {
     std::string rest = name.substr(5);
     size_t sep = rest.find("__");
@@ -52,11 +55,9 @@ std::string tool_title(const std::string& name, const Value& in, const std::stri
 Value config_options(const Config& c) {
   Array models;
   bool listed = false;
-  for (auto [id, label] : {std::pair<const char*, const char*>{"claude-opus-5-5", "Claude Opus 5.5"},
-                           {"claude-sonnet-5-5", "Claude Sonnet 5.5"},
-                           {"claude-haiku-5-5", "Claude Haiku 5.5"},
-                           {"claude-fable-5-2", "Claude Fable 5.2"}}) {
-    models.push_back(Value(Object{{"value", id}, {"name", label}}));
+  const Provider* provider = find_provider(c.provider);
+  for (const char* id : provider ? provider->models : std::vector<const char*>{}) {
+    models.push_back(Value(Object{{"value", id}, {"name", id}}));
     if (c.model == id) listed = true;
   }
   if (!listed) models.push_back(Value(Object{{"value", c.model}, {"name", c.model}}));
@@ -101,6 +102,34 @@ Array convert_prompt(const Value& blocks) {
   return out;
 }
 
+// What the user is approving, in full: editors may show only the title and content.
+Array approval_content(const std::string& name, const Value& in, const std::string& about, const std::string& cwd) {
+  const std::string path = tool_path(ToolContext{cwd, nullptr}, name, in);
+  if (name == "write_file") {
+    std::string old;
+    Value before = current_text(path, old) ? Value(visible(old)) : Value();
+    return {Value(Object{{"type", "diff"}, {"path", path}, {"oldText", std::move(before)},
+                         {"newText", visible(in["content"].as_str())}})};
+  }
+  Array out;
+  if (name == "edit_file") {
+    if (in["replace_all"].as_bool(false))
+      out.push_back(Value(Object{{"type", "content"}, {"content", Value(Object{{"type", "text"}, {"text", "Replaces every occurrence:"}})}}));
+    out.push_back(Value(Object{{"type", "diff"}, {"path", path}, {"oldText", visible(in["old_string"].as_str())},
+                               {"newText", visible(in["new_string"].as_str())}}));
+    return out;
+  }
+  std::string text = name == "bash" ? in["command"].as_str() : name == "read_file" ? path : name == "process" ? about : in.dump();
+  for (const DiffLine& l : approval_details(name, in, cwd))
+    if (name == "process" || (name == "bash" && l.kind == '~')) text += "\n" + l.text;
+  text = visible(text);
+  std::string fence = "```";  // longer than any run of backticks in the text, so it can't end the block
+  while (text.find(fence) != std::string::npos) fence += "`";
+  out.push_back(Value(Object{{"type", "content"},
+                             {"content", Value(Object{{"type", "text"}, {"text", fence + "\n" + text + "\n" + fence}})}}));
+  return out;
+}
+
 class AcpFrontend : public Frontend {
  public:
   AcpFrontend(RpcPeer& peer, std::string sid, std::string cwd, std::atomic<bool>* cancel)
@@ -109,6 +138,10 @@ class AcpFrontend : public Frontend {
 
   void text_delta(std::string_view text) override { chunk("agent_message_chunk", text); }
   void thinking_delta(std::string_view text) override { chunk("agent_thought_chunk", text); }
+
+  void reply_discarded() override {  // what was sent can't be taken back
+    chunk("agent_message_chunk", "\n\n*The reply above was cut off; ignore it. Asking again.*\n\n");
+  }
 
   void tool_start(const std::string& id, const std::string& name, const Value& input) override {
     Object u{{"sessionUpdate", "tool_call"},
@@ -122,7 +155,8 @@ class AcpFrontend : public Frontend {
     update(Value(std::move(u)));
   }
 
-  Approval approve(const std::string& id, const std::string& name, const Value& input, std::string& feedback) override {
+  Approval approve(const std::string& id, const std::string& name, const Value& input, const std::string& about,
+                   std::string& feedback) override {
     feedback.clear();
     Array options{Value(Object{{"optionId", "allow"}, {"name", "Allow"}, {"kind", "allow_once"}})};
     std::string scope = always_label(name, input);
@@ -133,7 +167,8 @@ class AcpFrontend : public Frontend {
     Value params(Object{
         {"sessionId", sid_},
         {"toolCall", Value(Object{{"toolCallId", id}, {"title", tool_title(name, input, cwd_)},
-                                  {"kind", tool_kind(name)}, {"rawInput", input}})},
+                                  {"kind", tool_kind(name)}, {"rawInput", input},
+                                  {"content", Value(approval_content(name, input, about, cwd_))}})},
         {"options", Value(std::move(options))},
     });
     RpcPeer::Reply r = peer_.call("session/request_permission", std::move(params), -1, cancel_);
@@ -164,7 +199,7 @@ class AcpFrontend : public Frontend {
                                      {"newText", in["content"].as_str()}}));
     } else {
       std::string text = r.text.size() > 20000 ? r.text.substr(0, 20000) + "\n…" : r.text;
-      if (name == "bash") text = "```\n" + text + "\n```";
+      if (name == "bash" || name == "process") text = "```\n" + text + "\n```";
       content.push_back(Value(Object{{"type", "content"}, {"content", Value(Object{{"type", "text"}, {"text", text}})}}));
     }
     update(Value(Object{{"sessionUpdate", "tool_call_update"},
@@ -242,7 +277,7 @@ std::vector<McpServerConfig> mcp_from_acp(const Value& list) {
 
 }  // namespace
 
-int run_acp_agent(Config base) {
+int run_acp_agent(Config base, const std::string& provider_id, const std::string& model) {
   RpcPeer peer(STDIN_FILENO, STDOUT_FILENO);
   std::mutex mu;
   std::condition_variable cv;
@@ -275,8 +310,8 @@ int run_acp_agent(Config base) {
     } else if (method == "authenticate") {
       peer.respond(id, Value(Object{}));
     } else if (method == "session/new") {
-      if (base.api_key.empty() && base.auth_token.empty()) {
-        peer.respond_error(id, -32000, "Authentication required: set ANTHROPIC_API_KEY for ax");
+      if (std::string why; !set_provider(base, provider_id, model, why)) {  // checked each time: the user may have signed in since
+        peer.respond_error(id, -32000, "Authentication required: " + why);
         return;
       }
       std::string cwd = params["cwd"].as_str();
@@ -342,7 +377,10 @@ int run_acp_agent(Config base) {
         } else {
           stop = s->agent->run_turn(std::move(content));
         }
-        if (stop == "error") stop = "end_turn";  // the error text was already streamed
+        if (stop == "max_turns") stop = "max_turn_requests";
+        else if (stop == "model_context_window_exceeded") stop = "max_tokens";
+        else if (stop != "max_tokens" && stop != "refusal" && stop != "cancelled")
+          stop = "end_turn";  // ACP has no other reasons; errors and denials were already shown to the user
         s->busy = false;
         peer.respond(id, Value(Object{{"stopReason", stop}}));
       }).detach();
@@ -384,6 +422,7 @@ int run_acp_agent(Config base) {
   std::unique_lock<std::mutex> lk(mu);
   cv.wait(lk, [&] { return closed; });
   for (auto& [k, s] : sessions) s->cancel = true;
+  stop_all_processes();
   std::fflush(stdout);
   std::_Exit(0);  // detached workers and MCP children see EOF and stop
 }

@@ -42,11 +42,16 @@ struct SpawnSpec {
   std::string cwd;                // empty: inherit
   int stdin_fd = -1, stdout_fd = -1, stderr_fd = -1;  // -1: inherit ours
   bool new_process_group = true;
+  bool new_session = false;  // no controlling terminal; also a new process group
+  std::string tty;           // with new_session: the terminal to control. The fds must be open on it
 };
 
 // The child gets fds 0-2 only (nothing else leaks), default signal handling and
 // an empty signal mask. Returns the pid, or -1 with `error` set.
 pid_t spawn_child(const SpawnSpec& spec, std::string& error);
+// A descriptor that poll() reports readable once our child `pid` exits, or -1
+// if there is none (old kernel, no free descriptors, or it has already exited).
+int open_exit_fd(pid_t pid);
 // pipe() with both ends close-on-exec.
 bool make_pipe(int fds[2]);
 

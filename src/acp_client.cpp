@@ -196,12 +196,8 @@ struct Client {
       }
       peer.respond(id, Value(Object{{"content", data}}));
     } else {
-      std::error_code ec;
-      fs::create_directories(fs::path(path).parent_path(), ec);
-      std::ofstream f(path, std::ios::binary | std::ios::trunc);
-      const std::string& c = p["content"].as_str();
-      f.write(c.data(), static_cast<std::streamsize>(c.size()));
-      if (!f) return peer.respond_error(id, -32603, "write failed: " + path);
+      std::string error;
+      if (!write_all(path, p["content"].as_str(), error)) return peer.respond_error(id, -32603, error);
       peer.respond(id, Value(Object{}));
     }
   }
@@ -221,32 +217,11 @@ struct Client {
     for (const Value& item : call["content"].items()) {
       if (item["type"].as_str() != "diff") continue;
       shown = true;
-      auto lines = [](const std::string& s) {
-        std::vector<std::string> out;
-        size_t pos = 0;
-        while (pos < s.size()) {
-          size_t nl = s.find('\n', pos);
-          out.push_back(s.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
-          if (nl == std::string::npos) break;
-          pos = nl + 1;
-        }
-        return out;
-      };
-      std::vector<std::string> a = lines(item["oldText"].as_str()), b = lines(item["newText"].as_str());
-      size_t pre = 0;
-      while (pre < a.size() && pre < b.size() && a[pre] == b[pre]) ++pre;
-      size_t suf = 0;
-      while (suf < a.size() - pre && suf < b.size() - pre && a[a.size() - 1 - suf] == b[b.size() - 1 - suf]) ++suf;
       term.styled(ansi::bold, "    " + item["path"].as_str() + (item["oldText"].is_null() ? " (new file)" : "") + "\n");
-      int budget = 40;
-      for (size_t i = pre; i < a.size() - suf && budget > 0; ++i, --budget) term.styled(ansi::red, "    - " + a[i] + "\n");
-      for (size_t i = pre; i < b.size() - suf && budget > 0; ++i, --budget) term.styled(ansi::green, "    + " + b[i] + "\n");
-      if (budget <= 0) term.styled(ansi::dim, "    … (diff truncated)\n");
+      term.diff(line_diff(item["oldText"].as_str(), item["newText"].as_str()));
     }
     if (!shown && raw.is_object() && raw.size() > 0) {
-      std::string j = raw.dump();
-      if (j.size() > 400) j = j.substr(0, 400) + "…";
-      term.styled(ansi::dim, "    " + j + "\n");
+      term.styled(ansi::dim, "    " + raw.dump() + "\n");
     }
   }
 
@@ -388,6 +363,8 @@ std::vector<AcpAgentSpec> acp_agents() {
        "needs Node.js: npm i -g @google/gemini-cli"},
       {"fx", "fx", {{"~/.local/bin/fx", "acp"}, {"fx", "acp"}}, {}, "install fx from fx.sh"},
       {"opencode", "OpenCode", {{"~/.opencode/bin/opencode", "acp"}, {"opencode", "acp"}}, {}, "install it from opencode.ai"},
+      {"grok", "Grok", {{"~/.grok/bin/grok", "agent", "stdio"}, {"grok", "agent", "stdio"}}, {},
+       "install the Grok CLI from x.ai, then run grok login"},
   };
   // Point the adapters at the user's own CLIs when they are installed.
   if (std::string c = which("claude"); !c.empty()) out[0].env.emplace_back("CLAUDE_CODE_EXECUTABLE", c);
@@ -535,10 +512,12 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
     if (prompt.empty()) term.styled(ansi::dim, "Ctrl-C cancels a turn · /mode, /model, /help · /exit quits\n\n");
   }
 
+  std::string last_stop = "error";
   std::function<void(const std::string&, bool)> run_prompt = [&](const std::string& text, bool retried) {
     int64_t id = peer.begin("session/prompt",
                             Value(Object{{"sessionId", sid}, {"prompt", Value(Array{Value(Object{{"type", "text"}, {"text", text}})})}}));
     bool sent_cancel = false;
+    last_stop = "error";
     RpcPeer::Reply r;
     for (;;) {
       while (cl.pump()) {
@@ -566,6 +545,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
       return;
     }
     const std::string& stop = r.result["stopReason"].as_str();
+    last_stop = stop;
     if (stop != "end_turn") term.styled(ansi::yellow, "[" + stop + "]\n");
     if (cl.size > 0 || !cl.cost.empty()) {
       std::string line = "  context " + fmt_tokens(cl.used);
@@ -650,7 +630,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
     }
   }
   terminate_process(proc);
-  return 0;
+  return prompt.empty() ? 0 : exit_code(last_stop);
 }
 
 }  // namespace ax

@@ -12,7 +12,7 @@
 
 namespace ax {
 
-int run_acp_agent(Config base);
+int run_acp_agent(Config base, const std::string& provider, const std::string& model);
 
 struct AcpAgentSpec {
   std::string id, label;

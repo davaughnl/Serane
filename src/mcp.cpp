@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <string_view>
 #include <sstream>
 
 #include "http.hpp"
@@ -26,6 +27,7 @@ constexpr const char* kModernVersion = "2026-07-28";
 constexpr const char* kLegacyVersion = "2025-11-25";
 constexpr int kConnectTimeoutMs = 30000;  // npx-launched servers can be slow to start
 constexpr int kProbeTimeoutMs = 3000;
+constexpr size_t kMaxImage = 10000000;  // base64 characters, the API's limit
 constexpr int kCallTimeoutMs = 10 * 60 * 1000;
 constexpr size_t kMaxResultChars = 30000;
 
@@ -83,6 +85,22 @@ Value client_info() {
 }
 
 // MCP content blocks -> Messages API tool_result content blocks.
+// The type of a base64 image, from its first bytes: the API rejects one that doesn't match, whatever
+// the server calls it. "" if it isn't an image the API takes.
+std::string image_type(const std::string& data) {
+  if (data.size() % 4 != 0) return "";
+  size_t end = data.size();
+  while (end > 0 && data.size() - end < 2 && data[end - 1] == '=') --end;
+  for (size_t i = 0; i < end; ++i)
+    if (!std::isalnum(static_cast<unsigned char>(data[i])) && data[i] != '+' && data[i] != '/') return "";
+  auto starts = [&](std::string_view s, size_t at = 0) { return data.compare(at, s.size(), s) == 0; };
+  if (starts("iVBORw0KGgo")) return "image/png";
+  if (starts("/9j/")) return "image/jpeg";
+  if (starts("R0lGOD")) return "image/gif";
+  if (starts("UklGR") && data.size() >= 16 && starts("XRUJQ", 11)) return "image/webp";
+  return "";
+}
+
 Value convert_content(const Value& result, std::string& plain) {
   Array blocks;
   for (const Value& c : result["content"].items()) {
@@ -90,12 +108,21 @@ Value convert_content(const Value& result, std::string& plain) {
     std::string text;
     if (t == "text") {
       text = c["text"].as_str();
-    } else if (t == "image" && !c["data"].as_str().empty()) {
+    } else if (t == "image") {
+      const std::string& data = c["data"].as_str();
+      const std::string type = data.size() <= kMaxImage ? image_type(data) : "";
+      if (type.empty()) {
+        text = data.size() > kMaxImage ? "[image omitted: it is too large]"
+                                       : "[image omitted: it isn't a valid PNG, JPEG, GIF or WebP]";
+        plain += text + "\n";
+        blocks.push_back(Value(Object{{"type", "text"}, {"text", text}}));
+        continue;
+      }
       blocks.push_back(Value(Object{
           {"type", "image"},
           {"source", Value(Object{{"type", "base64"},
-                                  {"media_type", c["mimeType"].as_str().empty() ? "image/png" : c["mimeType"].as_str()},
-                                  {"data", c["data"].as_str()}})},
+                                  {"media_type", type},
+                                  {"data", data}})},
       }));
       plain += "[image]\n";
       continue;
@@ -219,7 +246,7 @@ McpClient::~McpClient() {
 
 std::string McpClient::stderr_tail() const { return impl_->tail ? impl_->tail->text(5) : ""; }
 
-void McpClient::notify(const std::string& method, json::Value params) {
+void McpClient::notify(const std::string& method, json::Value params, const std::atomic<bool>* cancel) {
   if (impl_->peer) {
     impl_->peer->notify(method, std::move(params));
     return;
@@ -234,7 +261,7 @@ void McpClient::notify(const std::string& method, json::Value params) {
   if (!impl_->session_id.empty()) h.push_back("mcp-session-id: " + impl_->session_id);
   for (const auto& [k, v] : cfg_.headers) h.push_back(k + ": " + v);
   static const std::atomic<bool> never{false};
-  impl_->http.post_stream(cfg_.url, h, msg.dump(), [](std::string_view) {}, never);
+  impl_->http.post_stream(cfg_.url, h, msg.dump(), [](std::string_view) {}, cancel ? *cancel : never, kConnectTimeoutMs);
 }
 
 RpcPeer::Reply McpClient::request(const std::string& method, json::Value params, int timeout_ms,
@@ -303,7 +330,7 @@ RpcPeer::Reply McpClient::request(const std::string& method, json::Value params,
         if (is_sse) sse.feed(chunk);
         else body.append(chunk);
       },
-      cancel ? *cancel : never);
+      cancel ? *cancel : never, timeout_ms);
   ctype = res.header("content-type");
   if (std::string sid = res.header("mcp-session-id"); !sid.empty()) impl_->session_id = sid;
   if (res.aborted) {
@@ -311,7 +338,7 @@ RpcPeer::Reply McpClient::request(const std::string& method, json::Value params,
     reply.message = "cancelled";
     return reply;
   }
-  if (!res.error.empty()) {
+  if (!res.error.empty() && !found) {
     reply.message = res.error;
     return reply;
   }
@@ -353,7 +380,7 @@ RpcPeer::Reply McpClient::request(const std::string& method, json::Value params,
   return reply;
 }
 
-bool McpClient::connect(const std::string& cwd, std::string& error) {
+bool McpClient::connect(const std::string& cwd, std::string& error, const std::atomic<bool>* cancel) {
   cwd_ = cwd;
   if (cfg_.type == "stdio") {
     std::vector<std::string> argv{cfg_.command};
@@ -377,7 +404,7 @@ bool McpClient::connect(const std::string& cwd, std::string& error) {
 
   // Probe for a 2026-07-28 server; anything else falls back to initialize.
   modern_ = true;
-  RpcPeer::Reply probe = request("server/discover", Value(Object{}), kProbeTimeoutMs, nullptr);
+  RpcPeer::Reply probe = request("server/discover", Value(Object{}), kProbeTimeoutMs, cancel);
   modern_ = false;
   bool modern = false;
   if (probe.ok) {
@@ -398,7 +425,7 @@ bool McpClient::connect(const std::string& cwd, std::string& error) {
         Value(Object{{"protocolVersion", kLegacyVersion},
                      {"capabilities", Value(Object{{"roots", Value(Object{{"listChanged", false}})}})},
                      {"clientInfo", client_info()}}),
-        kConnectTimeoutMs, nullptr);
+        kConnectTimeoutMs, cancel);
     if (!init.ok) {
       error = "initialize failed: " + (init.message.empty() ? std::string("no response") : init.message);
       if (auto t = stderr_tail(); !t.empty()) error += "\n" + t;
@@ -406,18 +433,25 @@ bool McpClient::connect(const std::string& cwd, std::string& error) {
     }
     version_ = init.result["protocolVersion"].as_str();
     if (version_.empty()) version_ = kLegacyVersion;
-    notify("notifications/initialized", Value());
+    notify("notifications/initialized", Value(), cancel);
   }
-  return list_tools(error);
+  return list_tools(error, cancel);
 }
 
-bool McpClient::list_tools(std::string& error) {
+bool McpClient::list_tools(std::string& error, const std::atomic<bool>* cancel) {
+  using Clock = std::chrono::steady_clock;
+  const auto deadline = Clock::now() + std::chrono::milliseconds(kConnectTimeoutMs);  // for all pages together
   tools_.clear();
   std::string cursor;
   for (int page = 0; page < 50; ++page) {
     Value params(Object{});
     if (!cursor.empty()) params.set("cursor", cursor);
-    RpcPeer::Reply r = request("tools/list", params, kConnectTimeoutMs, nullptr);
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+    if (left <= 0) {
+      error = "tools/list failed: timed out";
+      return false;
+    }
+    RpcPeer::Reply r = request("tools/list", params, static_cast<int>(left), cancel);
     if (!r.ok) {
       error = "tools/list failed: " + r.message;
       return false;
@@ -458,6 +492,7 @@ ToolResult McpClient::call(const std::string& tool, const json::Value& args, con
 // ---------------------------------------------------------------- manager
 
 McpManager::~McpManager() {
+  stop_ = true;
   for (auto& t : threads_)
     if (t.joinable()) t.join();
 }
@@ -470,20 +505,33 @@ void McpManager::start(std::vector<McpServerConfig> servers, const std::string& 
     e->client = std::make_unique<McpClient>(std::move(cfg));
     Entry* raw = e.get();
     servers_.push_back(std::move(e));
-    threads_.emplace_back([raw, cwd] {
+    threads_.emplace_back([this, raw, cwd] {
       block_sigint();
-      raw->ok = raw->client->connect(cwd, raw->error);
+      raw->ok = raw->client->connect(cwd, raw->error, &stop_);
       raw->done = true;
     });
   }
 }
 
-void McpManager::wait_ready() {
-  if (ready_) return;
+bool McpManager::wait_ready(const std::atomic<bool>* cancel) {
+  if (ready_) return true;
+  for (auto& e : servers_)
+    while (!e->done) {
+      if (cancel && cancel->load()) return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
   for (auto& t : threads_)
     if (t.joinable()) t.join();
   threads_.clear();
   ready_ = true;
+  return true;
+}
+
+std::vector<std::string> McpManager::failures() const {
+  std::vector<std::string> out;
+  for (auto& e : servers_)
+    if (e->done && !e->ok) out.push_back(e->client->config().name + ": " + e->error);
+  return out;
 }
 
 json::Array McpManager::tool_definitions() {

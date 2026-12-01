@@ -7,7 +7,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <set>
 #include <sstream>
 
@@ -22,6 +21,7 @@ constexpr size_t kMaxWalkFiles = 20000;
 constexpr size_t kMaxListed = 20;     // paths named in a change report
 constexpr size_t kMaxCheckErrors = 8;
 constexpr long kCheckTimeoutMs = 10000;
+constexpr long kSnapshotTimeoutMs = 5000;
 
 std::string lower_ext(const std::string& path) {
   std::string e = fs::path(path).extension().string();
@@ -297,23 +297,9 @@ FileStamp to_stamp(const struct stat& st) {
 void add_to_snapshot(Snapshot& snap, const std::string& cwd, std::string rel) {
   struct stat st {};
   if (lstat((fs::path(cwd) / rel).c_str(), &st) != 0) return;
-  if (S_ISDIR(st.st_mode)) snap.complete = false;  // submodule or nested repository: git lists only the folder
-  else if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) snap.files.emplace(std::move(rel), to_stamp(st));
+  if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) snap.files.emplace(std::move(rel), to_stamp(st));
 }
 
-size_t fingerprint(const Snapshot& snap) {
-  size_t h = snap.git;
-  auto mix = [&h](size_t v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
-  for (const auto& [path, st] : snap.files) {
-    mix(std::hash<std::string>{}(path));
-    mix(std::hash<int64_t>{}(st.mtime_ns));
-    mix(std::hash<int64_t>{}(st.size));
-    mix(st.mode);
-  }
-  return h;
-}
-
-bool comparable(const Snapshot& s) { return s.ok && s.complete; }
 }  // namespace
 
 FileStamp stamp_of(const std::string& abs_path) {
@@ -324,23 +310,33 @@ FileStamp stamp_of(const std::string& abs_path) {
 
 Snapshot take_snapshot(const std::string& cwd) {
   Snapshot snap;
-  snap.complete = true;
-  ProcResult r = run_process({"git", "-C", cwd, "ls-files", "-z", "-co", "--exclude-standard"}, cwd, 5000, nullptr,
-                             git_safe_env());
-  if (r.spawn_error.empty() && r.code == 0 && !r.dropped) {
-    size_t start = 0, count = 0;
-    while (start < r.output.size()) {
-      size_t end = r.output.find('\0', start);
-      if (end == std::string::npos) end = r.output.size();
-      if (end > start) {
-        if (++count > kMaxGitFiles) return Snapshot{};
-        add_to_snapshot(snap, cwd, r.output.substr(start, end - start));
-      }
-      start = end + 1;
-    }
+  auto failed = [](std::string why) {
+    Snapshot none;
+    none.problem = std::move(why);
+    return none;
+  };
+  // Read the list as it arrives: in a large repository it is bigger than the capture limit.
+  std::string partial;  // a path split between two chunks
+  size_t count = 0;
+  ProcResult r = run_process({"git", "-C", cwd, "ls-files", "-z", "-co", "--exclude-standard"}, cwd,
+                             kSnapshotTimeoutMs, nullptr, git_safe_env(), [&](std::string_view chunk) {
+                               for (;;) {
+                                 size_t end = chunk.find('\0');
+                                 partial.append(chunk.substr(0, end));
+                                 if (end == std::string_view::npos) return true;
+                                 if (++count > kMaxGitFiles) return false;
+                                 add_to_snapshot(snap, cwd, std::move(partial));
+                                 partial.clear();
+                                 chunk.remove_prefix(end + 1);
+                               }
+                             });
+  if (count > kMaxGitFiles) return failed("there are more than " + std::to_string(kMaxGitFiles) + " files");
+  if (r.timed_out) return failed("listing the files took too long");
+  if (r.spawn_error.empty() && r.code == 0) {
     snap.ok = snap.git = true;
     return snap;
   }
+  snap.files.clear();
 
   // Not a git repository: bounded walk.
   std::error_code ec;
@@ -354,10 +350,12 @@ Snapshot take_snapshot(const std::string& cwd) {
       continue;
     }
     if (name == ".DS_Store") continue;
-    if (snap.files.size() >= kMaxWalkFiles) return Snapshot{};
+    if (snap.files.size() >= kMaxWalkFiles)
+      return failed("there are more than " + std::to_string(kMaxWalkFiles) + " files and git can't list them");
     add_to_snapshot(snap, cwd, e.path().lexically_relative(cwd).string());
   }
-  snap.ok = !ec;
+  if (ec) return failed("the folder can't be read: " + ec.message());
+  snap.ok = true;
   return snap;
 }
 
@@ -396,9 +394,17 @@ std::string Feedback::rel(const std::string& abs) const {
 
 void Feedback::clear() {
   reads_.clear();
-  failures_.clear();
   pending_stale_.clear();
-  have_pre_ = false;
+  reported_problem_.clear();
+  have_pre_ = reusable_ = reused_ = false;
+}
+
+void Feedback::forget_content() {
+  for (auto& [path, r] : reads_) {
+    r.seen = false;
+    r.lines.clear();
+    r.total = r.cut_line = 0;
+  }
 }
 
 std::vector<std::string> Feedback::stale_reads() {
@@ -407,50 +413,103 @@ std::vector<std::string> Feedback::stale_reads() {
     if (r.stale) continue;
     FileStamp now = stamp_of(path);
     if (now != r.stamp) {
-      r.stale = true;
-      r.stamp = now;
+      r = Read{now, true};
       out.push_back(path);
     }
   }
   return out;
 }
 
-void Feedback::before(const std::string& name, const json::Value& input) {
-  if (cwd_.empty()) cwd_ = fs::current_path().string();
+std::string Feedback::refuse_write(const std::string& name, const json::Value& input) const {
+  if (name != "write_file") return "";
+  const std::string path = tool_path(ToolContext{cwd_, nullptr}, name, input);
+  if (path.empty()) return "";
+  const FileStamp now = stamp_of(path);
+  if (now.size <= 0) return "";  // nothing there to lose
+  auto it = reads_.find(path);
+  if (it != reads_.end() && it->second.seen && it->second.stamp == now) return "";
+  if (it != reads_.end() && it->second.stamp == now && !it->second.lines.empty()) {
+    const Read& r = it->second;
+    if (r.lines.size() == 1 && r.lines.begin()->first == 1 && r.lines.begin()->second == r.total)
+      return "Not written: line " + std::to_string(r.cut_line) + " of " + rel(path) +
+             " is too long for read_file to show in full, so you haven't seen all of it. Use edit_file.";
+    std::string ranges;
+    for (const auto& [first, last] : r.lines)
+      ranges += (ranges.empty() ? "" : ", ") + std::to_string(first) + "-" + std::to_string(last);
+    return "Not written: you have only read lines " + ranges + " of " + rel(path) + ", which has " +
+           std::to_string(r.total) + ". Read the rest with read_file first, then write it, or use edit_file.";
+  }
+  const std::string why = it == reads_.end() || it->second.stamp == now
+                              ? " already exists and you haven't read its current content."
+                              : " changed since you last read it.";
+  return "Not written: " + rel(path) + why + " Read it with read_file first, then write it, or use edit_file.";
+}
+
+void Feedback::before(const std::string& name, const json::Value& input, bool notes, bool back_to_back) {
   pending_stale_ = stale_reads();
   have_pre_ = false;
-  const std::string cmd = name == "bash" ? input["command"].as_str() : "";
-  if (name == "bash" && (!is_read_only_command(cmd) || failures_.count(cmd))) {
-    pre_ = take_snapshot(cwd_);
-    have_pre_ = pre_.ok;
+  // A stale read means something did change in between: report it as that, not as this command's change.
+  reused_ = back_to_back && reusable_ && pending_stale_.empty();
+  reusable_ = false;
+  if (name == "read_file") {
+    read_stamp_ = stamp_of(tool_path(ToolContext{cwd_, nullptr}, name, input));
+  } else if (notes && ((name == "bash" && !is_read_only_command(input["command"].as_str())) ||
+                       (name == "process" && (input["wait_ms"].as_num() > 0 || input["stop"].as_bool() ||
+                                              !input["input"].as_str().empty())))) {
+    if (!reused_) pre_ = take_snapshot(cwd_);
+    have_pre_ = true;
   }
 }
 
 void Feedback::after(const std::string& name, const json::Value& input, ToolResult& result,
-                     const std::atomic<bool>* cancel) {
+                     const std::atomic<bool>* cancel, bool with_notes) {
   std::vector<std::string> notes;
   const std::string path = tool_path(ToolContext{cwd_, nullptr}, name, input);
 
   if (name == "read_file" && !result.is_error) {
-    reads_[path] = Read{stamp_of(path), false};
+    Read& r = reads_[path];
+    if (r.stamp != read_stamp_ || r.stale) r = Read{read_stamp_};
+    if (!r.seen && result.total_lines > 0) {
+      long first = result.first_line, last = result.last_line;
+      // Join the ranges this one overlaps or touches.
+      for (auto it = r.lines.begin(); it != r.lines.end();) {
+        if (it->first > last + 1 || it->second + 1 < first) {
+          ++it;
+          continue;
+        }
+        first = std::min(first, it->first);
+        last = std::max(last, it->second);
+        it = r.lines.erase(it);
+      }
+      r.lines[first] = last;
+      r.total = result.total_lines;
+      if (result.cut_line) r.cut_line = result.cut_line;
+      r.seen = !r.cut_line && first == 1 && last == r.total;
+    }
   } else if ((name == "write_file" || name == "edit_file") && !result.is_error) {
     bool was_stale = std::find(pending_stale_.begin(), pending_stale_.end(), path) != pending_stale_.end();
-    if (was_stale)
-      notes.push_back(name == "write_file"
-                          ? "[ax] " + rel(path) + " had changed outside your tools since you read it; this write replaced those changes."
-                          : "[ax] " + rel(path) + " had changed outside your tools since you read it; the edit matched the current content.");
-    reads_[path] = Read{stamp_of(path), false};
-    std::string check = check_file(path, cwd_, cancel);
+    if (was_stale && name == "edit_file")
+      notes.push_back("[ax] " + rel(path) + " had changed outside your tools since you read it; the edit matched the current content.");
+    // An edit shows the model only the part it matched.
+    auto it = reads_.find(path);
+    const bool seen = name == "write_file" || (it != reads_.end() && it->second.seen);
+    reads_[path] = Read{stamp_of(path), false, seen};
+    std::string check = with_notes ? check_file(path, cwd_, cancel) : "";
     if (!check.empty()) notes.push_back(std::move(check));
-  } else if (name == "bash") {
-    const std::string cmd = input["command"].as_str();
-    const bool interrupted = result.text.find("[command interrupted by user]") != std::string::npos;
-    const bool failed = result.is_error && !interrupted;
-    const bool mutating = !is_read_only_command(cmd);
+  } else if (have_pre_) {
     Snapshot post;
-    if ((mutating && have_pre_) || failed) post = take_snapshot(cwd_);
+    if (pre_.ok) post = take_snapshot(cwd_);
+    std::string problem = !pre_.ok ? pre_.problem : post.problem;
+    if (problem.empty() && pre_.git != post.git) problem = "git's view of this folder changed while it ran";
+    if (problem.empty()) {
+      reported_problem_.clear();
+    } else if (problem != reported_problem_) {
+      notes.push_back("[ax] File changes were not tracked for this call: " + problem +
+                      ". You won't be told again while this lasts, so check for changes yourself.");
+      reported_problem_ = problem;
+    }
 
-    if (mutating && have_pre_ && post.ok && pre_.git == post.git) {
+    if (problem.empty()) {
       ChangeSet cs = diff_snapshots(pre_, post);
       // A path can also leave the list by becoming ignored; only report it if it is gone.
       cs.deleted.erase(std::remove_if(cs.deleted.begin(), cs.deleted.end(),
@@ -470,7 +529,7 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
             std::string item = std::string(verb) + " " + p;
             if (auto it = reads_.find(abs); it != reads_.end()) {
               item += " (you read this earlier; re-read before editing)";
-              it->second = Read{stamp_of(abs), true};
+              it->second = Read{stamp_of(abs), true, false};
             }
             items.push_back(std::move(item));
           }
@@ -479,34 +538,14 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
         add(cs.created, "new");  // created, or no longer ignored
         add(cs.deleted, "deleted");
         std::string note = "[ax] " + std::to_string(total) + " file" + (total == 1 ? "" : "s") +
-                           " changed while this command ran: " + join(items, ", ");
+                           " changed while this " + (name == "bash" ? "command" : "call") + " ran" +
+                           (reused_ ? " or just before it" : "") + ": " + join(items, ", ");
         if (total > items.size()) note += ", and " + std::to_string(total - items.size()) + " more";
         notes.push_back(std::move(note));
       }
     }
-
-    // F3: same failure, same output. Compares the workspace right after the last
-    // failure with the workspace just before this attempt.
-    if (failed) {
-      Failure now{comparable(post), fingerprint(post), std::hash<std::string>{}(result.text), 0};
-      auto it = failures_.find(cmd);
-      if (it != failures_.end() && it->second.output_hash == now.output_hash) {
-        const bool known = it->second.comparable && have_pre_ && comparable(pre_);
-        if (!known || it->second.fingerprint == fingerprint(pre_)) {
-          now.repeats = it->second.repeats + 1;
-          std::string note = "[ax] Identical failure: this exact command failed with the same output last time (repeat " +
-                             std::to_string(now.repeats) + ")";
-          if (known)
-            note += pre_.git ? "; no changes detected in tracked or unignored files between attempts"
-                             : "; no changes detected between attempts in the files ax scans (hidden, build and "
-                               "dependency folders are skipped)";
-          notes.push_back(note + ".");
-        }
-      }
-      failures_[cmd] = now;
-    } else if (!result.is_error) {
-      failures_.erase(cmd);
-    }
+    reusable_ = post.ok;
+    if (reusable_) pre_ = std::move(post);
     have_pre_ = false;
   }
 
@@ -518,13 +557,8 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
     notes.push_back("[ax] Changed outside your tools since you last read them: " + join(stale, ", ") +
                     ". Re-read before editing.");
 
-  if (notes.empty()) return;
-  std::string extra = join(notes, "\n");
-  if (result.content.is_array() && result.content.size() > 0) {
-    result.content.push(json::Value(json::Object{{"type", "text"}, {"text", extra}}));
-  } else {
-    result.text += "\n\n" + extra;
-  }
+  if (!with_notes || notes.empty()) return;
+  append_note(result, join(notes, "\n"));
 }
 
 }  // namespace ax

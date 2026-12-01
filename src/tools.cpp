@@ -1,17 +1,28 @@
 #include "tools.hpp"
 
+#include "process.hpp"
 #include "rpc.hpp"
 
 #include <fcntl.h>
+#include <glob.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#ifdef __APPLE__
+#include <copyfile.h>
+#else
+#include <sys/xattr.h>
+#endif
 #include <unistd.h>
 
+#include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <map>
+#include <random>
 #include <set>
 #include <vector>
 #include <cstdio>
@@ -29,10 +40,10 @@ using json::Array;
 using json::Object;
 using json::Value;
 
-constexpr size_t kMaxToolOutput = 30000;     // chars returned to the model
-constexpr size_t kMaxCapture = 4 << 20;      // bytes buffered from a command
+constexpr size_t kMaxCapture = 4 << 20;      // bytes kept from a command: half from the start, half from the end
 constexpr size_t kMaxReadBytes = 16 << 20;   // largest file read_file will load
 constexpr int kDefaultReadLines = 2000;
+constexpr size_t kMaxReadChars = 120000;     // read_file stops at the last line that fits
 constexpr size_t kMaxLineLen = 2000;
 
 Value prop(const char* type, const char* desc) {
@@ -52,14 +63,6 @@ Value tool(const char* name, const char* desc, Object props, Array required) {
 }
 
 ToolResult err(std::string msg) { return {std::move(msg), true}; }
-
-// Head + tail truncation so the model sees both the start and the end.
-std::string clip(const std::string& s, size_t limit = kMaxToolOutput) {
-  if (s.size() <= limit) return s;
-  size_t half = limit / 2;
-  return s.substr(0, half) + "\n\n... [" + std::to_string(s.size() - 2 * half) +
-         " characters truncated] ...\n\n" + s.substr(s.size() - half);
-}
 
 bool get_str(const Value& in, const char* key, std::string& out, ToolResult& e, bool required = true) {
   const Value* v = in.find(key);
@@ -98,20 +101,138 @@ bool read_all(const fs::path& p, std::string& out, std::string& error) {
   return true;
 }
 
-bool write_all(const fs::path& p, const std::string& data, std::string& error) {
-  std::error_code ec;
-  if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
-  std::ofstream f(p, std::ios::binary | std::ios::trunc);
-  if (!f) { error = "cannot write " + p.string(); return false; }
-  f.write(data.data(), static_cast<std::streamsize>(data.size()));
-  if (!f) { error = "write failed for " + p.string(); return false; }
+bool write_fd_all(int fd, const std::string& data) {
+  for (size_t done = 0; done < data.size();) {
+    const ssize_t n = write(fd, data.data() + done, data.size() - done);
+    if (n > 0) done += static_cast<size_t>(n);
+    else if (n == 0) { errno = EIO; return false; }
+    else if (errno != EINTR) return false;
+  }
   return true;
+}
+
+// Some network filesystems can't sync; that isn't a failed write.
+bool sync_fd(int fd) { return fsync(fd) == 0 || errno == EINVAL || errno == ENOTSUP; }
+
+// Gives `to` the owner, permissions, ACL and extended attributes of `from`.
+bool copy_metadata(int from, int to, const struct stat& st) {
+  struct stat now {};
+  if (fstat(to, &now) != 0) return false;
+  if ((now.st_uid != st.st_uid || now.st_gid != st.st_gid) && fchown(to, st.st_uid, st.st_gid) != 0) return false;
+#ifdef __APPLE__
+  if (fcopyfile(from, to, nullptr, COPYFILE_ACL | COPYFILE_XATTR) != 0) return false;
+#else
+  const ssize_t size = flistxattr(from, nullptr, 0);
+  if (size < 0 && errno != ENOTSUP) return false;
+  if (size > 0) {
+    std::string names(static_cast<size_t>(size), '\0');
+    const ssize_t got = flistxattr(from, names.data(), names.size());
+    if (got < 0) return false;
+    names.resize(static_cast<size_t>(got));
+    for (size_t pos = 0; pos < names.size(); pos += std::strlen(names.c_str() + pos) + 1) {
+      const char* name = names.c_str() + pos;
+      const ssize_t len = fgetxattr(from, name, nullptr, 0);
+      if (len < 0) return false;
+      std::string value(static_cast<size_t>(len), '\0');
+      if (fgetxattr(from, name, value.data(), value.size()) != len) return false;
+      // New files usually get the right SELinux label by themselves.
+      if (fsetxattr(to, name, value.data(), value.size(), 0) != 0 && std::strcmp(name, "security.selinux") != 0)
+        return false;
+    }
+  }
+#endif
+  return fchmod(to, st.st_mode & 07777) == 0;  // last: changing the owner can clear bits
+}
+
+// For files that can't be replaced by a rename. Nothing is cut off until all of
+// the new content is written, and the old content is put back if that fails.
+bool write_in_place(const fs::path& p, const std::string& data, bool regular, std::string& error) {
+  std::string old;
+  if (regular && !read_all(p, old, error)) return false;  // couldn't be put back
+  const int fd = open(p.c_str(), O_WRONLY | O_CLOEXEC);
+  if (fd < 0) { error = "cannot write " + p.string() + ": " + std::strerror(errno); return false; }
+  bool ok = write_fd_all(fd, data) && (!regular || (ftruncate(fd, static_cast<off_t>(data.size())) == 0 && sync_fd(fd)));
+  int why = errno;
+  if (!ok) {
+    error = "write failed for " + p.string() + ": " + std::strerror(why);
+    if (regular) {
+      const bool restored = lseek(fd, 0, SEEK_SET) == 0 && write_fd_all(fd, old) &&
+                            ftruncate(fd, static_cast<off_t>(old.size())) == 0 && sync_fd(fd);
+      error += restored ? " (its old content was kept)" : " (THE FILE MAY BE DAMAGED: its old content couldn't be put back)";
+    }
+  }
+  if (close(fd) != 0 && ok) {
+    error = "write failed for " + p.string() + ": " + std::strerror(errno);
+    ok = false;
+  }
+  return ok;
 }
 
 }  // namespace
 
+bool write_all(const std::string& path, const std::string& data, std::string& error) {
+  // Write to the file a symlink leads to, even one that doesn't exist yet, and keep the link.
+  fs::path p = path;
+  std::error_code ec;
+  for (int hops = 0; fs::is_symlink(fs::symlink_status(p, ec)); ++hops) {
+    const fs::path to = fs::read_symlink(p, ec);
+    if (ec || hops >= 40) { error = "cannot follow the link " + path; return false; }
+    // Not lexically_normal(): in link/.., the link has to be followed first.
+    p = to.is_absolute() ? to : p.parent_path() / to;
+  }
+  auto fail = [&](const char* what) {
+    error = std::string(what) + " " + p.string() + ": " + std::strerror(errno);
+    return false;
+  };
+  struct stat st {};
+  const bool exists = stat(p.c_str(), &st) == 0;
+  if (!exists && errno != ENOENT) return fail("cannot write");
+  if (exists && S_ISDIR(st.st_mode)) { errno = EISDIR; return fail("cannot write"); }
+  // A rename only needs access to the folder, so check the file itself.
+  if (exists && access(p.c_str(), W_OK) != 0) return fail("cannot write");
+  if (exists && !S_ISREG(st.st_mode)) return write_in_place(p, data, false, error);
+  if (exists && st.st_nlink > 1) return write_in_place(p, data, true, error);  // keep its other names in step
+  if (!exists && p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
+
+  // Write a new file next to it, then swap it in: a failure leaves the old one untouched.
+  std::random_device rnd;
+  fs::path tmp;
+  int fd = -1;
+  for (int tries = 0; fd < 0 && tries < 10; ++tries) {
+    tmp = p.parent_path() / (".ax-tmp-" + std::to_string(rnd()));
+    fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, exists ? 0600 : 0666);
+    if (fd < 0 && errno != EEXIST) break;
+  }
+  if (fd < 0) return exists && (errno == EACCES || errno == EPERM) ? write_in_place(p, data, true, error) : fail("cannot write");
+  if (exists) {
+    const int from = open(p.c_str(), O_RDONLY | O_CLOEXEC);
+    const bool copied = from >= 0 && copy_metadata(from, fd, st);
+    if (from >= 0) close(from);
+    if (!copied) {
+      close(fd);
+      unlink(tmp.c_str());
+      return write_in_place(p, data, true, error);
+    }
+  }
+  bool ok = write_fd_all(fd, data) && sync_fd(fd);
+  int why = errno;
+  if (close(fd) != 0 && ok) {
+    ok = false;
+    why = errno;
+  }
+  if (ok && rename(tmp.c_str(), p.c_str()) != 0) {
+    ok = false;
+    why = errno;
+  }
+  if (ok) return true;
+  unlink(tmp.c_str());
+  errno = why;
+  return fail("write failed for");
+}
+
 ProcResult run_process(const std::vector<std::string>& argv, const std::string& cwd, long timeout_ms,
-                       const std::atomic<bool>* cancel_flag, const EnvList& env) {
+                       const std::atomic<bool>* cancel_flag, const EnvList& env, const OutputSink& sink,
+                       bool new_session) {
   static const std::atomic<bool> never{false};
   const std::atomic<bool>& cancel = cancel_flag ? *cancel_flag : never;
   ProcResult res;
@@ -128,6 +249,7 @@ ProcResult run_process(const std::vector<std::string>& argv, const std::string& 
   spec.stdin_fd = devnull;
   spec.stdout_fd = fds[1];
   spec.stderr_fd = fds[1];
+  spec.new_session = new_session;
   pid_t pid = spawn_child(spec, res.spawn_error);  // own process group: we kill the whole tree
   if (devnull >= 0) close(devnull);
   close(fds[1]);
@@ -138,33 +260,69 @@ ProcResult run_process(const std::vector<std::string>& argv, const std::string& 
   }
   fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
 
-  std::string& out = res.output;
+  std::string& out = res.output;  // the first half of the limit
+  std::string tail;               // what follows; only its last half-limit bytes are kept
+  constexpr size_t kHalf = kMaxCapture / 2;
+  bool stopped = false;  // by the sink
   auto start = std::chrono::steady_clock::now();
   bool exited = false;
   int status = 0;
   char buf[16384];
 
+  // Wake when the child exits instead of finding out on a timer: it closes its
+  // output slightly before it can be reaped, so a timer would delay most calls.
+  pollfd exit_pfd{open_exit_fd(pid), POLLIN, 0};  // poll() ignores an fd of -1
+  int backoff_ms = 1;                             // without an exit fd: 1, 2, 4... up to the usual wait
+  auto wait_ms = [&](int max_ms) {
+    if (exit_pfd.fd >= 0) return max_ms;
+    int ms = std::min(backoff_ms, max_ms);
+    backoff_ms = std::min(backoff_ms * 2, 50);
+    return ms;
+  };
+  auto reap = [&] {
+    // The exit event can arrive just before the child can be reaped, so wait for it then.
+    const int flags = (exit_pfd.revents & POLLIN) ? 0 : WNOHANG;
+    pid_t w;
+    do w = waitpid(pid, &status, flags);
+    while (w < 0 && errno == EINTR);
+    if (w < 0) status = 127 << 8;  // status lost (SIGCHLD ignored by our parent): not a success
+    return w != 0;
+  };
+
   auto drain = [&] {
     for (;;) {
       ssize_t r = read(fds[0], buf, sizeof buf);
       if (r <= 0) return r;
-      size_t room = out.size() < kMaxCapture ? kMaxCapture - out.size() : 0;
-      size_t take = static_cast<size_t>(r) < room ? static_cast<size_t>(r) : room;
+      const size_t n = static_cast<size_t>(r);
+      if (sink) {
+        if (!sink(std::string_view(buf, n))) {
+          stopped = true;
+          return r;
+        }
+        continue;
+      }
+      const size_t take = std::min(n, kHalf - out.size());
       out.append(buf, take);
-      res.dropped += static_cast<size_t>(r) - take;
+      tail.append(buf + take, n - take);
+      if (tail.size() > kHalf + (1 << 20)) {
+        res.dropped += tail.size() - kHalf;
+        tail.erase(0, tail.size() - kHalf);
+      }
     }
   };
 
   for (;;) {
-    pollfd pfd{fds[0], POLLIN, 0};
-    poll(&pfd, 1, 50);
+    pollfd pfds[2] = {{fds[0], POLLIN, 0}, exit_pfd};
+    poll(pfds, 2, wait_ms(50));
+    exit_pfd.revents = pfds[1].revents;
     ssize_t r = drain();
+    if (stopped) break;
     if (r == 0) break;  // EOF: every writer closed
-    if (!exited && waitpid(pid, &status, WNOHANG) == pid) {
+    if (reap()) {
       // Child exited; background jobs may still hold the pipe, so drain what
       // is buffered and stop instead of waiting for EOF.
       exited = true;
-      poll(&pfd, 1, 20);
+      poll(pfds, 1, 20);
       drain();
       break;
     }
@@ -174,16 +332,23 @@ ProcResult run_process(const std::vector<std::string>& argv, const std::string& 
   }
   close(fds[0]);
   if (!exited) {
-    if (res.timed_out || res.interrupted) kill(-pid, SIGKILL);
+    if (res.timed_out || res.interrupted || stopped) kill(-pid, SIGKILL);
     // Output closed but the child may still run; keep honoring timeout/cancel.
-    while (waitpid(pid, &status, WNOHANG) != pid) {
+    backoff_ms = 1;
+    while (!reap()) {
       auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
       if (!res.timed_out && ms > timeout_ms) res.timed_out = true;
       if (!res.interrupted && cancel.load()) res.interrupted = true;
       if (res.timed_out || res.interrupted) kill(-pid, SIGKILL);
-      usleep(20000);
+      poll(&exit_pfd, 1, wait_ms(20));
     }
   }
+  if (exit_pfd.fd >= 0) close(exit_pfd.fd);
+  if (tail.size() > kHalf) {
+    res.dropped += tail.size() - kHalf;
+    tail.erase(0, tail.size() - kHalf);
+  }
+  out += tail;
   res.code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
   return res;
 }
@@ -207,8 +372,10 @@ ToolResult read_file(const Value& in, const ToolContext& ctx) {
     return err("binary file, not shown: " + path);
   if (data.empty()) return {"(empty file)", false};
 
-  std::string out;
+  ToolResult res;
+  std::string& out = res.text;
   long lineno = 0, shown = 0;
+  bool full = false;
   size_t pos = 0;
   char num[16];
   while (pos <= data.size()) {
@@ -216,13 +383,15 @@ ToolResult read_file(const Value& in, const ToolContext& ctx) {
     size_t end = nl == std::string::npos ? data.size() : nl;
     if (nl == std::string::npos && pos == data.size()) break;  // trailing newline
     ++lineno;
-    if (lineno >= offset && shown < limit) {
-      std::string_view line(data.data() + pos, end - pos);
+    std::string_view line(data.data() + pos, end - pos);
+    if (shown > 0 && out.size() + std::min(line.size(), kMaxLineLen) + 32 > kMaxReadChars) full = true;
+    if (lineno >= offset && shown < limit && !full) {
       std::snprintf(num, sizeof num, "%6ld\t", lineno);
       out += num;
       if (line.size() > kMaxLineLen) {
         out.append(line.substr(0, kMaxLineLen));
         out += " [line truncated]";
+        if (!res.cut_line) res.cut_line = lineno;
       } else {
         out.append(line);
       }
@@ -232,10 +401,16 @@ ToolResult read_file(const Value& in, const ToolContext& ctx) {
     if (nl == std::string::npos) break;
     pos = nl + 1;
   }
+  if (offset > lineno)
+    return err("offset " + std::to_string(offset) + " is past the end of " + path + " (" + std::to_string(lineno) +
+               (lineno == 1 ? " line)" : " lines)"));
+  res.first_line = offset;
+  res.last_line = offset + shown - 1;
+  res.total_lines = lineno;
   if (lineno >= offset + shown)
     out += "[" + std::to_string(lineno) + " lines total; showing " + std::to_string(offset) + "-" +
            std::to_string(offset + shown - 1) + ". Use offset/limit to read more.]\n";
-  return {clip(out, 120000), false};
+  return res;
 }
 
 ToolResult write_file(const Value& in, const ToolContext& ctx) {
@@ -245,6 +420,51 @@ ToolResult write_file(const Value& in, const ToolContext& ctx) {
   std::string error;
   if (!write_all(resolve(ctx, path), content, error)) return err(error);
   return {"Wrote " + std::to_string(content.size()) + " bytes to " + path, false};
+}
+
+// Turns \r\n into \n. A lone \r is kept.
+std::string fold_crlf(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i)
+    if (s[i] != '\r' || i + 1 >= s.size() || s[i + 1] != '\n') out.push_back(s[i]);
+  return out;
+}
+
+struct Span {
+  size_t begin, end;
+};
+
+std::vector<Span> find_spans(const std::string& data, const std::string& text) {
+  std::vector<Span> out;
+  for (size_t pos = data.find(text); pos != std::string::npos; pos = data.find(text, pos + text.size()))
+    out.push_back({pos, pos + text.size()});
+  return out;
+}
+
+// Moves spans of fold_crlf(data) to the same text in data.
+void unfold_spans(const std::string& data, std::vector<Span>& spans) {
+  size_t i = 0, folded = 0;
+  auto to_data = [&](size_t target) {
+    while (folded < target) {
+      if (data[i] == '\r' && i + 1 < data.size() && data[i + 1] == '\n') ++i;
+      ++i;
+      ++folded;
+    }
+    return i;
+  };
+  for (Span& s : spans) {
+    s.begin = to_data(s.begin);
+    s.end = to_data(s.end);
+  }
+}
+
+// Whether the text at a span uses \r\n: decided by the first line ending in
+// it, else the next one after it, else the last one before it.
+bool uses_crlf(const std::string& data, const Span& s) {
+  size_t nl = data.find('\n', s.begin);
+  if (nl == std::string::npos && s.begin > 0) nl = data.rfind('\n', s.begin - 1);
+  return nl != std::string::npos && nl > 0 && data[nl - 1] == '\r';
 }
 
 ToolResult edit_file(const Value& in, const ToolContext& ctx) {
@@ -261,9 +481,25 @@ ToolResult edit_file(const Value& in, const ToolContext& ctx) {
   std::string data, error;
   if (!read_all(p, data, error)) return err(error);
 
-  size_t count = 0;
-  for (size_t pos = data.find(old_s); pos != std::string::npos; pos = data.find(old_s, pos + old_s.size()))
-    ++count;
+  // \n and \r\n match each other: models usually write \n whatever the file uses.
+  const bool old_crlf = old_s.find("\r\n") != std::string::npos;
+  const bool fold = old_crlf || data.find("\r\n") != std::string::npos;
+  std::vector<Span> spans;
+  if (!fold) {
+    spans = find_spans(data, old_s);
+  } else {
+    const std::string folded = fold_crlf(data);
+    spans = find_spans(folded, fold_crlf(old_s));
+    if (spans.empty() && old_s.back() == '\r') {
+      // Copied up to the \r of a \r\n: use the whole line ending in both strings.
+      old_s.back() = '\n';
+      if (!new_s.empty() && new_s.back() == '\r') new_s.pop_back();
+      new_s.push_back('\n');
+      spans = find_spans(folded, fold_crlf(old_s));
+    }
+    unfold_spans(data, spans);
+  }
+  const size_t count = spans.size();
   if (count == 0)
     return err("old_string not found in " + path +
                ". It must match exactly, including whitespace. Re-read the file and retry.");
@@ -271,41 +507,27 @@ ToolResult edit_file(const Value& in, const ToolContext& ctx) {
     return err("old_string appears " + std::to_string(count) + " times in " + path +
                ". Add surrounding context to make it unique, or set replace_all.");
 
+  const std::string new_lf = fold_crlf(new_s);
+  std::string new_crlf;
+  for (char c : new_lf) {
+    if (c == '\n') new_crlf.push_back('\r');
+    new_crlf.push_back(c);
+  }
   std::string out;
-  out.reserve(data.size() + count * (new_s.size() > old_s.size() ? new_s.size() - old_s.size() : 0));
   size_t last = 0;
-  for (size_t pos = data.find(old_s); pos != std::string::npos; pos = data.find(old_s, last)) {
-    out.append(data, last, pos - last);
-    out += new_s;
-    last = pos + old_s.size();
-    if (!all) break;
+  for (const Span& s : spans) {
+    out.append(data, last, s.begin - last);
+    // In \n text, a new \r\n is deliberate unless old_string had \r\n too.
+    out += fold && uses_crlf(data, s) ? new_crlf : old_crlf ? new_lf : new_s;
+    last = s.end;
   }
   out.append(data, last, std::string::npos);
+  if (out == data)
+    return err("no change: only the line endings differ, and edit_file keeps the file's. Use bash to convert them.");
   if (!write_all(p, out, error)) return err(error);
   return {"Edited " + path + " (" + std::to_string(all ? count : 1) + " replacement" +
               ((all ? count : 1) == 1 ? "" : "s") + ")",
           false};
-}
-
-ToolResult bash(const Value& in, const ToolContext& ctx) {
-  ToolResult e;
-  std::string cmd;
-  if (!get_str(in, "command", cmd, e)) return e;
-  long timeout_ms = static_cast<long>(in["timeout_ms"].as_num(120000));
-  if (timeout_ms <= 0) timeout_ms = 120000;
-  if (timeout_ms > 600000) timeout_ms = 600000;
-
-  ProcResult r = run_process({access("/bin/bash", X_OK) == 0 ? "/bin/bash" : "/bin/sh", "-c", cmd}, ctx.cwd,
-                             timeout_ms, ctx.cancel, is_read_only_command(cmd) ? git_safe_env() : EnvList{});
-  if (!r.spawn_error.empty()) return err(r.spawn_error);
-  std::string out = std::move(r.output);
-  if (r.dropped) out += "\n[" + std::to_string(r.dropped) + " more bytes not captured]";
-  std::string text = clip(out);
-  if (text.empty()) text = "(no output)";
-  if (r.timed_out) return err(text + "\n[command timed out after " + std::to_string(timeout_ms) + " ms]");
-  if (r.interrupted) return err(text + "\n[command interrupted by user]");
-  if (r.code != 0) return {text + "\n[exit code: " + std::to_string(r.code) + "]", true};
-  return {text, false};
 }
 
 std::string first_line(const std::string& s, size_t max = 100) {
@@ -316,6 +538,60 @@ std::string first_line(const std::string& s, size_t max = 100) {
 }
 
 }  // namespace
+
+namespace {
+
+std::string lower(std::string s) {
+  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+// Files and folders that usually hold credentials. Compared in lower case:
+// macOS file systems usually ignore case.
+bool secret_name(const fs::path& p) {
+  static const std::set<std::string> dirs = {".ssh", ".aws", ".gnupg", ".kube", ".azure", ".docker"};
+  static const std::set<std::string> files = {
+      ".env", ".envrc", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd",
+      "credentials", "credentials.json", "chatgpt.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"};
+  static const std::set<std::string> exts = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"};
+  for (const auto& part : p)
+    if (dirs.count(lower(part.string()))) return true;
+  const std::string name = lower(p.filename().string());
+  if (files.count(name) || exts.count(fs::path(name).extension().string())) return true;
+  if (name.rfind(".env.", 0) != 0) return false;
+  const std::string kind = fs::path(name).extension().string();
+  return kind != ".example" && kind != ".sample" && kind != ".template" && kind != ".dist";
+}
+
+// Whether reading `p` needs approval: a secret file, or anything outside cwd once
+// symlinks are followed. `p` is used as given, because the OS follows a symlink
+// before it applies "..". With must_exist, a path that isn't there never asks.
+bool sensitive_path(const fs::path& p, const std::string& cwd, bool must_exist, const std::string& log_dir = "") {
+  std::error_code ec;
+  const fs::path root = fs::weakly_canonical(cwd.empty() ? fs::current_path() : fs::path(cwd), ec);
+  if (ec) return true;
+  const fs::path full = p.is_absolute() ? p : root / p;
+  if (full == "/dev/null") return false;
+  const bool missing = fs::symlink_status(full, ec).type() == fs::file_type::not_found;
+  if (missing) return !must_exist && secret_name(p);
+  const fs::path real = fs::weakly_canonical(full, ec);
+  // Checked on the real path, so a link put in log_dir leads nowhere new.
+  if (!ec && !log_dir.empty() && real.parent_path() == log_dir) return false;
+  if (ec || secret_name(full) || secret_name(real)) return true;
+  const auto mismatch = std::mismatch(root.begin(), root.end(), real.begin(), real.end());
+  return mismatch.first != root.end();
+}
+
+}  // namespace
+
+bool sensitive_file(const std::string& path, const std::string& cwd) { return sensitive_path(path, cwd, true); }
+
+void append_note(ToolResult& result, const std::string& note) {
+  if (result.content.is_array() && result.content.size() > 0)
+    result.content.push(Value(Object{{"type", "text"}, {"text", note}}));
+  else
+    result.text += "\n\n" + note;
+}
 
 json::Value tool_definitions() {
   return Value(Array{
@@ -329,13 +605,14 @@ json::Value tool_definitions() {
            Array{"path"}),
       tool("write_file",
            "Create or overwrite a file with the given content. Parent directories are created. "
-           "Prefer edit_file for changes to existing files.",
+           "All of an existing file must be read with read_file first. Prefer edit_file for changes to existing files.",
            Object{{"path", prop("string", "File path")},
                   {"content", prop("string", "The full file content")}},
            Array{"path", "content"}),
       tool("edit_file",
            "Replace an exact string in a file. old_string must match the file exactly, including "
-           "whitespace and indentation, and must be unique unless replace_all is true. Read the file "
+           "whitespace and indentation, and must be unique unless replace_all is true. \\n and \\r\\n match "
+           "each other, and the file's line endings are kept. Read the file "
            "first. Do not include line-number prefixes from read_file.",
            Object{{"path", prop("string", "File path")},
                   {"old_string", prop("string", "Exact text to replace")},
@@ -343,20 +620,56 @@ json::Value tool_definitions() {
                   {"replace_all", prop("boolean", "Replace every occurrence (default false)")}},
            Array{"path", "old_string", "new_string"}),
       tool("bash",
-           "Run a shell command with bash in the working directory and return stdout and stderr. "
-           "No stdin and no TTY: do not run interactive commands. Use it for search (rg, grep, find), "
-           "builds, tests and git. Output over 30000 characters is truncated in the middle.",
+           "Run a shell command with bash in the working directory and return stdout and stderr. Use it for "
+           "search, builds, tests, servers and git. If it is still running after wait_ms, it keeps running and "
+           "you get its process number for the process tool. Output over 30000 characters is truncated in the "
+           "middle, and the result says which file has all of it. There is no input unless tty is true.",
            Object{{"command", prop("string", "The command to run")},
-                  {"timeout_ms", prop("integer", "Timeout in milliseconds (default 120000, max 600000)")}},
+                  {"wait_ms", prop("integer", "How long to wait for it to finish, in milliseconds (default "
+                                              "120000, or 10000 with tty; max 600000). Use a few seconds for servers and watchers")},
+                  {"tty", prop("boolean", "Run it in a terminal, for programs that need one or ask for input "
+                                          "(REPLs, debuggers, prompts). Returns once it has been quiet for a "
+                                          "second. Not for full-screen programs (default false)")}},
            Array{"command"}),
+      tool("process",
+           "Check, wait for, type into or stop a process that bash left running. Returns its new output and "
+           "status. Without wait_ms it returns at once. With it, it returns when the process ends or, if it has "
+           "a terminal, when new output has been quiet for a second.",
+           Object{{"id", prop("integer", "The process number")},
+                  {"input", prop("string", "Text to type; only for processes started with tty. Sent exactly as "
+                                           "given, so end a line with \\n to press Enter. \\u0003 is Ctrl-C and "
+                                           "\\u0004 is Ctrl-D")},
+                  {"wait_ms", prop("integer", "How long to wait, in milliseconds (default 10000 with input, "
+                                              "otherwise 0; max 600000)")},
+                  {"stop", prop("boolean", "Stop it and everything it started")}},
+           Array{"id"}),
   });
 }
 
 bool is_builtin_tool(const std::string& name) {
-  return name == "read_file" || name == "write_file" || name == "edit_file" || name == "bash";
+  return name == "read_file" || name == "write_file" || name == "edit_file" || name == "bash" ||
+         name == "process";
 }
 
-bool tool_needs_approval(const std::string& name) { return name != "read_file"; }
+namespace {
+// Anything but an explicit no, so a value of the wrong type can't skip an approval.
+bool wants_terminal(const Value& input) {
+  const Value* v = input.find("tty");
+  return v && !v->is_null() && !(v->is_bool() && !v->as_bool());
+}
+}  // namespace
+
+bool tool_needs_approval(const std::string& name, const Value& input, const std::string& cwd,
+                         const std::string& log_dir) {
+  if (name == "bash") return wants_terminal(input) || !can_auto_run(input["command"].as_str(), cwd, log_dir);
+  if (name == "process") {  // typing can run anything; checking on or stopping our own processes can't
+    const Value* v = input.find("input");
+    return v && !v->is_null() && !(v->is_string() && v->as_str().empty());
+  }
+  if (name != "read_file") return true;
+  const std::string path = tool_path(ToolContext{cwd, nullptr}, name, input);
+  return !path.empty() && sensitive_path(path, cwd, true, log_dir);
+}
 
 namespace {
 
@@ -623,6 +936,65 @@ bool has_hidden_words(const std::string& cmd, bool& globs) {
   return false;
 }
 
+// Whether a read-only command could show secrets: it prints environment variables
+// or names a path that needs approval. Any word could be
+// a path, including an option's attached value or the file in git's REV:FILE.
+bool may_show_secrets(const std::vector<std::string>& segments, const std::string& cwd, bool globs,
+                      const std::string& log_dir) {
+  static const std::set<std::string> no_files = {"echo", "printf", "basename", "dirname", "date", "which",
+                                                 "type", "pwd", "true", "uname", "whoami", "hostname", "tr"};
+  auto sensitive = [&](const std::string& word, bool git) {
+    if (word.empty()) return false;
+    if (word[0] == '~') {
+      const char* home = std::getenv("HOME");
+      if ((word.size() > 1 && word[1] != '/') || !home) return true;  // another user's home, ~+ or ~-
+      return sensitive_path(home + word.substr(1), cwd, !git, log_dir);
+    }
+    if (globs && word.find('[') != std::string::npos) return true;  // bash and glob(3) differ on these
+    if (globs && word.find_first_of("*?") != std::string::npos) {
+      std::string pattern;
+      if (word[0] != '/') {
+        for (char c : cwd + "/") {
+          if (std::strchr("*?[]\\", c)) pattern.push_back('\\');
+          pattern.push_back(c);
+        }
+      }
+      pattern += word;
+      glob_t g{};
+      const int rc = ::glob(pattern.c_str(), 0, nullptr, &g);
+      bool found = rc != 0 && rc != GLOB_NOMATCH;  // couldn't tell: ask
+      for (size_t i = 0; rc == 0 && !found && i < static_cast<size_t>(g.gl_pathc); ++i)
+        found = sensitive_path(g.gl_pathv[i], cwd, true, log_dir);
+      globfree(&g);
+      if (found) return true;
+    }
+    return sensitive_path(word, cwd, !git, log_dir);
+  };
+  for (const auto& seg : segments) {
+    const std::vector<std::string> w = split_words(seg);
+    if (w.empty()) continue;
+    const std::string prog = fs::path(w[0]).filename().string();
+    if (no_files.count(prog)) continue;
+    const bool git = prog == "git";  // it can also show files that exist only in its history
+    for (size_t i = 1; i < w.size(); ++i) {
+      const std::string& word = w[i];
+      // Both can print environment variables, API keys included; jq filters can also load files.
+      if (prog == "jq")
+        for (const char* k : {"env", "ENV", "import", "include"})
+          if (word.find(k) != std::string::npos) return true;
+      if (prog == "ps" && (word.find('E') != std::string::npos ||
+                           (word[0] != '-' && word.find('e') != std::string::npos)))
+        return true;
+      if (sensitive(word, git)) return true;
+      if (word.size() > 2 && word[0] == '-' && word[1] != '-' && sensitive(word.substr(2), git)) return true;
+      if (size_t eq = word.find('='); eq != std::string::npos && sensitive(word.substr(eq + 1), git)) return true;
+      if (size_t colon = word.rfind(':'); git && colon != std::string::npos && sensitive(word.substr(colon + 1), git))
+        return true;
+    }
+  }
+  return false;
+}
+
 bool uses_git(const std::vector<std::string>& segments) {
   for (const auto& seg : segments) {
     std::vector<std::string> w = split_words(seg);
@@ -694,10 +1066,13 @@ bool is_read_only_command(const std::string& cmd) {
   return true;
 }
 
-bool can_auto_run(const std::string& cmd, const std::string& cwd) {
+bool can_auto_run(const std::string& cmd, const std::string& cwd, const std::string& log_dir) {
   if (!is_read_only_command(cmd)) return false;
   std::vector<std::string> segments;
   is_simple(cmd, true, &segments);
+  bool globs = false;
+  has_hidden_words(cmd, globs);
+  if (may_show_secrets(segments, cwd, globs, log_dir)) return false;
   return !uses_git(segments) || git_repo_is_harmless(cwd);
 }
 
@@ -716,42 +1091,31 @@ EnvList git_safe_env() {
           {idx("GIT_CONFIG_VALUE_", n + 1), "/dev/null"}};
 }
 
-namespace {
-// The remembered prefix: the program, plus its subcommand for multi-command tools.
-std::vector<std::string> command_prefix(const std::string& cmd) {
-  if (!is_simple(cmd, false)) return {};
-  std::vector<std::string> w = split_words(cmd);
-  if (w.empty() || w[0].empty() || w[0].find('=') != std::string::npos) return {};
-  static const std::set<std::string> multi = {"git", "npm", "pnpm", "yarn", "bun", "npx", "cargo", "go",
-                                              "make", "docker", "kubectl", "brew", "pip", "pip3", "uv",
-                                              "swift", "xcodebuild", "gradle", "mvn", "dotnet", "cmake", "gh"};
-  std::vector<std::string> p{w[0]};
-  if (multi.count(w[0]) && w.size() > 1 && !w[1].empty() && w[1][0] != '-') p.push_back(w[1]);
-  return p;
-}
-}  // namespace
-
 std::string always_key(const std::string& name, const json::Value& input) {
+  if (name == "read_file") return "read_file=" + input["path"].as_str();  // it only asks for sensitive paths
+  if (name == "process" || (name == "bash" && wants_terminal(input))) return "";  // typing is never remembered
   if (name != "bash") return name;
-  std::vector<std::string> p = command_prefix(input["command"].as_str());
-  if (p.empty()) return "";
-  std::string key = "bash:";
-  for (size_t i = 0; i < p.size(); ++i) key += (i ? " " : "") + p[i];
-  return key;
+  const std::string& cmd = input["command"].as_str();
+  if (cmd.find_first_not_of(" \t") == std::string::npos || !is_simple(cmd, false)) return "";
+  // Other programs' arguments can run code (`bash -c`, `npm test --script-shell`,
+  // `go test -exec`) or do far more (`rm -rf`), so only the exact command is remembered.
+  bool globs = false;
+  std::vector<std::string> w = split_words(cmd);
+  if (w.size() > 1 && w[0] == "git" && (w[1] == "add" || w[1] == "commit") && !has_hidden_words(cmd, globs))
+    return "bash:git " + w[1];
+  return "bash=" + cmd;
 }
 
 std::string always_label(const std::string& name, const json::Value& input) {
   std::string key = always_key(name, input);
   if (key.empty()) return "";
-  if (name == "bash") return "`" + key.substr(5) + " …` commands";
-  if (name == "write_file" || name == "edit_file") return "all " + name + " calls";
-  return "all " + name + " calls";
+  if (name == "read_file") return "reading this file";
+  if (name != "bash") return "all " + name + " calls";
+  return key.rfind("bash:", 0) == 0 ? "`" + key.substr(5) + " …` commands" : "this exact command";
 }
 
 bool always_covers(const std::string& key, const std::string& name, const json::Value& input) {
-  if (key == name && name != "bash") return true;
-  if (name != "bash" || key.rfind("bash:", 0) != 0) return false;
-  return always_key(name, input) == key;
+  return !key.empty() && key == always_key(name, input);
 }
 
 std::string tool_path(const ToolContext& ctx, const std::string& name, const json::Value& input) {
@@ -762,6 +1126,11 @@ std::string tool_path(const ToolContext& ctx, const std::string& name, const jso
 
 std::string tool_summary(const std::string& name, const json::Value& in) {
   if (name == "bash") return first_line(in["command"].as_str(), 160);
+  if (name == "process") {
+    const std::string& text = in["input"].as_str();
+    return std::to_string(static_cast<long>(std::clamp(in["id"].as_num(), 0.0, 1e9))) +
+           (in["stop"].as_bool() ? ": stop" : text.empty() ? "" : ": type " + visible(first_line(text)));
+  }
   if (name == "read_file") {
     std::string s = in["path"].as_str();
     if (in.find("offset") || in.find("limit"))
@@ -775,13 +1144,134 @@ std::string tool_summary(const std::string& name, const json::Value& in) {
   return first_line(in.dump(), 120);
 }
 
+bool current_text(const std::string& abs_path, std::string& out) {
+  std::string error;
+  return read_all(abs_path, out, error);
+}
+
+std::vector<DiffLine> line_diff(const std::string& before, const std::string& after) {
+  auto split = [](const std::string& s) {
+    std::vector<std::string> v;
+    for (size_t pos = 0; pos < s.size();) {
+      size_t nl = s.find('\n', pos);
+      if (nl == std::string::npos) nl = s.size();
+      v.push_back(s.substr(pos, nl - pos));
+      pos = nl + 1;
+    }
+    return v;
+  };
+  const std::vector<std::string> a = split(before), b = split(after);
+  size_t pre = 0, suf = 0;
+  while (pre < a.size() && pre < b.size() && a[pre] == b[pre]) ++pre;
+  while (suf < a.size() - pre && suf < b.size() - pre && a[a.size() - 1 - suf] == b[b.size() - 1 - suf]) ++suf;
+
+  constexpr size_t kContext = 3;
+  std::vector<DiffLine> out;
+  if (pre + suf < a.size() || pre + suf < b.size()) {
+    for (size_t i = pre - std::min(pre, kContext); i < pre; ++i) out.push_back({' ', a[i]});
+    for (size_t i = pre; i < a.size() - suf; ++i) out.push_back({'-', a[i]});
+    for (size_t i = pre; i < b.size() - suf; ++i) out.push_back({'+', b[i]});
+    for (size_t i = a.size() - suf; i < a.size() && i < a.size() - suf + kContext; ++i) out.push_back({' ', a[i]});
+  }
+  const bool nl_before = !before.empty() && before.back() == '\n', nl_after = !after.empty() && after.back() == '\n';
+  if (!before.empty() && !after.empty() && nl_before != nl_after)
+    out.push_back({'~', nl_after ? "(adds a newline at the end)" : "(removes the newline at the end)"});
+  if (out.empty()) out.push_back({'~', "(no changes)"});
+  return out;
+}
+
+std::vector<DiffLine> approval_details(const std::string& name, const Value& input, const std::string& cwd) {
+  std::vector<DiffLine> out;
+  if (name == "bash") {
+    const std::string& cmd = input["command"].as_str();
+    for (size_t pos = 0; pos <= cmd.size();) {
+      size_t nl = cmd.find('\n', pos);
+      if (nl == std::string::npos) nl = cmd.size();
+      out.push_back({' ', (pos == 0 ? "$ " : "  ") + cmd.substr(pos, nl - pos)});
+      pos = nl + 1;
+    }
+    if (wants_terminal(input)) out.push_back({'~', "(runs in a terminal; anything typed into it is approved separately)"});
+    return out;
+  }
+  if (name == "process" && input["input"].is_string()) {
+    const std::string& text = input["input"].as_str();
+    for (size_t pos = 0; pos < text.size();) {
+      const size_t nl = std::min(text.find('\n', pos), text.size());
+      out.push_back({' ', (pos == 0 ? "> " : "  ") + text.substr(pos, nl - pos)});
+      pos = nl + 1;
+    }
+    if (!text.empty() && text.back() != '\n' && text.back() != '\r') out.push_back({'~', "(without pressing Enter)"});
+    return out;
+  }
+  const std::string path = tool_path(ToolContext{cwd, nullptr}, name, input);
+  if (name != "read_file" && name != "write_file" && name != "edit_file") {
+    out.push_back({' ', input.dump()});
+    return out;
+  }
+  // Show where a symlink really leads.
+  std::error_code ec;
+  const std::string real = fs::weakly_canonical(path, ec).string();
+  out.push_back({'~', path + (ec || real == path ? "" : " -> " + real)});
+  if (name == "read_file") return out;
+
+  std::vector<DiffLine> diff;
+  if (name == "edit_file") {
+    if (input["replace_all"].as_bool(false)) out.push_back({'~', "(replaces every occurrence)"});
+    diff = line_diff(input["old_string"].as_str(), input["new_string"].as_str());
+  } else {
+    std::string old;
+    const bool have_old = current_text(path, old);
+    if (!have_old) out.push_back({'~', fs::exists(path, ec) ? "(replaces a file that can't be shown)" : "(new file)"});
+    diff = line_diff(old, input["content"].as_str());
+  }
+  out.insert(out.end(), diff.begin(), diff.end());
+  return out;
+}
+
+std::string visible(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  char buf[16];
+  for (size_t i = 0; i < s.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    auto at = [&](size_t k) { return i + k < s.size() ? static_cast<unsigned char>(s[i + k]) : 0u; };
+    if ((c < 0x20 && c != '\n' && c != '\t' && !(c == '\r' && at(1) == '\n')) || c == 0x7f) {
+      std::snprintf(buf, sizeof buf, "\\x%02x", c);
+      out += buf;
+      continue;
+    }
+    unsigned cp = 0;
+    size_t len = 0;
+    if (c == 0xC2 && (at(1) & 0xC0) == 0x80) cp = at(1), len = 2;
+    else if (c == 0xD8 && at(1) == 0x9C) cp = 0x61C, len = 2;
+    else if ((c & 0xF0) == 0xE0 && (at(1) & 0xC0) == 0x80 && (at(2) & 0xC0) == 0x80)
+      cp = (c & 0x0Fu) << 12 | (at(1) & 0x3Fu) << 6 | (at(2) & 0x3Fu), len = 3;
+    const bool hidden = (cp >= 0x80 && cp < 0xA0) || cp == 0xAD || cp == 0x61C ||
+                        cp == 0x200B || cp == 0x200E || cp == 0x200F || (cp >= 0x2028 && cp <= 0x202E) ||
+                        (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF;
+    if (hidden) {
+      std::snprintf(buf, sizeof buf, "\\u%04x", cp);
+      out += buf;
+      i += len - 1;
+    } else {
+      out.push_back(s[i]);
+    }
+  }
+  return out;
+}
+
 ToolResult run_tool(const std::string& name, const json::Value& input, const ToolContext& ctx) {
   if (!input.is_object()) return err("tool input must be a JSON object");
   try {
     if (name == "read_file") return read_file(input, ctx);
     if (name == "write_file") return write_file(input, ctx);
     if (name == "edit_file") return edit_file(input, ctx);
-    if (name == "bash") return bash(input, ctx);
+    if (name == "bash") {
+      if (ctx.processes) return ctx.processes->run(input, ctx);
+      Processes once;
+      return once.run(input, ctx);
+    }
+    if (name == "process" && ctx.processes) return ctx.processes->control(input, ctx.cancel);
   } catch (const std::exception& ex) {
     return err(std::string("tool failed: ") + ex.what());
   }

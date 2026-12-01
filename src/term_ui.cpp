@@ -73,9 +73,21 @@ std::string fmt_tokens(int64_t n) {
 void Term::out(std::string_view s) {
   if (s.empty()) return;
   std::lock_guard<std::recursive_mutex> g(mu_);
-  std::fwrite(s.data(), 1, s.size(), stdout);
+  const std::string safe = visible(s);
+  std::fwrite(safe.data(), 1, safe.size(), stdout);
   std::fflush(stdout);
-  last_ = s.back();
+  last_ = safe.back();
+}
+
+void Term::diff(const std::vector<DiffLine>& lines) {
+  std::lock_guard<std::recursive_mutex> g(mu_);
+  ensure_newline();
+  for (const DiffLine& l : lines) {
+    if (l.kind == '-') styled(ansi::red, "    - " + l.text + "\n");
+    else if (l.kind == '+') styled(ansi::green, "    + " + l.text + "\n");
+    else if (l.kind == '~') styled(ansi::bold, "    " + l.text + "\n");
+    else out("      " + l.text + "\n");
+  }
 }
 
 void Term::style(const char* code) {
@@ -150,6 +162,13 @@ void TerminalFrontend::block_stop(const json::Value& b) {
   }
 }
 
+void TerminalFrontend::reply_discarded() {
+  if (in_thinking_) t_.style(ansi::reset);
+  in_thinking_ = false;
+  t_.ensure_newline();
+  t_.styled(ansi::yellow, "[the reply was cut off; ignore it, ax is asking again]\n");
+}
+
 void TerminalFrontend::tool_start(const std::string&, const std::string& name, const json::Value& input) {
   t_.ensure_newline();
   t_.styled(ansi::cyan, "● ");
@@ -158,13 +177,15 @@ void TerminalFrontend::tool_start(const std::string&, const std::string& name, c
 }
 
 Frontend::Approval TerminalFrontend::approve(const std::string&, const std::string& name, const json::Value& input,
-                                             std::string& feedback) {
+                                             const std::string& about, std::string& feedback) {
   feedback.clear();
   if (!can_ask_user()) {
     t_.styled(ansi::yellow, "  denied: approval needs a terminal (stdin is not a TTY); pass -y to allow tools\n");
     return Approval::Deny;
   }
   std::string scope = always_label(name, input);
+  if (!about.empty()) t_.styled(ansi::dim, "  " + visible(about) + "\n");
+  t_.diff(approval_details(name, input, ""));
   discard_pending_input();
   for (;;) {
     t_.styled(ansi::yellow, "  allow " + name + "? ");
@@ -209,6 +230,8 @@ void TerminalFrontend::turn_end(const TurnStats& s) {
   t_.ensure_newline();
   if (s.stop_reason == "cancelled") t_.styled(ansi::yellow, "[interrupted]\n");
   else if (s.stop_reason == "max_tokens") t_.styled(ansi::yellow, "[response hit max_tokens]\n");
+  else if (s.stop_reason == "model_context_window_exceeded")
+    t_.styled(ansi::yellow, "[response cut off: the context window is full]\n");
   char line[200];
   std::snprintf(line, sizeof line, "  %.1fs · in %s (cache read %s, write %s) · out %s\n", s.seconds,
                 fmt_tokens(s.usage.input).c_str(), fmt_tokens(s.usage.cache_read).c_str(),

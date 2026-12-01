@@ -55,7 +55,8 @@ class McpClient {
   explicit McpClient(McpServerConfig cfg);
   ~McpClient();
 
-  bool connect(const std::string& cwd, std::string& error);
+  // cancel must outlive the client.
+  bool connect(const std::string& cwd, std::string& error, const std::atomic<bool>* cancel = nullptr);
   ToolResult call(const std::string& tool, const json::Value& args, const std::atomic<bool>& cancel);
 
   const McpServerConfig& config() const { return cfg_; }
@@ -67,8 +68,8 @@ class McpClient {
   struct Impl;
   RpcPeer::Reply request(const std::string& method, json::Value params, int timeout_ms,
                          const std::atomic<bool>* cancel);
-  void notify(const std::string& method, json::Value params);
-  bool list_tools(std::string& error);
+  void notify(const std::string& method, json::Value params, const std::atomic<bool>* cancel);
+  bool list_tools(std::string& error, const std::atomic<bool>* cancel);
 
   McpServerConfig cfg_;
   std::unique_ptr<Impl> impl_;
@@ -83,10 +84,12 @@ class McpManager {
   ~McpManager();
   // Connects every server in parallel on background threads.
   void start(std::vector<McpServerConfig> servers, const std::string& cwd);
-  // Joins the connect threads (each has its own timeout). Idempotent.
-  void wait_ready();
+  // Waits until every server has connected or failed (each has its own timeout).
+  // Returns false if cancelled first; they keep connecting. Idempotent.
+  bool wait_ready(const std::atomic<bool>* cancel = nullptr);
+  std::vector<std::string> failures() const;  // one line for each server that failed
 
-  json::Array tool_definitions();  // Messages API tool objects
+  json::Array tool_definitions();  // Messages API tool objects; call wait_ready() first
   bool has_tool(const std::string& api_name) const;
   const McpTool* find(const std::string& api_name) const;
   ToolResult call(const std::string& api_name, const json::Value& input, const std::atomic<bool>& cancel);
@@ -102,6 +105,7 @@ class McpManager {
   std::vector<std::unique_ptr<Entry>> servers_;
   std::vector<std::thread> threads_;
   bool ready_ = false;
+  std::atomic<bool> stop_{false};
 };
 
 }  // namespace ax

@@ -24,6 +24,12 @@ add_library(axcore STATIC
   src/acp_agent.cpp
   src/acp_client.cpp
   src/feedback.cpp
+  src/instructions.cpp
+  src/login_env.cpp
+  src/process.cpp
+  src/responses.cpp
+  src/provider.cpp
+  src/chatgpt.cpp
 )
 target_include_directories(axcore PUBLIC src)
 target_link_libraries(axcore PUBLIC CURL::libcurl)
@@ -47,6 +53,13 @@ enable_testing()
 add_executable(ax_tests tests/test_core.cpp)
 target_link_libraries(ax_tests PRIVATE axcore)
 add_test(NAME core COMMAND ax_tests)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/cli_test.py $<TARGET_FILE:ax>)
+  set_tests_properties(cli PROPERTIES TIMEOUT 240)
+  add_test(NAME providers COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/provider_test.py $<TARGET_FILE:ax>)
+  set_tests_properties(providers PROPERTIES TIMEOUT 180)
+endif()
 
 option(AX_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
 if(AX_SANITIZE)

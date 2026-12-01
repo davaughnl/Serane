@@ -13,7 +13,7 @@ inside each phase; phases are roughly in build order.
 
 | Metric | Budget | Today |
 |---|---|---|
-| Binary size, stripped, macOS arm64 | **< 3 MB** (stretch: < 1 MB) | ~0.70 MB |
+| Binary size, stripped, macOS arm64 | **< 3 MB** (stretch: < 1 MB) | ~1.12 MB |
 | Cold start (`ax --version`) | < 5 ms | ~2.4 ms |
 | Peak RSS, 50-turn session | < 20 MB | ~8.5 MB (short session) |
 | Runtime dependencies | libcurl + libc++ only | ✓ |
@@ -44,7 +44,7 @@ Rules for everything in this section:
   git calls switch off fsmonitor, hooks, index writes and network. Checkers come from the user's `PATH`.
   Each known way around this has a regression test (`test_feedback_safety`).
 - **Claim only what was checked.** Notes say what ax compared; when it can't compare, it makes no claim.
-- `--no-feedback` turns the whole layer off.
+- `--no-feedback` turns the notes off. It doesn't turn off the `write_file` guard (Phase 3), which protects data.
 
 ### Feedback layer (deterministic, no model)
 - [x] **F1 — Edits report syntax errors.** After `write_file` / `edit_file`, a parse-only check of that file
@@ -56,17 +56,19 @@ Rules for everything in this section:
 - [x] **F2 — Change report after commands.** Every non-read-only `bash` call is bracketed by a workspace
       snapshot (`git ls-files -co --exclude-standard`, or a bounded walk outside git; mtime, size, mode). The
       result lists new / modified / deleted files, flagging files the model had read. It says they changed
-      *while* the command ran, since the user may be editing too; ignored files are not covered.
+      *while* the command ran, since the user may be editing too; ignored files are not covered. Commands that
+      run back to back in one response, with no approval or other tool between them, share the snapshot between
+      them; the note then says "or just before it". If a file the model read changed in between, ax takes a
+      fresh one. The file
+      list is read as a stream (up to 100,000 files, 20,000 outside git). When changes can't be tracked, the
+      model is told why, once.
 - [x] **F2b — Stale-read warnings.** Files the model read that change outside its own tools (the user's
-      editor, a watcher) are reported on the next tool result, so it never edits a stale copy.
-- [x] **F3 — Repeat-failure detection.** When a command fails again with identical output, ax compares the
-      snapshot taken after the last failure with one taken before this attempt. Same → "no changes detected
-      in tracked or unignored files"; different → no note; not comparable (too large, submodules, nested
-      repos) → reports the repeat only. It never says a retry can't help: ax can't see ignored files,
-      the network or services.
+      editor, a watcher) are reported on the next tool result. Covers `read_file`, not files read with bash.
+- **F3 — Repeat-failure detection: removed.** It needed identical output, so any timing in it
+      (`1 failed in 0.03s`) stopped it working for most test runners.
 - [ ] **F4 — Structured build/test output.** Parse `file:line:col: error:` (clang, gcc, rustc, tsc, go) and
-      pytest/ctest summaries; show the first N distinct errors, keep the full log behind a handle
-      (`read_tool_result`), and diff against the previous run of the same command ("2 new, 3 fixed").
+      pytest/ctest summaries; show the first N distinct errors (the full log is already saved, see
+      Phase 3), and diff against the previous run of the same command ("2 new, 3 fixed").
 - [ ] **F5 — Instant checkpoints.** `clonefile()` (APFS) / reflinks (btrfs, XFS) / copy fallback:
       `checkpoint` + `rollback` tools for the model, `/rewind` for the user; later, try two approaches in two
       clones and keep the one whose tests pass.
@@ -91,7 +93,7 @@ the deterministic layer then uses; it is not in the loop on every edit.
       commands, and again whenever they change; folder trust alone is not enough.
 - [ ] **S2 — Log triage.** When output is large and F4's parsers don't match, it returns the few lines that
       matter, quoted verbatim.
-- [ ] **S3 — Circle detection.** Beyond F3's exact match: repeated edits to the same region with the same
+- [ ] **S3 — Circle detection.** Repeated edits to the same region with the same
       failing test → a short note listing what was tried.
 - [ ] **S4 — Prefetch.** While a tool runs, predicts the next files to be read and prepares outlines (F6);
       used only if the model asks for them.
@@ -106,7 +108,7 @@ Sidecar rules:
   shown in the usage line.
 - **Read-only:** it cannot run commands or edit files.
 
-Build order: F1–F3 → F7 → F8, then F4, S1 or F5 depending on the results; each is kept only if the live
+Build order: F1–F2b → F7 → F8, then F4, S1 or F5 depending on the results; each is kept only if the live
 benchmark shows it helps.
 
 ---
@@ -115,20 +117,36 @@ benchmark shows it helps.
 
 - [x] Messages API streaming client (SSE), one warm TLS connection per session
 - [x] Own JSON codec: ordered keys, strict parsing, UTF-8 sanitizing
-- [x] Agent loop: tool use, parallel tool calls answered in one message, retries with backoff
+- [x] Agent loop: tool use, parallel tool calls answered in one message, retries with backoff. A reply that is
+      cut off partway is thrown away and requested again: no tool runs until the whole reply is in
+- [x] If the API rejects a request (400 or 413), ax retries without the tool results it hasn't accepted before:
+      first the likely one, then all. If that doesn't help, they are put back. A rejected prompt is removed.
+      MCP images are checked first, and the API gets their real type
+- [x] ax's notes and instruction files come in `<ax-note CODE>` and `<ax-instructions CODE>` tags. CODE is random
+      for each session, named in the system prompt, hidden from the user and removed from tool output. Not
+      `role: "system"` messages: notes quote file names and output, which shouldn't get that authority, and
+      a user message can't come right after one
 - [x] Thinking blocks replayed unchanged (signatures kept); append-only history
 - [x] Adaptive thinking + effort, eager input streaming, automatic prompt caching
-- [x] Server-side refusal fallbacks; refusal rollback
-- [x] Tools: `read_file`, `write_file`, `edit_file`, `bash` (own process group, timeout, clipping)
+- [x] Server-side refusal fallbacks; a refused turn is removed, and the next prompt lists the tool calls in it
+      that may have changed something
+- [x] Tools: `read_file`, `write_file`, `edit_file`, `bash`, `process` (see Phase 3)
 - [x] Approvals (yes / always / no / feedback), `--yolo`
+- [x] Approvals show the whole command, diff or MCP input, in the terminal, to ACP clients and for `ax -a`
+      agents. Terminal output makes control characters and invisible or direction-changing Unicode visible,
+      so text can't disguise itself.
 - [x] Approval safety: typed-ahead and pasted input is flushed before every prompt, Enter alone never
       approves, and without a TTY approvals are denied unless `-y` (fix for a piped blank line running `rm`)
 - [x] Child processes get only fds 0–2: `posix_spawn` + `POSIX_SPAWN_CLOEXEC_DEFAULT` on macOS, close-all
       after fork on Linux; empty signal mask; used for bash, MCP servers, ACP agents and login flows
+- [x] Commands return as soon as they exit: `run_process` and `Processes` wait on the output and the exit together (kqueue on
+      macOS, pidfd on Linux, short backoff polling where neither works) instead of sleeping between checks
 - [x] Multi-line paste stays one prompt
 - [x] Ctrl-C interrupts streams and commands
-- [x] One-shot mode (`ax "prompt"`) and interactive REPL
-- [x] Unit tests, mock-API end-to-end test, ASan/UBSan build
+- [x] One-shot mode (`ax "prompt"`) and interactive REPL. One-shot exits 0 only when the turn finished (`end_turn`), 130 if
+      interrupted, otherwise 1; `--max-turns` limits model requests per prompt
+- [x] Unit tests and CLI end-to-end tests against a mock API (`cli_test.py`), both in CTest; ASan/UBSan build.
+      The other scripts in `tests/e2e` are run by hand.
 
 ## Phase 1 — protocols: MCP + ACP  (core done; remaining items below)
 
@@ -142,6 +160,8 @@ benchmark shows it helps.
       replies, `MCP-Protocol-Version`, `Mcp-Method`/`Mcp-Name` headers, legacy `Mcp-Session-Id`
 - [x] `tools/list` with pagination → tools named `mcp__<server>__<tool>`; `tools/call`
       with text/image/resource content, `structuredContent`, `isError`
+- [x] HTTP requests have time limits too (30 s to connect, 10 min for a call). Ctrl-C works while servers connect,
+      and ax says which ones failed and carries on without them
 - [x] Servers connect in parallel in the background; the tool list is fixed before the
       first request so the prompt cache stays valid
 - [x] Approval required unless the tool is annotated `readOnlyHint`
@@ -191,14 +211,22 @@ benchmark shows it helps.
 
 - [ ] Session persistence: append-only JSONL per session under `~/.ax/sessions/`;
       `ax -c` (continue last in this folder), `ax -r` (pick), `--session <id>`
-- [x] Context management: threshold compaction on every request (beta `compact-2026-01-12`,
-      `compact_20260112`, default trigger 150K input tokens), `compaction_delta` streaming, blocks replayed
-      unchanged; `/compact` on demand (beta `compact-2026-09-04`) replaces the history with the returned
-      block; clear "prompt is too long" message; `--no-compact`; `/compact` also an ACP slash command
-- [ ] Trim the request body after a compaction block (the API drops everything before it, but ax
-      still uploads it); configurable trigger
-- [ ] Large tool results stored off-context with a preview + handle (`read_tool_result`)
-- [ ] Project instructions: `AGENTS.md` / `CLAUDE.md` (root + nested on demand), `~/.ax/AGENTS.md`
+- [x] Context management: on-demand compaction only (beta `compact-2026-09-04`), since threshold compaction can't
+      run once the history has an on-demand summary. At about 150K tokens, or if a request turns out to be too
+      long, ax summarizes everything before the model's latest reply. That is exactly what an earlier request
+      sent, so it fits, and thinking in the kept messages stays valid. If it fails, ax carries on and tries
+      again 50K tokens later. `/compact` (also in ACP) summarizes everything. `--no-compact` turns off automatic
+      compaction. Token totals include summaries (`usage.iterations`) and replies that were cut off
+- [ ] Configurable compaction trigger
+- [x] Large command output is saved to a file, with a preview and its path in the result (see Phase 3).
+      Not done for MCP results
+- [x] Project instructions: `~/.ax/AGENTS.md`, then `AGENTS.md` (or `CLAUDE.md` in a folder without one) from
+      the repository root down to cwd, sent before the first prompt and again after compaction, which drops
+      them. Deeper ones go with the first `read_file` / `write_file` / `edit_file` result from their folder
+      (not with bash). They are only added to new messages, so the cached history never changes. Limits: 32 KB
+      per file, about 64 KB per message. Because they are sent without asking, project files that lead outside
+      the project, to secrets or to something other than a regular file are skipped with a warning, and a
+      parent `.git` owned by another user isn't trusted. `--no-instructions` turns this off.
 - [ ] Config file `~/.ax/config.json` + project `.ax/config.json` (model, effort, permissions,
       hooks); project config cannot widen permissions
 - [ ] Benchmarks in-repo (`bench/`): startup, RSS over a scripted session, first-token
@@ -212,9 +240,41 @@ benchmark shows it helps.
 - [ ] `grep` (built-in, ripgrep-like: gitignore-aware, parallel, mmap) and `glob`
 - [ ] `ls` / tree view respecting .gitignore
 - [ ] `multi_edit` (several edits to one file, atomic) and `apply_patch` (unified diff)
-- [ ] Edit safety: refuse edits to files changed since last read; show diffs in approvals
-- [ ] Background processes: `bash` with `run_in_background`, `bash_output`, `bash_kill`
-- [ ] Persistent shell option (cwd/env survive between calls); login-shell env cached
+- [x] Write safety: `write_file` refuses to replace a non-empty file unless all of it has been read, in one or
+      more parts, and it hasn't changed since. This is checked before approval and again before writing. Edits
+      don't count as reading, and an edit after a partial read starts it over. So does compaction, or removing
+      a turn. `edit_file` isn't blocked: its text must match the current file exactly.
+- [x] Safe writes (`write_all`): a temporary file next to the old one is written, synced and renamed over it,
+      keeping its owner, permissions, ACL, extended attributes and symlinks. Hard links, and files that can't be
+      replaced like that, are overwritten in place, and the old content is put back if that fails
+- [x] `edit_file` treats `\n` and `\r\n` as equal when matching and keeps the line endings at each match
+      (`write_file` writes exactly what it is given)
+- [x] Long-running and interactive commands, with one extra tool. `bash(command, wait_ms, tty)` returns when the
+      command ends or its wait does; then it keeps running as a numbered process. `process(id, input, wait_ms,
+      stop)` returns its new output and status, types into it, or stops it.
+      - A thread per command reads its output, so a background job can still write after its shell exits.
+      - Each command gets its own session without ax's terminal, so it can't prompt there. Stopping it finds the
+        jobs in other process groups: SIGTERM, up to 2 s, then SIGKILL. It isn't reaped until its output closes,
+        so its pid can't have been reused. Programs that start their own session (daemons) are left alone, and so
+        are redirected jobs (`cmd > log &`) whose command has ended.
+      - `tty` runs it in a real terminal (`TERM=dumb`, 120x40). Output becomes plain text; there is no terminal
+        emulator, so no full-screen programs. ax refuses lines that the terminal would silently cut short.
+      - Output past 30,000 characters, and all output of processes, is saved in a private temporary folder: the
+        first 16 MB, then the most recent 1 MB. Logs are kept for running processes and the last 20 that ended,
+        and deleted on exit. Reading them doesn't ask, unless a link leads out of the folder.
+      - Starting a terminal and every input need approval and can't be remembered. The approval shows the process,
+        the last line it printed, control keys, and whether Enter is pressed. Checking and stopping don't ask.
+      - The model hears about a process that ended on the next tool result or prompt, with the end of its output
+        if it failed. After compaction or a refused turn it gets the list again.
+      - At most 16 run at once. They stop when ax exits, on `/clear`, and on SIGTERM, SIGHUP (and SIGINT for
+        `ax acp`). Ctrl-C stops the command being run, but only the wait for a process. If ax is killed with
+        SIGKILL they are left running. `/ps` and `/stop <id>` are for the user.
+- [x] Persistent shell: a `tty` process running `bash` keeps its folder and variables
+- [x] `ax acp` loads the login shell's environment at startup, since apps started from the Dock or a desktop
+      have a bare PATH. The shell runs once from the home folder (so no project hooks run) in its own session,
+      for at most 5 s, or 2 s more for login files only. The editor's variables win; its own PATH entries
+      come first, then the shell's. Providers' keys and addresses are all taken or all left, so a key from the editor
+      can't be sent to an address from a startup file. If the shell doesn't answer, ax warns and continues.
 - [ ] `web_fetch` / `web_search` (server tools `web_fetch_20260209`, `web_search_20260209`)
 - [ ] `todo` tool (plan list rendered in the UI and sent as ACP `plan`)
 - [ ] `ask_user` tool (multiple-choice questions to the user)
@@ -238,13 +298,18 @@ benchmark shows it helps.
 - [x] git runs unprompted only when the repository's config has nothing but known-harmless keys (filters,
       textconv etc. run programs even for `git status`) and there are no submodules; read-only commands also
       run with fsmonitor, hooks, index writes and network off for git
-- [x] "Always" remembers a command prefix (`git commit …`, `npm test …`), never all of bash; chained
-      commands can't be remembered
+- [x] "Always" remembers the exact command, except for `git add …` and `git commit …`. Other programs'
+      arguments can run code (`bash -c`, `npm test --script-shell`, `go test -exec`). Chained commands can't
+      be remembered.
+- [x] Reading outside the workspace (after following symlinks) or reading a file that usually holds secrets
+      (`.env`, keys, `.ssh/` …) asks, for `read_file` and for auto-approved commands that name one; so do
+      `jq` and `ps` forms that can print environment variables. This isn't a sandbox: `grep -r` or `git diff`
+      can still show a secret file they weren't given by name.
 - [ ] Persistent permission rules with wildcards: `bash(git status*)`, `edit(src/**)`, `mcp__github__*`;
       allow / ask / deny; user + session scopes
 - [ ] Auto mode: a cheap reviewer model (e.g. Haiku) classifies risky actions, with quoted
       evidence checked against the command
-- [ ] Secret scrubbing in tool output; `.env`-style files blocked from read by default
+- [ ] Secret scrubbing in tool output; enforce secret-file rules for all commands (needs the sandbox)
 - [ ] Undo: snapshot files before edits (`/undo`, `/rewind` to any turn)
 
 ## Phase 5 — extensibility
@@ -274,7 +339,24 @@ benchmark shows it helps.
 
 - [ ] Model switching mid-session (`/model`), per-message effort
 - [ ] Claude on Bedrock / Vertex / Foundry endpoints
-- [ ] OpenAI-compatible endpoint (Ollama, OpenRouter, local models) behind a flag
+- [x] Responses API (`responses.cpp`): OpenAI, xAI, Vercel AI Gateway, OpenCode, or any server that has it
+      (`OPENAI_BASE_URL`). Requests are stateless (`store: false`). Output items, with their encrypted reasoning, are
+      sent back unchanged. After a model change, earlier reasoning is left out, as the new model may not be able to
+      read it. Images from tools follow in a user message, since not every provider takes them in results. Schemas
+      are sent with `strict: false`, so optional fields stay optional
+- [x] Compaction on these providers: the model writes the summary as an ordinary reply that isn't shown, and it goes
+      first in the history as an `<ax-note>`. Otherwise it works as it does for Claude
+- [x] Choosing a provider (`provider.cpp`): `-p`, `AX_PROVIDER`, Anthropic if it has a key, or the only one set up.
+      ax never guesses between several. `ax models` lists a provider's models
+- [x] Sign in with ChatGPT (`chatgpt.cpp`), as documented at developers.openai.com/siwc/token-sharing-open-source:
+      a public client registered at the first sign-in, PKCE, a callback on 127.0.0.1 checked against `state`, and
+      the ID token's signature (RS256, against OpenAI's keys), issuer, audience, nonce and expiry. The session is
+      saved atomically, mode 0600. Refresh tokens work once, so refreshing holds a file lock. Nothing is kept unless
+      the user allowed plan use. `AX_TEST_CHATGPT` replaces OpenAI's server in tests, and only with 127.0.0.1
+- [x] `provider_test.py` covers this against mock servers, with real RSA signatures (it needs `openssl`)
+- [ ] Try `ax login` and each provider's API for real. So far only the model lists and starting `ax -a grok` and
+      `ax -a opencode` have been
+- [ ] Chat Completions API, for servers that have nothing else
 - [ ] Linux static build (musl + mbedTLS or BearSSL) for a single portable binary
 - [ ] Release pipeline: universal macOS binary, Linux x86_64/arm64, Homebrew tap, install script
 - [ ] Windows (ConPTY, Job Objects) — later

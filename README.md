@@ -1,27 +1,89 @@
 # ax
 
-A fast, minimal coding agent in C++20. One ~705 KB binary, no runtime, one dependency (libcurl).
+A fast, minimal coding agent in C++20. One ~1.1 MB binary, no runtime, one dependency (libcurl).
 Speaks MCP (client) and ACP (both directions). Roadmap: [SPEC.md](SPEC.md).
 
 ```
 ax "add a --json flag to the CLI and update the tests"
-ax                      # interactive session (Claude API, needs ANTHROPIC_API_KEY)
+ax                      # interactive session, with the provider you have set up (see Providers)
+ax login                # sign in with ChatGPT; then: ax -p codex
+ax -p vercel -m spacexai/grok-4.7 "..."   # Vercel AI Gateway; also openai, xai, opencode, anthropic
 ax -y -e xhigh "..."    # no approval prompts, higher effort
 ax -a claude            # drive Claude Code over ACP with your Claude subscription
-ax -a codex             # ... Codex with your ChatGPT plan; also gemini, fx, opencode
+ax -a codex             # ... Codex with your ChatGPT plan; also grok, opencode, gemini, fx
 ax agents               # which ACP agents are installed
 ax mcp                  # connect configured MCP servers and list their tools
 ax acp                  # run ax itself as an ACP agent (Zed, gx, ...)
 ```
 
+### Providers
+
+There are two ways to use a model:
+
+**ax is the agent** (`-p`, or `AX_PROVIDER`). Everything below works: ax's tools, feedback, approvals and compaction.
+
+| `-p` | Sign-in | Default model |
+|---|---|---|
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-opus-5-5` |
+| `chatgpt` (or `codex`) | `ax login`, with your ChatGPT plan | `gpt-6.2-sol` |
+| `openai` | `OPENAI_API_KEY` | `gpt-6.2-sol` |
+| `vercel` | `AI_GATEWAY_API_KEY` | `openai/gpt-6.2-sol` |
+| `xai` (or `grok`) | `XAI_API_KEY` | `grok-4.7` |
+| `opencode`, `opencode-go` | `OPENCODE_API_KEY` | `gpt-6.2-sol`, `grok-4.7` |
+
+Without `-p`, ax uses Anthropic if it has a key, else the only other one you have set up. If there are several, it
+asks you to choose rather than guess who gets your code. `ax models -p <provider>` lists models, and `-m` picks one.
+Some OpenCode models use another API, which OpenCode says it translates. Its free models only work in OpenCode itself.
+Each address can be changed with `<PREFIX>_BASE_URL` (such as `OPENAI_BASE_URL`), for servers with a Responses API.
+Use `-e default` for models without reasoning settings.
+
+**Another agent does the work** (`-a`), with its own tools and sign-in, so no API key is needed:
+`ax -a grok`, `ax -a opencode`, `ax -a codex` or `ax -a claude`.
+
+`ax login` uses OpenAI's "Sign in with ChatGPT" for locally run apps, which is a preview and may not be open to every
+account. Requests count towards your plan's limits. ax never reads Codex's own sign-in. The session is in
+`~/.ax/chatgpt.json`, which only you can read. `ax logout` revokes and deletes it.
+
 ### Feedback on tool results
 
 ax tells the model what happened instead of making it look: after an edit it runs a parse-only syntax
 check of that file (C/C++ with flags from `compile_commands.json`, Python, JSON, shell, JS, Go, Ruby, PHP);
-after a command it lists the tracked or unignored files that changed while it ran; it warns when a file the
-model read changed outside its tools, and when a command fails again with identical output and no detected
-file changes. Checks only parse, and unsafe compiler flags and git settings from the project are not used.
+after a command it lists the tracked or unignored files that changed while it ran, or says once why it can't;
+and it warns when a file the model read changed outside its tools. Checks only parse, and unsafe compiler flags and git settings from the project are not used.
 `--no-feedback` turns this off. See "What makes ax different" in [SPEC.md](SPEC.md).
+
+### Long-running and interactive commands
+
+A command still running when `bash` stops waiting (2 minutes by default) isn't killed. It becomes a numbered
+process that the model can check, wait for, type into or stop with the `process` tool. With `tty`, a command runs
+in a real terminal, for REPLs, debuggers and prompts. Starting one and everything typed into it needs approval,
+shown with the process and the last line it printed. Full-screen programs aren't supported.
+
+Long output is saved to a file the model can search. `/ps` lists processes and `/stop <id>` stops one. Processes
+stop, and their logs are deleted, when ax exits or on `/clear`.
+
+### Project instructions
+
+ax reads `~/.ax/AGENTS.md`, then `AGENTS.md` (or `CLAUDE.md` in a folder without one) from the repository root
+down to the current folder. Deeper ones load when the model first reads or edits a file there (not through bash).
+Files that lead outside the project or to secrets are skipped. `--no-instructions` turns this off.
+
+### Safety
+
+- Approvals show the whole command, diff or MCP input, with control characters made visible.
+- "Always" remembers the exact command (any arguments only for `git add` and `git commit`).
+- Reading outside the workspace, or files like `.env` and private keys, asks first. Commands aren't sandboxed:
+  a recursive search can still show a secret file it wasn't given by name.
+- `write_file` won't replace a file unless the model has read all of its current content, even with `--no-feedback`.
+  After compaction it has to read it again.
+- Writes replace the file in one step where possible. If one fails (a full disk, for example), ax says so and keeps the old content.
+- ax marks its own notes and instruction files with a random code for each session, so a file or command output
+  can't pass itself off as them.
+
+### Scripts
+
+`ax "prompt"` exits 0 only if the turn finished, 130 if interrupted, and 1 otherwise (API error, refusal, denied
+tool call, a limit, or a reply that was cut off). `--max-turns <n>` stops after n model requests.
 
 ### MCP servers
 
@@ -45,7 +107,10 @@ The same servers are passed to ACP agents in `ax -a` mode.
 - **Agent** (`ax acp`): add it to gx with `~/.gx/agents.json`:
   `{"agents": {"ax": {"label": "ax", "command": "/path/to/ax", "args": ["acp"], "env": {"ANTHROPIC_API_KEY": "..."}}}}`.
   In Zed, add an `agent_servers` entry with the same command. Modes `ask`/`yolo`; model and effort as config options.
-- **Client** (`ax -a <id>`): built-ins `claude`, `codex`, `gemini`, `fx`, `opencode`, plus any agent in
+  At startup it loads your login shell's environment, so tools like `npm` are found even when the editor was
+  started from the Dock; variables set by the editor win. If the editor sets any provider's key or address,
+  none are taken from the shell.
+- **Client** (`ax -a <id>`): built-ins `claude`, `codex`, `gemini`, `fx`, `grok`, `opencode`, plus any agent in
   `~/.ax/agents.json` or `~/.gx/agents.json`. Handles sign-in, permission prompts, file reads/writes, plans,
   `/mode` and `/model`.
 
@@ -53,7 +118,7 @@ The same servers are passed to ACP agents in `ax -a` mode.
 
 | | ax |
 |---|---|
-| Binary (stripped) | ~705 KB |
+| Binary (stripped) | ~1.1 MB |
 | Cold start (`--version`) | ~2.4 ms |
 | Peak memory, full tool loop | ~3 MB footprint, ~8.5 MB RSS |
 | Dependencies | libcurl (system) |
@@ -65,27 +130,33 @@ The same servers are passed to ACP agents in `ax -a` mode.
 | `src/json.cpp` | JSON parser/serializer, ordered keys (prompt cache stays byte-stable), UTF-8 sanitizing |
 | `src/http.cpp` | libcurl streaming POST on one reused handle (warm TLS), SSE parser |
 | `src/stream.cpp` | Rebuilds content blocks from SSE events, keeps thinking signatures, strict tool-input parsing |
+| `src/responses.cpp` | The Responses API: converts requests and history (its replies are parsed in `stream.cpp`) |
+| `src/provider.cpp` | The providers, how ax chooses one, and `ax models` |
+| `src/chatgpt.cpp` | Sign in with ChatGPT: PKCE, ID token checks, saved session and refresh |
 | `src/agent.cpp` | Agent loop, retries with backoff, approvals, Ctrl-C handling, usage line |
-| `src/feedback.cpp` | Syntax checks after edits, workspace change reports, stale-read and repeat-failure notes |
-| `src/tools.cpp` | `read_file`, `write_file`, `edit_file`, `bash` (own process group, timeout, output clipping) |
+| `src/feedback.cpp` | Syntax checks after edits, workspace change reports, stale-read notes, the `write_file` guard |
+| `src/instructions.cpp` | Finds and loads `AGENTS.md` files |
+| `src/login_env.cpp` | Loads the login shell's environment for `ax acp` |
+| `src/process.cpp` | `bash` and `process`: long-running commands, terminals, saved output |
+| `src/tools.cpp` | `read_file`, `write_file`, `edit_file`, and the approval rules for all tools |
 | `src/rpc.cpp` | Child processes + newline-delimited JSON-RPC peer (shared by MCP and ACP) |
 | `src/mcp.cpp` | MCP client: config, stdio + Streamable HTTP, dual-version lifecycle, tool bridging |
 | `src/acp_agent.cpp` | `ax acp`: ACP agent (sessions, streaming updates, permissions, modes, config options) |
 | `src/acp_client.cpp` | `ax -a`: ACP client (launchers, auth, permissions, fs, plans, usage) |
 | `src/term_ui.cpp` | Terminal frontend |
 
-Request defaults: `claude-opus-5-5`, adaptive thinking (summaries shown dimmed), effort `high`,
+Claude API defaults: `claude-opus-5-5`, adaptive thinking (summaries shown dimmed), effort `high`,
 streaming with `eager_input_streaming` tools, automatic prompt caching, server-side refusal fallbacks.
 
 ## Build
 
 ```
 cmake -S . -B build && cmake --build build -j
-./build/ax_tests
+ctest --test-dir build --output-on-failure
 ```
 
 Sanitizers: `cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DAX_SANITIZE=ON`.
 
 ## Auth
 
-`ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` for an OAuth token. `ANTHROPIC_BASE_URL` overrides the endpoint.
+See Providers. `ANTHROPIC_AUTH_TOKEN` can be used instead of `ANTHROPIC_API_KEY`, for an OAuth token.

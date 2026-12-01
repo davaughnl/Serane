@@ -73,7 +73,26 @@ HttpClient::~HttpClient() {
 HttpResult HttpClient::post_stream(const std::string& url, const std::vector<std::string>& headers,
                                    const std::string& body,
                                    const std::function<void(std::string_view)>& on_data,
-                                   const std::atomic<bool>& cancel) {
+                                   const std::atomic<bool>& cancel, long timeout_ms) {
+  return perform(url, headers, &body, on_data, cancel, timeout_ms);
+}
+
+HttpResult HttpClient::fetch(const std::string& url, std::vector<std::string> headers, const std::string* form,
+                             std::string& body, const std::atomic<bool>& cancel, long timeout_ms) {
+  constexpr size_t kMaxBody = 16 << 20;
+  body.clear();
+  headers.push_back("accept: application/json");
+  if (form) headers.push_back("content-type: application/x-www-form-urlencoded");
+  HttpResult r = perform(url, headers, form, [&](std::string_view d) {
+    if (body.size() <= kMaxBody) body.append(d);
+  }, cancel, timeout_ms);
+  if (body.size() > kMaxBody) r.error = "the reply is too large";
+  return r;
+}
+
+HttpResult HttpClient::perform(const std::string& url, const std::vector<std::string>& headers, const std::string* body,
+                               const std::function<void(std::string_view)>& on_data, const std::atomic<bool>& cancel,
+                               long timeout_ms) {
   HttpResult res;
   if (!curl_) {
     res.error = "curl_easy_init failed";
@@ -88,9 +107,11 @@ HttpResult HttpClient::post_stream(const std::string& url, const std::vector<std
   Ctx ctx{curl_, &on_data, &cancel, &res};
   curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl_, CURLOPT_HTTPHEADER, hl);
-  curl_easy_setopt(curl_, CURLOPT_POST, 1L);
-  curl_easy_setopt(curl_, CURLOPT_POSTFIELDS, body.data());
-  curl_easy_setopt(curl_, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
+  if (body) {
+    curl_easy_setopt(curl_, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl_, CURLOPT_POSTFIELDS, body->data());
+    curl_easy_setopt(curl_, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body->size()));
+  }
   curl_easy_setopt(curl_, CURLOPT_WRITEFUNCTION, write_cb);
   curl_easy_setopt(curl_, CURLOPT_WRITEDATA, &ctx);
   curl_easy_setopt(curl_, CURLOPT_HEADERFUNCTION, header_cb);
@@ -99,9 +120,13 @@ HttpResult HttpClient::post_stream(const std::string& url, const std::vector<std
   curl_easy_setopt(curl_, CURLOPT_XFERINFOFUNCTION, progress_cb);
   curl_easy_setopt(curl_, CURLOPT_XFERINFODATA, &ctx);
   curl_easy_setopt(curl_, CURLOPT_CONNECTTIMEOUT, 30L);
-  // The API sends pings on long streams; treat 5 silent minutes as dead.
-  curl_easy_setopt(curl_, CURLOPT_LOW_SPEED_LIMIT, 1L);
-  curl_easy_setopt(curl_, CURLOPT_LOW_SPEED_TIME, 300L);
+  if (timeout_ms > 0) {
+    curl_easy_setopt(curl_, CURLOPT_TIMEOUT_MS, timeout_ms);
+  } else {
+    // The API sends pings on long streams; treat 5 silent minutes as dead.
+    curl_easy_setopt(curl_, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(curl_, CURLOPT_LOW_SPEED_TIME, 300L);
+  }
   curl_easy_setopt(curl_, CURLOPT_TCP_KEEPALIVE, 1L);
   curl_easy_setopt(curl_, CURLOPT_TCP_NODELAY, 1L);
   curl_easy_setopt(curl_, CURLOPT_NOSIGNAL, 1L);

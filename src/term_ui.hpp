@@ -4,6 +4,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "agent.hpp"
 
@@ -35,7 +36,9 @@ bool can_ask_user();
 class Term {
  public:
   explicit Term(bool color) : color_(color) {}
-  void out(std::string_view s);
+  void out(std::string_view s);  // control characters are shown, not sent to the terminal
+  // Lines of a diff or of what is being approved, all of them.
+  void diff(const std::vector<DiffLine>& lines);
   void style(const char* code);
   void ensure_newline();
   void styled(const char* code, std::string_view s);
@@ -58,8 +61,9 @@ class TerminalFrontend : public Frontend {
   void text_delta(std::string_view text) override;
   void thinking_delta(std::string_view text) override;
   void block_stop(const json::Value& block) override;
+  void reply_discarded() override;
   void tool_start(const std::string& id, const std::string& name, const json::Value& input) override;
-  Approval approve(const std::string& id, const std::string& name, const json::Value& input,
+  Approval approve(const std::string& id, const std::string& name, const json::Value& input, const std::string& about,
                    std::string& feedback) override;
   void tool_end(const std::string& id, const std::string& name, const json::Value& input,
                 const ToolResult& result) override;

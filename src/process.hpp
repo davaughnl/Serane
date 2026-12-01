@@ -1,0 +1,95 @@
+// Runs the bash tool's commands. One that is still running when its wait ends
+// keeps running as a numbered process, which the process tool can check, wait
+// for, type into (if it has a terminal) or stop.
+//
+// Each command gets its own session, so stopping it also finds jobs that moved
+// to another process group. A thread per command reads its output, so nothing
+// fails because nobody is listening. A command isn't reaped until its output
+// closes, so its pid can't belong to anything else while we may signal it.
+#pragma once
+
+#include <atomic>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "json.hpp"
+#include "tools.hpp"
+
+namespace ax {
+
+// Turns terminal output into plain text: drops escape sequences and applies
+// backspaces and carriage returns, so a progress bar becomes one line.
+class TtyCleaner {
+ public:
+  void feed(std::string_view in, std::string& out);  // adds finished lines to out
+  void flush(std::string& out);                      // adds the unfinished line, such as a prompt
+  const std::string& line() const { return line_; }
+
+ private:
+  enum class State { Text, Escape, Charset, Csi, String, StringEscape };
+  State state_ = State::Text;
+  bool cr_ = false;  // after \r: the next text replaces the line, unless \n comes first
+  std::string line_;
+};
+
+class Processes {
+ public:
+  Processes();
+  ~Processes();  // stops everything
+  Processes(const Processes&) = delete;
+  Processes& operator=(const Processes&) = delete;
+
+  ToolResult run(const json::Value& input, const ToolContext& ctx);                      // bash
+  ToolResult control(const json::Value& input, const std::atomic<bool>* cancel);         // process
+
+  // Why a process call can't work ("" if it can), so the user isn't asked about it.
+  std::string refuse(const json::Value& input) const;
+  // For the approval: which process gets the input, and the last line it printed.
+  std::string about(const json::Value& input) const;
+
+  // What the model hasn't been told, such as a process that ended ("" if nothing).
+  std::string news();
+  // The model has lost track of its processes (after compaction): list them in the next news().
+  void forget();
+
+  std::vector<std::string> list() const;  // running processes, for the user
+  bool stop(int id);                      // false if there is no such process
+  size_t stop_all();                      // also deletes the logs; returns how many were running
+  std::string log_dir() const;            // symlinks resolved; "" until there is a log
+
+ private:
+  struct Proc;
+  struct Logs;
+  struct Ended {
+    int id;
+    std::string summary;  // "" for a command the model was never given the number of
+    std::shared_ptr<Proc> proc;
+  };
+  friend void stop_all_processes();
+
+  std::shared_ptr<Proc> find(int id) const;
+  void retire(const std::shared_ptr<Proc>& p);  // after it has ended
+  static void read_output(std::shared_ptr<Proc> p);
+  static void stop_procs(const std::vector<std::shared_ptr<Proc>>& procs, int grace_ms);
+
+  mutable std::mutex mu_;
+  std::shared_ptr<Logs> logs_;
+  std::vector<std::shared_ptr<Proc>> procs_;
+  std::deque<Ended> ended_;  // the most recent ones; their logs are kept
+  int next_id_ = 1;
+  bool closing_ = false;
+  bool announce_ = false;
+};
+
+// Stops the processes of every Processes object, which then start no more. Call before exiting.
+void stop_all_processes();
+
+// On these signals, stops all processes and then lets the signal end ax. Signals that
+// are ignored stay ignored. Call before starting any thread.
+void stop_processes_on(std::vector<int> signals);
+
+}  // namespace ax
