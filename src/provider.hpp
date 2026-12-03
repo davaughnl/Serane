@@ -2,26 +2,50 @@
 #pragma once
 
 #include <string>
+#include <map>
 #include <vector>
 
-#include "agent.hpp"
+#include "api.hpp"
+#include "catalog.hpp"
+#include "json.hpp"
 
 namespace ax {
 
+struct Config;
+
+struct ProviderModel {
+  std::string id;
+  int64_t context_window = 0;  // 0: use the built-in catalog, or learn from an API error
+  int max_tokens = 0;         // 0: use Config's output limit
+  bool reasoning = false;    // accepts reasoning_effort when the adapter enables it
+  bool images = false;
+};
+
 struct Provider {
-  const char* id;
-  const char* label;
-  const char* key_env;        // "" for chatgpt, which uses `ax login`
-  const char* base_env;       // overrides base_url ("" if it can't be)
-  const char* base_url;
-  const char* models_url;     // "" for <base_url>/models
-  bool responses;             // Responses API; otherwise the Messages API
-  std::vector<const char*> models;  // suggestions, the default first
+  std::string id, label;
+  std::string key_env;        // "" for chatgpt or an unauthenticated local server
+  std::string base_env;       // overrides base_url ("" if it can't be)
+  std::string base_url;
+  std::string models_url;     // "" for the API's usual /models address
+  Api api = Api::AnthropicMessages;
+  std::vector<ProviderModel> models;  // suggestions, the default first
+  bool requires_key = true;
+  CompletionsOptions completions;
+  std::map<std::string, std::string> headers;  // literal values or $ENV references
 };
 
 const std::vector<Provider>& providers();
 // By id, or by the aliases codex (chatgpt) and grok (xai). Null if there is no such provider.
 const Provider* find_provider(const std::string& id);
+const ProviderModel* find_provider_model(const std::string& provider, const std::string& model);
+ModelInfo configured_model_info(const std::string& provider, const std::string& model);
+// Startup only, before agent threads: ACP may import GX_MODELS_FILE from the login shell.
+void reload_providers();
+
+// Applies ~/.gx-cli/models.json (or GX_MODELS_FILE). No workspace settings or executable values.
+// Exposed separately so validation can be tested without altering the process-wide registry.
+bool merge_provider_config(std::vector<Provider>& list, const json::Value& config, std::string& error);
+bool load_provider_config(std::vector<Provider>& list, std::string& error);
 
 // Sets up cfg for a provider: `id`, else $GX_PROVIDER, else Anthropic if it has a key, else the only
 // one that is signed in. It never guesses between several, since that decides who gets the user's code.

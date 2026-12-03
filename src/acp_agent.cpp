@@ -59,9 +59,9 @@ Value config_options(const Config& c) {
   Array models;
   bool listed = false;
   const Provider* provider = find_provider(c.provider);
-  for (const char* id : provider ? provider->models : std::vector<const char*>{}) {
-    models.push_back(Value(Object{{"value", id}, {"name", id}}));
-    if (c.model == id) listed = true;
+  for (const auto& model : provider ? provider->models : std::vector<ProviderModel>{}) {
+    models.push_back(Value(Object{{"value", model.id}, {"name", model.id}}));
+    if (c.model == model.id) listed = true;
   }
   if (!listed) models.push_back(Value(Object{{"value", c.model}, {"name", c.model}}));
   Array efforts;

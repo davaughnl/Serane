@@ -6,11 +6,13 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "json.hpp"
+#include "api.hpp"
 
 namespace ax {
 
@@ -31,9 +33,11 @@ struct StreamCallbacks {
 
 class StreamAccumulator {
  public:
-  explicit StreamAccumulator(StreamCallbacks cb, bool responses = false) : cb_(std::move(cb)), responses_(responses) {}
+  explicit StreamAccumulator(StreamCallbacks cb, Api api = Api::AnthropicMessages) : cb_(std::move(cb)), api_(api) {}
 
   void handle(std::string_view event, std::string_view data);
+  // A clean HTTP end can complete Chat Completions after finish_reason, even without a [DONE] marker.
+  void finish();
 
   std::vector<json::Value> blocks;
   json::Array items;  // Responses API: the output items, to send back as they are
@@ -49,9 +53,17 @@ class StreamAccumulator {
   json::Value* block(size_t i);
   void handle_responses(const std::string& type, const json::Value& ev);
   void finish_responses(const json::Value& response);
+  void handle_completions(const json::Value& event);
+  void finish_completions();
+  size_t completion_block(const char* kind);
+  void completion_text(const char* kind, const std::string& text);
 
   StreamCallbacks cb_;
-  bool responses_;
+  Api api_;
+  bool completion_terminal_ = false;
+  std::map<std::string, size_t> completion_text_blocks_;
+  std::map<size_t, size_t> completion_calls_;  // tool-call index -> canonical block index
+  std::set<size_t> completion_closed_;
   std::map<size_t, json::Value> done_items_;  // by output_index
   std::map<size_t, bool> shown_;              // items that have started -> whether any of their text was shown
   std::vector<std::string> partial_json_;

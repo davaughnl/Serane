@@ -59,7 +59,7 @@ void usage() {
       "      --no-undo         do not save the project's files, so changes can't be undone\n"
       "      --no-save         do not save the conversation in ~/.gx-cli/sessions\n"
       "  -p, --provider <id>   anthropic | chatgpt (or codex) | openai | vercel | xai (or grok) | opencode |\n"
-      "                        opencode-go (or $GX_PROVIDER; by default, the one you have set up)\n"
+      "                        opencode-go | deepseek | groq | configured id (or $GX_PROVIDER)\n"
       "  -a, --agent <id>      use an ACP agent instead\n"
       "  -m, --model <id>      model (or $GX_MODEL; the default depends on the provider)\n"
       "  -e, --effort <level>  low | medium | high | xhigh | max (default high), or default to let the\n"
@@ -76,6 +76,7 @@ void usage() {
       "  -h, --help            show this help\n"
       "  -v, --version         print the version\n\n"
       "files:\n"
+      "  ~/.gx-cli/models.json           custom providers, API formats, model limits and compatibility\n"
       "  ~/.gx-cli/mcp.json, ./.mcp.json  MCP servers ({\"mcpServers\": {...}}; project files need trust)\n"
       "  AGENTS.md (or CLAUDE.md)         project instructions; ~/.gx-cli/AGENTS.md applies to all projects\n"
       "  ~/.gx-cli/agents.json            extra ACP agents ({\"agents\": {id: {command, args, env}}});\n"
@@ -84,9 +85,12 @@ void usage() {
       "error, a refusal, a denied tool call, or a token or --max-turns limit)\n\n"
       "environment:\n"
       "  ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY, AI_GATEWAY_API_KEY (vercel),\n"
-      "  XAI_API_KEY, OPENCODE_API_KEY    API keys. chatgpt uses `gx login` instead\n"
+      "  XAI_API_KEY, OPENCODE_API_KEY, DEEPSEEK_API_KEY, GROQ_API_KEY\n"
+      "                                   API keys. chatgpt uses `gx login` instead\n"
       "  ANTHROPIC_BASE_URL, OPENAI_BASE_URL, AI_GATEWAY_BASE_URL, XAI_BASE_URL, OPENCODE_BASE_URL\n"
       "                                   other addresses to send requests to\n"
+      "  DEEPSEEK_BASE_URL, GROQ_BASE_URL  other Chat Completions endpoints\n"
+      "  GX_MODELS_FILE                   another path instead of ~/.gx-cli/models.json\n"
       "  GX_USAGE_LOG                     where token counts of each request go (default\n"
       "                                   ~/.gx-cli/usage.jsonl; off to turn it off)\n"
       "  GX_TOOL_PREVIEWS                 on for smaller build and MCP previews (default: off)\n"
@@ -370,8 +374,11 @@ int main(int argc, char** argv) {
   }
 
   // Before reading any settings, and before any thread starts.
-  if (command == "acp" && !ax::load_login_env())
-    std::fputs("gx: couldn't load your login shell's environment, so some commands may not be found\n", stderr);
+  if (command == "acp") {
+    if (!ax::load_login_env())
+      std::fputs("gx: couldn't load your login shell's environment, so some commands may not be found\n", stderr);
+    ax::reload_providers();
+  }
 
   cfg.cwd = std::filesystem::current_path().string();
   if (const char* v = std::getenv("GX_TOOL_PREVIEWS"); v && *v) {

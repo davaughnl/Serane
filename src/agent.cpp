@@ -20,6 +20,8 @@
 #include "mcp.hpp"
 #include "mcp_catalog.hpp"
 #include "responses.hpp"
+#include "completions.hpp"
+#include "provider.hpp"
 #include "term_ui.hpp"
 
 namespace ax {
@@ -265,7 +267,7 @@ Agent::Agent(Config cfg, Frontend* frontend, McpManager* mcp, std::atomic<bool>*
   undo_ = Undo(cfg_.cwd);
   feedback_ = Feedback(cfg_.cwd);
   instructions_ = Instructions(cfg_.cwd);
-  info_ = model_info(cfg_.provider, cfg_.model);
+  info_ = configured_model_info(cfg_.provider, cfg_.model);
   info_model_ = cfg_.model;
   window_ = cfg_.context_window > 0 ? cfg_.context_window : info_.context_window;
   compact_at_ = compact_threshold();
@@ -1024,7 +1026,18 @@ void Agent::append_messages(std::string& s, size_t count) const {
 std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
   const CacheInfo& cache = info_.cache;
   const std::string kept = retention();
-  if (cfg_.responses) {
+  const ProviderModel* configured = find_provider_model(cfg_.provider, cfg_.model);
+  const int output_limit = configured && configured->max_tokens ? std::min(cfg_.max_tokens, configured->max_tokens) : cfg_.max_tokens;
+  if (cfg_.api == Api::OpenAICompletions) {
+    CompletionsRequest req{cfg_.model, request_effort(), cfg_.max_tokens, false, false, compact_now, cfg_.completions};
+    if (const ProviderModel* model = find_provider_model(cfg_.provider, cfg_.model)) {
+      req.reasoning = model->reasoning;
+      req.images = model->images;
+      if (model->max_tokens) req.max_tokens = std::min(req.max_tokens, model->max_tokens);
+    }
+    return completions_body(req, system_.at(0)["text"].as_str(), tools_, messages_, count).dump();
+  }
+  if (cfg_.api == Api::OpenAIResponses) {
     ResponsesRequest req{cfg_.model, request_effort(), session_, cfg_.show_thinking, compact_now};
     if (kept == "none" || cache.style == CacheInfo::Style::OpenCode) req.cache_key.clear();  // OpenCode: see headers()
     switch (cache.style) {
@@ -1046,6 +1059,7 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
     }
     const std::string& instructions = system_.at(0)["text"].as_str();
     Value body = responses_body(req, instructions, tools_);
+    if (configured && configured->max_tokens) body.set("max_output_tokens", output_limit);
     Array input;
     if (instructions_in_input(cfg_.model)) input.push_back(developer_item(instructions));
     for (size_t i = 0; i < count; ++i) {
@@ -1060,7 +1074,7 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
   Object body{
       {"model", cfg_.model},
       // A warming request writes or reads the cache and stops: no output is billed. It can't be streamed.
-      {"max_tokens", warm ? 0 : cfg_.max_tokens},
+      {"max_tokens", warm ? 0 : output_limit},
       {"stream", !warm},
   };
   // Automatic prompt caching: the whole prefix is reused across turns.
@@ -1088,9 +1102,11 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
 bool Agent::headers(bool compact_now, const std::string& rejected_token, std::vector<std::string>& out, std::string& token,
                     std::string& error) {
   out = {"content-type: application/json", "accept: text/event-stream"};
+  out.insert(out.end(), cfg_.provider_headers.begin(), cfg_.provider_headers.end());
   if (cfg_.get_token && !cfg_.get_token(token, error, rejected_token)) return false;
-  if (cfg_.responses) {
-    out.push_back("authorization: Bearer " + (cfg_.get_token ? token : cfg_.api_key));
+  if (cfg_.api != Api::AnthropicMessages) {
+    const std::string key = cfg_.get_token ? token : cfg_.api_key;
+    if (!key.empty()) out.push_back("authorization: Bearer " + key);
     if (cfg_.provider == "chatgpt" && retention() != "none") {
       out.push_back("session-id: " + session_);
       out.push_back("x-client-request-id: " + session_);
@@ -1110,7 +1126,7 @@ bool Agent::headers(bool compact_now, const std::string& rejected_token, std::ve
   if (info_.effort_updates) add_beta("mid-conversation-output-config-2026-07-01");
   if (!cfg_.api_key.empty()) {
     out.push_back("x-api-key: " + cfg_.api_key);
-  } else {
+  } else if (!cfg_.auth_token.empty()) {
     out.push_back("authorization: Bearer " + cfg_.auth_token);
     add_beta("oauth-2025-04-20");
   }
@@ -1124,20 +1140,22 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
   interrupted_ = false;
   if (!prepare_tools()) return false;
   check_settings();
-  std::string body = build_body(count, compact_now);
+  std::string body;
+  try { body = build_body(count, compact_now); }
+  catch (const std::invalid_argument& e) { fe_->notice(Frontend::Level::Error, e.what()); return false; }
   const bool sent_long_cache = retention() == "long";
-  const std::string url = cfg_.base_url + (cfg_.responses ? "/responses" : "/v1/messages");
+  const std::string url = cfg_.base_url + std::string(request_path(cfg_.api));
   std::string rejected_token;
   StreamCallbacks cbs = {
-      [this](const Value& b) { fe_->block_start(b["type"].as_str()); },
+      [this](const Value& b) { if (cfg_.show_thinking || b["type"].as_str() != "thinking") fe_->block_start(b["type"].as_str()); },
       [this](std::string_view kind, std::string_view text) {
         if (kind == "text") partial_ += text;
         if (kind == "text") fe_->text_delta(text);
-        else fe_->thinking_delta(text);
+        else if (cfg_.show_thinking) fe_->thinking_delta(text);
       },
-      [this](const Value& b) { fe_->block_stop(b); },
+      [this](const Value& b) { if (cfg_.show_thinking || b["type"].as_str() != "thinking") fe_->block_stop(b); },
   };
-  const bool own_summary = cfg_.responses && compact_now;  // an ordinary reply, which isn't for the user
+  const bool own_summary = cfg_.api != Api::AnthropicMessages && compact_now;  // an ordinary reply, which isn't for the user
   if (own_summary) {
     cbs = {};
     fe_->block_start("compaction");
@@ -1152,11 +1170,12 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
       return false;
     }
     partial_.clear();
-    acc = StreamAccumulator(cbs, cfg_.responses);
+    acc = StreamAccumulator(cbs, cfg_.api);
     SseParser sse([&acc](std::string_view ev, std::string_view data) { acc.handle(ev, data); });
     const auto started = std::chrono::steady_clock::now();
     HttpResult r = http_.post_stream(url, hdrs, body, [&sse](std::string_view d) { sse.feed(d); }, *cancel_, 0,
                                       compact_now ? nullptr : fe_->send_now());
+    if (r.error.empty() && !r.aborted && r.status >= 200 && r.status < 300) acc.finish();
     if (acc.done && acc.error_type.empty()) request_started_ = started;  // a cache entry lasts from the start
 
     totals_ += acc.usage;  // even if it was cut off
@@ -1222,7 +1241,7 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
                   acc.error_type == "rate_limit_error" || acc.error_type == "server_error" ||
                   acc.error_type == "rate_limit_exceeded" || acc.error_type == "subscription_sharing_usage_unavailable" ||
                   acc.error_type == "subscription_sharing_user_unavailable";
-      if (cfg_.responses && (says_too_long(problem) || acc.error_type == "invalid_prompt")) {
+      if (cfg_.api != Api::AnthropicMessages && (says_too_long(problem) || acc.error_type == "invalid_prompt")) {
         if (acc.got_content) fe_->reply_discarded();
         rejected = {problem, says_too_long(problem)};
         if (rejected.too_long) learn_window(problem);
@@ -1316,7 +1335,7 @@ void Agent::note_usage(const Usage& u, bool compact_now, bool ok, long status, s
 
 void Agent::check_settings() {
   if (info_model_ != cfg_.model) {  // another model: what was learned, and the effort, were the other one's
-    info_ = model_info(cfg_.provider, cfg_.model);
+    info_ = configured_model_info(cfg_.provider, cfg_.model);
     info_model_ = cfg_.model;
     window_ = cfg_.context_window > 0 ? cfg_.context_window : info_.context_window;
     long_cache_ = true;
@@ -1355,7 +1374,7 @@ bool Agent::send(StreamAccumulator& acc, bool compact_now, Rejected& rejected) {
   std::vector<Value*> results, suspects;
   // Where the API counts a message: effort changes go before their prompts as messages of their own.
   size_t shift = 0;
-  const bool shifted = !cfg_.responses && info_.effort_updates;
+  const bool shifted = cfg_.api == Api::AnthropicMessages && info_.effort_updates;
   for (size_t i = 0; shifted && i < from; ++i) shift += messages_[i].find("effort") ? 1 : 0;
   for (size_t i = from; i < messages_.size(); ++i) {
     if (shifted && messages_[i].find("effort")) ++shift;
@@ -1623,8 +1642,8 @@ std::string Agent::run_turn(json::Array user_content) {
     // An empty message would make the next request fail.
     if (!acc.blocks.empty()) {
       Value reply(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}});
-      if (cfg_.responses) {
-        reply.set("items", Value(acc.items));
+      if (cfg_.api != Api::AnthropicMessages) {
+        if (cfg_.api == Api::OpenAIResponses) reply.set("items", Value(acc.items));
         reply.set("model", cfg_.model);
       }
       push(std::move(reply));
@@ -1799,7 +1818,7 @@ void Agent::start_warming() {
   stop_warming();
   const CacheInfo& c = info_.cache;
   const std::string kept = retention();
-  if (!cfg_.cache_warming || cfg_.responses || cancel_->load() || c.style != CacheInfo::Style::Anthropic ||
+  if (!cfg_.cache_warming || cfg_.api != Api::AnthropicMessages || cancel_->load() || c.style != CacheInfo::Style::Anthropic ||
       kept == "none" || c.input_price <= 0 || last_prompt_ <= 0)
     return;
   // Only a turn that ended with a reply: the request that wrote the cache was everything before it.
