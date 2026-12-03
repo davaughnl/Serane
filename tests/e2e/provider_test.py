@@ -453,7 +453,8 @@ def make_key():
 
 
 def test_login():
-    c = ChatGpt()
+    c = ChatGpt([[('read_file', {'path': 'cache-fixture.txt'})], 'done'])
+    put('cache-fixture.txt', 'Mock tool result\n')
 
     def stray(a):  # other things that connect to the port
         for path in ("/favicon.ico", "/auth/callback?code=x&state=wrong", "/callback?state=" + a["state"]):
@@ -483,6 +484,15 @@ def test_login():
                    "prompt_cache_retention", "safety_identifier", "background", "conversation"}
     check(code == 0 and c.server.headers[0]["authorization"] == "Bearer access1" and b["store"] is False and not unsupported & set(b),
           "the plan is used, without fields it doesn't support", out + str(list(b)))
+    key = b["prompt_cache_key"]
+    check(len(c.server.bodies) == 2 and bool(key) and all(
+        body.get("prompt_cache_key") == key and headers.get("session-id") == key and headers.get("x-client-request-id") == key
+        for body, headers in zip(c.server.bodies, c.server.headers)
+    ), "the ChatGPT plan reuses the cache key and session headers across tool calls")
+    code, out = ax(c.server, env={**c.env, "GX_CACHE_RETENTION": "none"})
+    check(code == 0 and "prompt_cache_key" not in c.server.bodies[-1] and
+          not {"session-id", "x-client-request-id"} & set(c.server.headers[-1]),
+          "the ChatGPT plan omits the cache key and session headers when caching is off", out)
     code, out = ax(c.server, "models", "-p", "codex", prompt=False, env=c.env)
     check(code == 0 and out == "shown\n", "ax models lists the plan's models", out)
 
