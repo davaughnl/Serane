@@ -20,10 +20,19 @@ add_library(axcore STATIC
   src/agent.cpp
   src/rpc.cpp
   src/mcp.cpp
+  src/mcp_catalog.cpp
+  src/catalog.cpp
+  src/fold.cpp
+  src/calls.cpp
   src/term_ui.cpp
+  src/composer.cpp
+  src/undo.cpp
+  src/undo_scan.cpp
+  src/undo_actions.cpp
   src/acp_agent.cpp
   src/acp_client.cpp
   src/feedback.cpp
+  src/verification.cpp
   src/instructions.cpp
   src/login_env.cpp
   src/process.cpp
@@ -36,18 +45,20 @@ add_library(axcore STATIC
 target_include_directories(axcore PUBLIC src)
 target_link_libraries(axcore PUBLIC CURL::libcurl)
 target_compile_options(axcore PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
-target_compile_definitions(axcore PUBLIC AX_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(axcore PUBLIC GX_VERSION="${PROJECT_VERSION}")
 
-add_executable(ax src/main.cpp)
-target_link_libraries(ax PRIVATE axcore)
-target_compile_options(ax PRIVATE -Wall -Wextra -Wpedantic)
+# Its files are in ~/.gx-cli, because ~/.gx is the gx desktop app's. axcore and ax_tests keep the old name.
+add_executable(gx src/main.cpp)
+target_link_libraries(gx PRIVATE axcore)
+install(TARGETS gx RUNTIME DESTINATION bin)
+target_compile_options(gx PRIVATE -Wall -Wextra -Wpedantic)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
-  set_property(TARGET axcore ax PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
+  set_property(TARGET axcore gx PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
   if(APPLE)
-    target_link_options(ax PRIVATE -Wl,-dead_strip)
+    target_link_options(gx PRIVATE -Wl,-dead_strip)
   else()
-    target_link_options(ax PRIVATE -Wl,--gc-sections)
+    target_link_options(gx PRIVATE -Wl,--gc-sections)
   endif()
 endif()
 
@@ -57,15 +68,24 @@ target_link_libraries(ax_tests PRIVATE axcore)
 add_test(NAME core COMMAND ax_tests)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
-  add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/cli_test.py $<TARGET_FILE:ax>)
+  add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/cli_test.py $<TARGET_FILE:gx>)
   set_tests_properties(cli PROPERTIES TIMEOUT 400)
-  add_test(NAME providers COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/provider_test.py $<TARGET_FILE:ax>)
+  add_test(NAME queue COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/queue_test.py $<TARGET_FILE:gx>)
+  set_tests_properties(queue PROPERTIES TIMEOUT 200)
+  add_test(NAME undo COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/undo_test.py $<TARGET_FILE:gx>)
+  add_test(NAME undo-cleanup COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/undo_cleanup_test.py $<TARGET_FILE:gx>)
+  set_tests_properties(undo PROPERTIES TIMEOUT 200)
+  add_test(NAME mcp COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/mcp_test.py $<TARGET_FILE:gx>)
+  set_tests_properties(mcp PROPERTIES TIMEOUT 200)
+  add_test(NAME calls COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/calls_test.py $<TARGET_FILE:gx>)
+  set_tests_properties(calls PROPERTIES TIMEOUT 200)
+  add_test(NAME providers COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/provider_test.py $<TARGET_FILE:gx>)
   set_tests_properties(providers PROPERTIES TIMEOUT 180)
 endif()
 
-option(AX_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
-if(AX_SANITIZE)
-  foreach(t axcore ax ax_tests)
+option(GX_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
+if(GX_SANITIZE)
+  foreach(t axcore gx ax_tests)
     target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(${t} PRIVATE -fsanitize=address,undefined)
   endforeach()

@@ -23,9 +23,9 @@ const std::vector<Provider>& providers();
 // By id, or by the aliases codex (chatgpt) and grok (xai). Null if there is no such provider.
 const Provider* find_provider(const std::string& id);
 
-// Sets up cfg for a provider: `id`, else $AX_PROVIDER, else Anthropic if it has a key, else the only
+// Sets up cfg for a provider: `id`, else $GX_PROVIDER, else Anthropic if it has a key, else the only
 // one that is signed in. It never guesses between several, since that decides who gets the user's code.
-// An empty `model` means $AX_MODEL or the provider's default.
+// An empty `model` means $GX_MODEL or the provider's default.
 // Without need_key, a provider with a public model list works without one.
 bool set_provider(Config& cfg, const std::string& id, const std::string& model, std::string& error, bool need_key = true);
 

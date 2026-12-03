@@ -21,7 +21,7 @@ struct AcpAgentSpec {
   std::string install_hint;
 };
 
-std::vector<AcpAgentSpec> acp_agents();  // built-ins + ~/.ax/agents.json + ~/.gx/agents.json
+std::vector<AcpAgentSpec> acp_agents();  // built-ins + ~/.gx-cli/agents.json + ~/.gx/agents.json
 int run_acp_client(const std::string& agent_id, const Config& cfg, const std::string& prompt,
                    const std::vector<McpServerConfig>& mcp_servers);
 

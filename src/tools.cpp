@@ -42,8 +42,10 @@ using json::Value;
 
 constexpr size_t kMaxCapture = 4 << 20;      // bytes kept from a command: half from the start, half from the end
 constexpr size_t kMaxReadBytes = 16 << 20;   // largest file read_file will load
-constexpr int kDefaultReadLines = 2000;
-constexpr size_t kMaxReadChars = 120000;     // read_file stops at the last line that fits
+// What a read shows stays in the conversation and goes with every later request, so a read without a
+// limit shows a few hundred lines, not a whole large file.
+constexpr int kDefaultReadLines = 600;
+constexpr size_t kMaxReadChars = 40000;      // read_file stops at the last line that fits
 constexpr size_t kMaxLineLen = 2000;
 
 Value prop(const char* type, const char* desc) {
@@ -240,7 +242,7 @@ bool write_all(const std::string& path, const std::string& data, std::string& er
 
 ProcResult run_process(const std::vector<std::string>& argv, const std::string& cwd, long timeout_ms,
                        const std::atomic<bool>* cancel_flag, const EnvList& env, const OutputSink& sink,
-                       bool new_session) {
+                       bool new_session, int stdin_fd, int stderr_fd) {
   static const std::atomic<bool> never{false};
   const std::atomic<bool>& cancel = cancel_flag ? *cancel_flag : never;
   ProcResult res;
@@ -254,9 +256,9 @@ ProcResult run_process(const std::vector<std::string>& argv, const std::string& 
   spec.argv = argv;
   spec.env = env;
   spec.cwd = cwd;
-  spec.stdin_fd = devnull;
+  spec.stdin_fd = stdin_fd >= 0 ? stdin_fd : devnull;
   spec.stdout_fd = fds[1];
-  spec.stderr_fd = fds[1];
+  spec.stderr_fd = stderr_fd >= 0 ? stderr_fd : fds[1];
   spec.new_session = new_session;
   pid_t pid = spawn_child(spec, res.spawn_error);  // own process group: we kill the whole tree
   if (devnull >= 0) close(devnull);
@@ -565,7 +567,7 @@ bool secret_name(const fs::path& p) {
   std::string parent;
   for (const auto& part : p) {
     const std::string dir = lower(part.string());
-    if (dirs.count(dir) || (parent == ".ax" && dir == "sessions")) return true;  // saved conversations
+    if (dirs.count(dir) || (parent == ".gx-cli" && (dir == "sessions" || dir == "undo"))) return true;  // saved conversations and files
     parent = dir;
   }
   const std::string name = lower(p.filename().string());
@@ -575,10 +577,26 @@ bool secret_name(const fs::path& p) {
   return kind != ".example" && kind != ".sample" && kind != ".template" && kind != ".dist";
 }
 
+// Whether `real`, with symlinks followed, is in a folder of downloaded dependency or toolchain source.
+bool dependency_source(const fs::path& real) {
+  const char* home = std::getenv("HOME");
+  if (!home || home[0] != '/') return false;
+  std::error_code ec;
+  const fs::path h = fs::canonical(home, ec);
+  if (ec) return false;
+  for (const char* d : {".cargo/registry/src", ".rustup/toolchains", "go/pkg/mod"}) {
+    const fs::path dir = h / d;
+    if (std::mismatch(dir.begin(), dir.end(), real.begin(), real.end()).first == dir.end()) return true;
+  }
+  return false;
+}
+
 // Whether reading `p` needs approval: a secret file, or anything outside cwd once
-// symlinks are followed. `p` is used as given, because the OS follows a symlink
-// before it applies "..". With must_exist, a path that isn't there never asks.
-bool sensitive_path(const fs::path& p, const std::string& cwd, bool must_exist, const std::string& log_dir = "") {
+// symlinks are followed, except dependency source if `dependencies` is set. `p` is used as
+// given, because the OS follows a symlink before it applies "..". With must_exist, a path
+// that isn't there never asks.
+bool sensitive_path(const fs::path& p, const std::string& cwd, bool must_exist, const std::string& log_dir = "",
+                    bool dependencies = true) {
   std::error_code ec;
   const fs::path root = fs::weakly_canonical(cwd.empty() ? fs::current_path() : fs::path(cwd), ec);
   if (ec) return true;
@@ -590,6 +608,7 @@ bool sensitive_path(const fs::path& p, const std::string& cwd, bool must_exist, 
   // Checked on the real path, so a link put in log_dir leads nowhere new.
   if (!ec && !log_dir.empty() && real.parent_path() == log_dir) return false;
   if (ec || secret_name(full) || secret_name(real)) return true;
+  if (dependencies && dependency_source(real)) return false;
   const auto mismatch = std::mismatch(root.begin(), root.end(), real.begin(), real.end());
   return mismatch.first != root.end();
 }
@@ -620,7 +639,7 @@ bool ordinary_write(const std::string& path, const std::string& cwd) {
     if (part.string()[0] == '.') return false;
   for (const auto& part : root) {  // for when ax runs in one of these
     const std::string name = lower(part.string());
-    if (name == ".git" || name == ".ax" || name == ".gx") return false;
+    if (name == ".git" || name == ".gx-cli" || name == ".gx") return false;
   }
 
   struct stat st {};
@@ -630,7 +649,7 @@ bool ordinary_write(const std::string& path, const std::string& cwd) {
 
 }  // namespace
 
-bool sensitive_file(const std::string& path, const std::string& cwd) { return sensitive_path(path, cwd, true); }
+bool sensitive_file(const std::string& path, const std::string& cwd) { return sensitive_path(path, cwd, true, "", false); }
 
 void append_note(ToolResult& result, const std::string& note) {
   if (result.content.is_array() && result.content.size() > 0)
@@ -643,8 +662,8 @@ json::Value tool_definitions() {
   return Value(Array{
       tool("read_file",
            "Read a text file. Output lines are prefixed with their 1-based line number and a tab "
-           "(the prefix is not part of the file). Reads up to 2000 lines; use offset and limit for "
-           "larger files.",
+           "(the prefix is not part of the file). Reads up to 600 lines; use offset and limit for "
+           "more, or to read only the part you need.",
            Object{{"path", prop("string", "File path, absolute or relative to the working directory")},
                   {"offset", prop("integer", "1-based line to start reading from")},
                   {"limit", prop("integer", "Maximum number of lines to return")}},
@@ -668,28 +687,108 @@ json::Value tool_definitions() {
       tool("bash",
            "Run a shell command with bash in the working directory and return stdout and stderr. Use it for "
            "search, builds, tests, servers and git. If it is still running after wait_ms, it keeps running and "
-           "you get its process number for the process tool. Output over 30000 characters is truncated in the "
-           "middle, and the result says which file has all of it. There is no input unless tty is true.",
+           "you get its process number for the process tool. Color codes and progress redraws are removed, and runs "
+           "of identical lines are counted. Output over 10000 characters is truncated in the middle, keeping lines "
+           "there that mention errors or warnings, and the result says which file has all of it. There is no input "
+           "unless tty is true.",
            Object{{"command", prop("string", "The command to run")},
                   {"wait_ms", prop("integer", "How long to wait for it to finish, in milliseconds (default "
                                               "120000, or 10000 with tty; max 600000). Use a few seconds for servers and watchers")},
+                  {"preview", prop("boolean", "Set false if you need the usual command output instead of a compact build preview")},
                   {"tty", prop("boolean", "Run it in a terminal, for programs that need one or ask for input "
                                           "(REPLs, debuggers, prompts). Returns once it has been quiet for a "
                                           "second. Not for full-screen programs (default false)")}},
            Array{"command"}),
       tool("process",
            "Check, wait for, type into or stop a process that bash left running. Returns its new output and "
-           "status. Without wait_ms it returns at once. With it, it returns when the process ends or, if it has "
-           "a terminal, when new output has been quiet for a second.",
+           "status when the process ends, when wait_ms runs out or, if it has a terminal, when new output has "
+           "been quiet for a second. You are told when a background process ends, so there is no need to poll: "
+           "do other work, or wait with a long wait_ms.",
            Object{{"id", prop("integer", "The process number")},
                   {"input", prop("string", "Text to type; only for processes started with tty. Sent exactly as "
                                            "given, so end a line with \\n to press Enter. \\u0003 is Ctrl-C and "
                                            "\\u0004 is Ctrl-D")},
-                  {"wait_ms", prop("integer", "How long to wait, in milliseconds (default 10000 with input, "
-                                              "otherwise 0; max 600000)")},
+                  {"wait_ms", prop("integer", "How long to wait at most, in milliseconds (default 10000 with input, "
+                                              "otherwise 30000; 0 checks at once; max 600000)")},
                   {"stop", prop("boolean", "Stop it and everything it started")}},
            Array{"id"}),
   });
+}
+
+json::Value mcp_tool_definition() {
+  Value def = tool("mcp",
+                   "Find and call tools of the user's MCP servers, which are listed between ax-tools tags. \"search\" finds tools by "
+                   "what they do and gives their definitions; with a server and no query, it lists that server's tools. "
+                   "\"describe\" gives one tool's definition. \"call\" calls one. You must have seen a tool's definition before you "
+                   "call it: if you haven't, the call isn't run and you get the definition instead. "
+                   "For several calls, or results you only need part of, let a bash command (without tty) call tools and print "
+                   "just what you need: \"$GX_BIN\" mcp call <tool> '<input as JSON>' prints a result's data (as JSON if it's "
+                   "structured). Use - as the input to read it from stdin. It exits with 1 if the tool failed and 3 if it "
+                   "wasn't run. This stops working when bash stops waiting, so don't use it in the background.",
+                   Object{{"action", prop("string", "What to do")},
+                          {"query", prop("string", "search: a few words for what the tool does")},
+                          {"server", prop("string", "search: only this server")},
+                          {"tool", prop("string", "describe and call: the tool's full name, mcp__<server>__<tool>")},
+                          {"input", prop("object", "call: the tool's input, as its definition says")}},
+                   Array{"action"});
+  def.find("input_schema")->find("properties")->find("action")->set("enum", Value(Array{"search", "describe", "call"}));
+  return def;
+}
+
+bool unwrap_mcp(const std::string& name, const Value& input, std::string& tool, Value& tool_input) {
+  // Only MCP tools, so this can't be another way to run ax's own.
+  if (name != "mcp" || input["action"].as_str() != "call" || input["tool"].as_str().rfind("mcp__", 0) != 0) return false;
+  const Value* given = input.find("input");
+  Value args = given && !given->is_null() ? *given : Value(Object{});
+  if (args.is_string()) {  // some models send it as text
+    Value parsed;
+    if (json::try_parse(args.as_str(), parsed)) args = std::move(parsed);
+  }
+  if (!args.is_object()) return false;
+  tool = input["tool"].as_str();
+  tool_input = std::move(args);
+  return true;
+}
+
+namespace {
+
+// The gx app puts all of its tools behind this one, which can do anything from reading a page to running commands.
+bool is_gx_wrapper(const std::string& name) {
+  static const std::string end = "__gx_use_tool";
+  return name.rfind("mcp__", 0) == 0 && name.size() > end.size() &&
+         name.compare(name.size() - end.size(), end.size(), end) == 0;
+}
+
+// The ordinary ways to use a page, which "always" covers together.
+bool browser_control(const std::string& tool) {
+  return tool == "browser_open" || tool == "browser_navigate" || tool == "browser_click" || tool == "browser_type" ||
+         tool == "browser_press";
+}
+
+}  // namespace
+
+std::string gx_tool(const std::string& name, const Value& input) {
+  if (!is_gx_wrapper(name)) return "";
+  const Value* found = nullptr;
+  for (const auto& [key, value] : input.members()) {
+    if (key != "name") continue;
+    if (found) return "";  // we would use the first and the app the last
+    found = &value;
+  }
+  if (!found || !found->is_string()) return "";
+  const std::string& tool = found->as_str();
+  for (const char c : tool)
+    if (!std::islower(static_cast<unsigned char>(c)) && !std::isdigit(static_cast<unsigned char>(c)) && c != '_') return "";
+  return tool.size() > 64 ? "" : tool;
+}
+
+bool gx_tool_only_reads(const std::string& name, const Value& input) {
+  if (name == "mcp__gx-browser__gx_search_tools") return true;
+  if (name != "mcp__gx-browser__gx_use_tool") return false;
+  // Not terminal_read: the user's own terminal can show anything. Not browser_eval: it runs code.
+  static const std::set<std::string> reads = {"browser_read", "browser_find", "browser_console", "browser_network",
+                                              "browser_screenshot", "terminal_list"};
+  return reads.count(gx_tool(name, input)) > 0;
 }
 
 bool is_builtin_tool(const std::string& name) {
@@ -743,44 +842,154 @@ std::vector<std::string> split_words(const std::string& s) {
   return out;
 }
 
-// No chaining, redirection, substitution, backgrounding or newlines outside
-// single quotes (double quotes still expand $(...) and backticks). When
-// `segments` is given, splits the command on unquoted pipes.
-bool is_simple(const std::string& cmd, bool allow_pipes, std::vector<std::string>* segments = nullptr) {
+// One command: no pipes, chaining, redirection, substitution, backgrounding, escapes or newlines.
+bool is_simple(const std::string& cmd) {
   char quote = 0;
-  std::string cur;
   for (size_t i = 0; i < cmd.size(); ++i) {
-    char c = cmd[i];
+    const char c = cmd[i];
     if (c == '\n' || c == '\r' || c == '\0') return false;
     if (quote == '\'') {
       if (c == '\'') quote = 0;
-      cur.push_back(c);
       continue;
     }
-    if (c == '\\') return false;  // escapes make the parse ambiguous; ask instead
-    if (c == '`') return false;
+    if (c == '\\' || c == '`') return false;
     if (c == '$' && i + 1 < cmd.size() && (cmd[i + 1] == '(' || cmd[i + 1] == '{')) return false;
     if (quote == '"') {
       if (c == '"') quote = 0;
-      cur.push_back(c);
-      continue;
-    }
-    if (c == '\'' || c == '"') {
+    } else if (c == '\'' || c == '"') {
       quote = c;
+    } else if (std::strchr(";&|<>", c)) {
+      return false;
+    }
+  }
+  return !quote;
+}
+
+// Handles the redirection at cmd[i], which is '>' (or the '&' of "&>"): only to /dev/null, or between
+// stdout and stderr, so it can't write a file. Takes it out of `cur`, and moves i to its last character.
+bool skip_redirect(const std::string& cmd, size_t& i, std::string& cur) {
+  const bool both = cmd[i] == '&';
+  size_t j = i + (both ? 2 : 1);
+  if (!both) {  // digits are the descriptor only if they are the whole word
+    const size_t blank = cur.find_last_of(" \t");
+    const size_t start = blank == std::string::npos ? 0 : blank + 1;
+    const std::string word = cur.substr(start);
+    if (word == "1" || word == "2") cur.resize(start);
+    else if (!word.empty() && word.find_first_not_of("0123456789") == std::string::npos) return false;
+  }
+  if (!both && j + 1 < cmd.size() && cmd[j] == '&' && (cmd[j + 1] == '1' || cmd[j + 1] == '2')) {
+    j += 2;
+  } else {
+    if (j < cmd.size() && cmd[j] == '>') ++j;
+    while (j < cmd.size() && (cmd[j] == ' ' || cmd[j] == '\t')) ++j;
+    static const std::string null = "/dev/null";
+    if (cmd.compare(j, null.size(), null) != 0) return false;
+    j += null.size();
+  }
+  if (j < cmd.size() && !std::strchr(" \t\n;|&", cmd[j])) return false;  // /dev/null/../x, 2>&1x
+  cur.push_back(' ');
+  i = j - 1;
+  return true;
+}
+
+// Splits a command at unquoted | || && ; and newlines, without comments and harmless redirections.
+// False if it has anything else that isn't a plain command: substitution, backgrounding, other
+// redirections, escapes, or quotes that span lines. Every part has to be checked by itself.
+bool split_commands(const std::string& cmd, std::vector<std::string>& segments) {
+  if (cmd.find('\0') != std::string::npos || cmd.find('\r') != std::string::npos) return false;
+  segments.clear();
+  char quote = 0;
+  std::string cur;
+  auto end_segment = [&] {
+    if (cur.find_first_not_of(" \t") != std::string::npos) segments.push_back(cur);
+    cur.clear();
+  };
+  for (size_t i = 0; i < cmd.size(); ++i) {
+    const char c = cmd[i];
+    const char next = i + 1 < cmd.size() ? cmd[i + 1] : '\0';
+    if (quote) {
+      if (c == '\n') return false;
+      if (quote == '"') {
+        if (c == '`' || (c == '$' && (next == '(' || next == '{'))) return false;
+        // Before any other character, a backslash in double quotes is just a backslash: "a\|b".
+        if (c == '\\' && (next == '\0' || std::strchr("$`\"\\\n", next))) return false;
+      }
+      if (c == quote) quote = 0;
       cur.push_back(c);
-      continue;
+    } else if (c == '\\' || c == '`' || c == '<') {
+      return false;
+    } else if (c == '$' && (next == '(' || next == '{')) {
+      return false;
+    } else if (c == '#' && (cur.empty() || cur.back() == ' ' || cur.back() == '\t')) {
+      while (i + 1 < cmd.size() && cmd[i + 1] != '\n') ++i;
+    } else if (c == '>' || (c == '&' && next == '>')) {
+      if (!skip_redirect(cmd, i, cur)) return false;
+    } else if (c == ';' || c == '\n') {
+      end_segment();
+    } else if (c == '|' || (c == '&' && next == '&')) {
+      if (next == c) ++i;
+      end_segment();
+    } else if (c == '&') {
+      return false;
+    } else {
+      if (c == '\'' || c == '"') quote = c;
+      cur.push_back(c);
     }
-    if (c == ';' || c == '&' || c == '>' || c == '<') return false;
-    if (c == '|') {
-      if (!allow_pipes) return false;
-      if (segments) segments->push_back(std::move(cur));
-      cur.clear();
-      continue;
-    }
-    cur.push_back(c);
   }
   if (quote) return false;
-  if (segments) segments->push_back(std::move(cur));
+  end_segment();
+  return !segments.empty();
+}
+
+// Whether a sed script only chooses which lines to print: p, d, q or =, each after line numbers, $ or
+// plain /patterns/. Patterns can't have \ or [, so where they end is never in doubt. Other commands
+// can write files (w, s///w) or run programs (e, s///e).
+bool sed_only_prints(const std::string& script) {
+  size_t i = 0;
+  auto digits = [&] {
+    const size_t start = i;
+    while (i < script.size() && std::isdigit(static_cast<unsigned char>(script[i]))) ++i;
+    return i > start;
+  };
+  auto address = [&] {
+    if (i >= script.size()) return false;
+    if (script[i] == '$') return ++i, true;
+    if (script[i] != '/') return digits();
+    const size_t end = script.find_first_of("/\\[\n", i + 1);
+    if (end == std::string::npos || script[end] != '/') return false;
+    i = end + 1;
+    return true;
+  };
+  auto blanks = [&] { while (i < script.size() && script[i] == ' ') ++i; };
+  bool any = false;
+  for (;;) {
+    while (i < script.size() && (script[i] == ' ' || script[i] == ';')) ++i;
+    if (i == script.size()) return any;
+    if (address() && i < script.size() && script[i] == ',') {
+      ++i;
+      if (i < script.size() && script[i] == '+') {
+        ++i;
+        if (!digits()) return false;
+      } else if (!address()) {
+        return false;
+      }
+    }
+    blanks();
+    if (i == script.size() || !std::strchr("pdq=", script[i])) return false;
+    ++i;
+    blanks();
+    if (i < script.size() && script[i] != ';') return false;
+    any = true;
+  }
+}
+
+bool read_only_sed(const std::vector<std::string>& w) {
+  size_t i = 1;
+  while (i < w.size() && (w[i] == "-n" || w[i] == "-E" || w[i] == "-nE" || w[i] == "-En")) ++i;
+  if (i < w.size() && (w[i] == "-e" || w[i] == "-ne")) ++i;
+  if (i >= w.size() || !sed_only_prints(w[i])) return false;
+  for (++i; i < w.size(); ++i)  // GNU sed takes options, such as -i, after the files too
+    if (w[i].empty() || w[i][0] == '-') return false;
   return true;
 }
 
@@ -800,7 +1009,7 @@ const SafeOptions* safe_options(const std::string& prog) {
   // diff -l (runs pr), rg --pre/--hostname-bin/-z, fd -x/-X/-l, printf -v.
   static const std::map<std::string, SafeOptions> table = [] {
     std::map<std::string, SafeOptions> t;
-    for (const char* prog : {"ls", "pwd", "echo", "true", "type", "uname", "whoami", "id", "ps", "sw_vers"})
+    for (const char* prog : {"ls", "pwd", "echo", "true", "false", "type", "uname", "whoami", "id", "ps", "sw_vers"})
       t[prog].any = true;
     t["printf"] = {};
     t["hostname"] = {"fs", {}};
@@ -900,6 +1109,9 @@ bool read_only_segment(const std::vector<std::string>& w) {
     if (dir != "/bin" && dir != "/usr/bin") return false;  // ./ls is the workspace's program, not ls
     prog = prog.substr(slash + 1);
   }
+  if (prog == "sed") return read_only_sed(w);
+  // Changes nothing by itself. can_auto_run() checks where it goes, since later paths depend on it.
+  if (w[0] == "cd") return w.size() == 2 && !w[1].empty() && w[1][0] != '-';
   const SafeOptions* safe = safe_options(prog);
   if (!safe) return false;
   // Words after "--" are checked too: it may really be the value of an option before it.
@@ -945,8 +1157,8 @@ bool read_only_segment(const std::vector<std::string>& w) {
   return true;
 }
 
-// True when bash could turn part of the command into words this parser never
-// sees. `globs` is set if there is any unquoted glob.
+// True when bash could turn part of a command from split_commands() into words this
+// parser never sees. `globs` is set if there is any unquoted glob.
 bool has_hidden_words(const std::string& cmd, bool& globs) {
   globs = false;
   char quote = 0;
@@ -963,7 +1175,7 @@ bool has_hidden_words(const std::string& cmd, bool& globs) {
       else if (c == '$' && (i + 1 >= cmd.size() || !std::strchr("\" |)/", cmd[i + 1]))) return true;
       continue;
     }
-    if (c == ' ' || c == '\t' || c == '|') {
+    if (c == ' ' || c == '\t') {
       word_start = 0;
       continue;
     }
@@ -976,7 +1188,7 @@ bool has_hidden_words(const std::string& cmd, bool& globs) {
     } else if (c == '*' || c == '?' || c == '[') {
       globs = true;
       // The workspace chooses its file names: `*` can expand to --pre=x, but src/*.cpp can't.
-      if (!std::isalnum(static_cast<unsigned char>(word_start)) && !std::strchr("._/", word_start)) return true;
+      if (!std::isalnum(static_cast<unsigned char>(word_start)) && !std::strchr("._/~", word_start)) return true;
     }
   }
   return false;
@@ -985,27 +1197,19 @@ bool has_hidden_words(const std::string& cmd, bool& globs) {
 // Whether a read-only command could show secrets: it prints environment variables
 // or names a path that needs approval. Any word could be
 // a path, including an option's attached value or the file in git's REV:FILE.
-bool may_show_secrets(const std::vector<std::string>& segments, const std::string& cwd, bool globs,
-                      const std::string& log_dir) {
+bool may_show_secrets(const std::string& segment, const std::string& cwd, bool globs, const std::string& log_dir) {
   static const std::set<std::string> no_files = {"echo", "printf", "basename", "dirname", "date", "which",
                                                  "type", "pwd", "true", "uname", "whoami", "hostname", "tr"};
-  auto sensitive = [&](const std::string& word, bool git) {
-    if (word.empty()) return false;
-    if (word[0] == '~') {
-      const char* home = std::getenv("HOME");
-      if ((word.size() > 1 && word[1] != '/') || !home) return true;  // another user's home, ~+ or ~-
-      return sensitive_path(home + word.substr(1), cwd, !git, log_dir);
-    }
-    if (globs && word.find('[') != std::string::npos) return true;  // bash and glob(3) differ on these
-    if (globs && word.find_first_of("*?") != std::string::npos) {
+  auto check = [&](const std::string& word, bool git, size_t literal) {  // `literal`: bytes that can't be a pattern
+    const std::string rest = word.substr(literal);
+    if (globs && rest.find('[') != std::string::npos) return true;  // bash and glob(3) differ on these
+    if (globs && rest.find_first_of("*?") != std::string::npos) {
       std::string pattern;
-      if (word[0] != '/') {
-        for (char c : cwd + "/") {
-          if (std::strchr("*?[]\\", c)) pattern.push_back('\\');
-          pattern.push_back(c);
-        }
+      for (char c : (word[0] != '/' ? cwd + "/" : "") + word.substr(0, literal)) {
+        if (std::strchr("*?[]\\", c)) pattern.push_back('\\');
+        pattern.push_back(c);
       }
-      pattern += word;
+      pattern += rest;
       glob_t g{};
       const int rc = ::glob(pattern.c_str(), 0, nullptr, &g);
       bool found = rc != 0 && rc != GLOB_NOMATCH;  // couldn't tell: ask
@@ -1016,29 +1220,45 @@ bool may_show_secrets(const std::vector<std::string>& segments, const std::strin
     }
     return sensitive_path(word, cwd, !git, log_dir);
   };
-  for (const auto& seg : segments) {
-    const std::vector<std::string> w = split_words(seg);
-    if (w.empty()) continue;
-    const std::string prog = fs::path(w[0]).filename().string();
-    if (no_files.count(prog)) continue;
-    const bool git = prog == "git";  // it can also show files that exist only in its history
-    for (size_t i = 1; i < w.size(); ++i) {
-      const std::string& word = w[i];
-      // Both can print environment variables, API keys included; jq filters can also load files.
-      if (prog == "jq")
-        for (const char* k : {"env", "ENV", "import", "include"})
-          if (word.find(k) != std::string::npos) return true;
-      if (prog == "ps" && (word.find('E') != std::string::npos ||
-                           (word[0] != '-' && word.find('e') != std::string::npos)))
-        return true;
-      if (sensitive(word, git)) return true;
-      if (word.size() > 2 && word[0] == '-' && word[1] != '-' && sensitive(word.substr(2), git)) return true;
-      if (size_t eq = word.find('='); eq != std::string::npos && sensitive(word.substr(eq + 1), git)) return true;
-      if (size_t colon = word.rfind(':'); git && colon != std::string::npos && sensitive(word.substr(colon + 1), git))
-        return true;
+  auto sensitive = [&](const std::string& word, bool git) {
+    if (word.empty()) return false;
+    if (word[0] == '~') {
+      const std::string home = std::getenv("HOME") ? std::getenv("HOME") : "";
+      if ((word.size() > 1 && word[1] != '/') || home.empty() || home[0] != '/') return true;  // ~user, ~+ or ~-
+      if (check(home + word.substr(1), git, home.size())) return true;
+      // If it was quoted, it's a file here that is really called "~".
     }
+    return check(word, git, 0);
+  };
+  const std::vector<std::string> w = split_words(segment);
+  if (w.empty()) return false;
+  const std::string prog = fs::path(w[0]).filename().string();
+  if (no_files.count(prog)) return false;
+  const bool git = prog == "git";  // it can also show files that exist only in its history
+  for (size_t i = 1; i < w.size(); ++i) {
+    const std::string& word = w[i];
+    // Both can print environment variables, API keys included; jq filters can also load files.
+    if (prog == "jq")
+      for (const char* k : {"env", "ENV", "import", "include"})
+        if (word.find(k) != std::string::npos) return true;
+    if (prog == "ps" && (word.find('E') != std::string::npos ||
+                         (word[0] != '-' && word.find('e') != std::string::npos)))
+      return true;
+    if (sensitive(word, git)) return true;
+    if (word.size() > 2 && word[0] == '-' && word[1] != '-' && sensitive(word.substr(2), git)) return true;
+    if (size_t eq = word.find('='); eq != std::string::npos && sensitive(word.substr(eq + 1), git)) return true;
+    if (size_t colon = word.rfind(':'); git && colon != std::string::npos && sensitive(word.substr(colon + 1), git))
+      return true;
   }
   return false;
+}
+
+// Whether `cd` with these words stays in cwd, so that later relative paths mean what they seem to.
+bool stays_in(const std::vector<std::string>& w, const std::string& cwd) {
+  if (w.size() != 2 || w[1].empty() || w[1][0] != '/') return false;  // others can depend on CDPATH
+  std::error_code ec, ec2;
+  const fs::path to = fs::canonical(w[1], ec), root = fs::canonical(cwd.empty() ? fs::current_path() : fs::path(cwd), ec2);
+  return !ec && !ec2 && to == root;
 }
 
 bool uses_git(const std::vector<std::string>& segments) {
@@ -1099,14 +1319,15 @@ bool git_repo_is_harmless(const std::string& cwd) {
 
 bool is_read_only_command(const std::string& cmd) {
   std::vector<std::string> segments;
-  if (cmd.find_first_not_of(" \t") == std::string::npos || !is_simple(cmd, true, &segments)) return false;
-  bool globs = false;
-  if (has_hidden_words(cmd, globs)) return false;
+  if (!split_commands(cmd, segments)) return false;
   for (const auto& seg : segments) {
-    std::vector<std::string> w = split_words(seg);
-    // One glob can become several arguments, which matters to uniq; git keeps asking for any glob.
-    if (globs && !w.empty() && (fs::path(w[0]).filename() == "uniq" || fs::path(w[0]).filename() == "git"))
-      return false;
+    bool globs = false;
+    if (has_hidden_words(seg, globs)) return false;
+    const std::vector<std::string> w = split_words(seg);
+    if (w.empty()) return false;
+    // One glob can become several arguments, or a sed script; git keeps asking for any glob.
+    const std::string prog = fs::path(w[0]).filename().string();
+    if (globs && (prog == "uniq" || prog == "git" || prog == "sed" || prog == "cd")) return false;
     if (!read_only_segment(w)) return false;
   }
   return true;
@@ -1115,10 +1336,13 @@ bool is_read_only_command(const std::string& cmd) {
 bool can_auto_run(const std::string& cmd, const std::string& cwd, const std::string& log_dir) {
   if (!is_read_only_command(cmd)) return false;
   std::vector<std::string> segments;
-  is_simple(cmd, true, &segments);
-  bool globs = false;
-  has_hidden_words(cmd, globs);
-  if (may_show_secrets(segments, cwd, globs, log_dir)) return false;
+  split_commands(cmd, segments);
+  for (const auto& seg : segments) {
+    bool globs = false;
+    has_hidden_words(seg, globs);
+    if (const auto w = split_words(seg); w[0] == "cd" && !stays_in(w, cwd)) return false;
+    if (may_show_secrets(seg, cwd, globs, log_dir)) return false;
+  }
   return !uses_git(segments) || git_repo_is_harmless(cwd);
 }
 
@@ -1142,14 +1366,21 @@ std::string always_key(const std::string& name, const json::Value& input, const 
     return ordinary_write(tool_path(ToolContext{cwd, nullptr}, name, input), cwd) ? name : "";
   if (name == "read_file") return "read_file=" + input["path"].as_str();  // it only asks for sensitive paths
   if (name == "process" || (name == "bash" && wants_terminal(input))) return "";  // typing is never remembered
+  if (is_gx_wrapper(name)) {
+    const std::string tool = gx_tool(name, input);
+    if (tool.empty() || tool == "terminal_write") return "";  // typing is never remembered
+    if (browser_control(tool)) return name + ":browser";
+    if (tool.rfind("browser_", 0) == 0 || tool.rfind("desktop_", 0) == 0 || tool == "terminal_read") return name + ":" + tool;
+    return name + "=" + input.dump();  // terminal_run, run_app and the like run commands
+  }
   if (name != "bash") return name;
   const std::string& cmd = input["command"].as_str();
-  if (cmd.find_first_not_of(" \t") == std::string::npos || !is_simple(cmd, false)) return "";
+  if (cmd.find_first_not_of(" \t\r\n") == std::string::npos) return "";
   // Other programs' arguments can run code (`bash -c`, `npm test --script-shell`,
   // `go test -exec`) or do far more (`rm -rf`), so only the exact command is remembered.
   bool globs = false;
   std::vector<std::string> w = split_words(cmd);
-  if (w.size() > 1 && w[0] == "git" && (w[1] == "add" || w[1] == "commit") && !has_hidden_words(cmd, globs))
+  if (is_simple(cmd) && w.size() > 1 && w[0] == "git" && (w[1] == "add" || w[1] == "commit") && !has_hidden_words(cmd, globs))
     return "bash:git " + w[1];
   return "bash=" + cmd;
 }
@@ -1159,6 +1390,11 @@ std::string always_label(const std::string& name, const json::Value& input, cons
   if (key.empty()) return "";
   if (name == "read_file") return "reading this file";
   if (name == "write_file" || name == "edit_file") return name + " on ordinary files in this folder";
+  if (is_gx_wrapper(name)) {
+    const std::string tool = gx_tool(name, input);
+    if (browser_control(tool)) return "opening pages, clicking and typing in the gx browser";
+    return key.rfind(name + "=", 0) == 0 ? "this exact " + tool + " call" : "all " + tool + " calls";
+  }
   if (name != "bash") return "all " + name + " calls";
   return key.rfind("bash:", 0) == 0 ? "`" + key.substr(5) + " …` commands" : "this exact command";
 }
@@ -1190,6 +1426,12 @@ std::string tool_summary(const std::string& name, const json::Value& in) {
   if (name == "write_file")
     return in["path"].as_str() + " (" + std::to_string(in["content"].as_str().size()) + " bytes)";
   if (name == "edit_file") return in["path"].as_str();
+  if (name == "mcp") {
+    std::string s = in["action"].as_str();
+    for (const char* key : {"tool", "server", "query"})
+      if (!in[key].as_str().empty()) s += " " + in[key].as_str();
+    return first_line(s, 120);
+  }
   return first_line(in.dump(), 120);
 }
 
@@ -1326,7 +1568,7 @@ ToolResult run_tool(const std::string& name, const json::Value& input, const Too
       Processes once;
       return once.run(input, ctx);
     }
-    if (name == "process" && ctx.processes) return ctx.processes->control(input, ctx.cancel);
+    if (name == "process" && ctx.processes) return ctx.processes->control(input, ctx.cancel, ctx.stop_waiting);
   } catch (const std::exception& ex) {
     return err(std::string("tool failed: ") + ex.what());
   }

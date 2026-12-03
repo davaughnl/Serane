@@ -35,6 +35,7 @@ std::string turn_text(const Chat::Turn& turn, size_t number) {
   std::string out = "\n\n=== Turn " + std::to_string(number) + " ===\nUser: " + shorten(turn.prompt, kMaxPart);
   for (const auto& a : turn.attached) out += "\n[Attached: " + a + "]";
   for (const auto& item : turn.items) {
+    if (item.kind == Chat::Item::Message) out += "\nUser: " + shorten(item.text, kMaxPart);
     if (item.kind == Chat::Item::Reply) out += "\nAssistant: " + shorten(item.text, kMaxPart);
     if (item.kind == Chat::Item::Call)
       out += "\nTool call: " + item.text + (!item.done ? " (no result)" : item.failed ? " (failed)" : "");
@@ -98,7 +99,7 @@ void print_sessions(Term& term, const std::vector<SessionInfo>& sessions, size_t
     term.out("\n");
   }
   if (sessions.size() > n)
-    term.styled(ansi::dim, "    and " + std::to_string(sessions.size() - n) + " older ones: ax sessions\n");
+    term.styled(ansi::dim, "    and " + std::to_string(sessions.size() - n) + " older ones: gx sessions\n");
 }
 
 bool print_chat(Term& term, const ChatRef& ref, std::string& error) {
@@ -122,6 +123,8 @@ bool print_chat(Term& term, const ChatRef& ref, std::string& error) {
     for (const auto& item : turn.items) {
       if (item.kind == Chat::Item::Summary) {
         term.styled(ansi::dim, "[context compacted: from here on, the model only had a summary of what came before]\n");
+      } else if (item.kind == Chat::Item::Message) {
+        term.prompt(item.text);
       } else if (item.kind == Chat::Item::Reply) {
         term.out(item.text);
         term.ensure_newline();

@@ -32,6 +32,7 @@ std::string relative(const std::string& path, const std::string& cwd) {
 
 std::string tool_kind(const std::string& name) {
   if (name == "read_file") return "read";
+  if (name == "mcp") return "search";
   if (name == "write_file" || name == "edit_file") return "edit";
   if (name == "bash" || name == "process") return "execute";
   return "other";
@@ -44,9 +45,11 @@ std::string tool_title(const std::string& name, const Value& in, const std::stri
   if (name == "edit_file") return "Edit " + relative(p, cwd);
   if (name == "bash") return "`" + tool_summary(name, in) + "`";
   if (name == "process") return "Process " + tool_summary(name, in);
+  if (name == "mcp") return "MCP tools: " + tool_summary(name, in);
   if (name.rfind("mcp__", 0) == 0) {
     std::string rest = name.substr(5);
     size_t sep = rest.find("__");
+    if (const std::string tool = gx_tool(name, in); !tool.empty()) return rest.substr(0, sep) + ": " + tool;
     return sep == std::string::npos ? rest : rest.substr(0, sep) + ": " + rest.substr(sep + 2);
   }
   return name;
@@ -75,7 +78,7 @@ Value config_options(const Config& c) {
 Value modes(bool yolo) {
   return Value(Object{
       {"availableModes",
-       Value(Array{Value(Object{{"id", "ask"}, {"name", "Ask"}, {"description", "Ask before edits, commands and MCP tools"}}),
+       Value(Array{Value(Object{{"id", "ask"}, {"name", "Ask"}, {"description", "Ask before changes; only reading is automatic"}}),
                    Value(Object{{"id", "yolo"}, {"name", "Yolo"}, {"description", "Run every tool without asking"}})})},
       {"currentModeId", yolo ? "yolo" : "ask"},
   });
@@ -122,6 +125,7 @@ Array approval_content(const std::string& name, const Value& in, const std::stri
   std::string text = name == "bash" ? in["command"].as_str() : name == "read_file" ? path : name == "process" ? about : in.dump();
   for (const DiffLine& l : approval_details(name, in, cwd))
     if (name == "process" || (name == "bash" && l.kind == '~')) text += "\n" + l.text;
+  if (!about.empty() && name != "process") text += "\n" + about;
   text = visible(text);
   std::string fence = "```";  // longer than any run of backticks in the text, so it can't end the block
   while (text.find(fence) != std::string::npos) fence += "`";
@@ -213,7 +217,8 @@ class AcpFrontend : public Frontend {
     chunk("agent_message_chunk", std::string(level == Level::Error ? "\n\n**Error:** " : "\n\n") + message + "\n");
   }
 
-  void turn_end(const TurnStats&) override {
+  void turn_end(const TurnStats& s) override {
+    last_ = s;
     if (!agent_) return;
     update(Value(Object{{"sessionUpdate", "usage_update"}, {"used", agent_->context_tokens()}, {"size", 1000000}}));
   }
@@ -230,6 +235,9 @@ class AcpFrontend : public Frontend {
   std::string sid_, cwd_;
   std::atomic<bool>* cancel_;
   Agent* agent_ = nullptr;
+
+ public:
+  TurnStats last_;  // of the last turn, for the prompt's response
 };
 
 struct Session {
@@ -250,6 +258,20 @@ std::string new_session_id() {
   char buf[40];
   std::snprintf(buf, sizeof buf, "ax_%08x%08x", rd(), rd());
   return buf;
+}
+
+// Signing in happens in a terminal, so it's only offered to clients that can open one, which they say with
+// `auth.terminal`. They run this program as they did to start it, with `args` added: `gx acp login`.
+Array auth_methods(const Value& params, std::string provider) {
+  if (!params["clientCapabilities"]["auth"]["terminal"].as_bool()) return {};
+  if (const char* name = std::getenv("GX_PROVIDER"); provider.empty() && name) provider = name;
+  const Provider* p = find_provider(provider);
+  if (!provider.empty() && (!p || std::string(p->id) != "chatgpt")) return {};  // it wouldn't help
+  return {Value(Object{{"id", "chatgpt"},
+                       {"name", "Sign in with ChatGPT"},
+                       {"description", "Use your ChatGPT plan. This opens your browser."},
+                       {"type", "terminal"},
+                       {"args", Value(Array{"login"})}})};
 }
 
 std::vector<McpServerConfig> mcp_from_acp(const Value& list) {
@@ -304,8 +326,8 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
                                          {"promptCapabilities",
                                           Value(Object{{"image", false}, {"audio", false}, {"embeddedContext", true}})},
                                          {"mcpCapabilities", Value(Object{{"http", true}, {"sse", false}})}})},
-                           {"agentInfo", Value(Object{{"name", "ax"}, {"title", "ax"}, {"version", AX_VERSION}})},
-                           {"authMethods", Value(Array{})},
+                           {"agentInfo", Value(Object{{"name", "gx"}, {"title", "gx"}, {"version", GX_VERSION}})},
+                           {"authMethods", Value(auth_methods(params, provider_id))},
                        }));
     } else if (method == "authenticate") {
       peer.respond(id, Value(Object{}));
@@ -332,7 +354,7 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
         if (f.project && !project_trusted(cwd)) continue;
         for (auto& c : f.servers) servers.push_back(std::move(c));
       }
-      for (const auto& w : warnings) std::fprintf(stderr, "ax: %s\n", w.c_str());
+      for (const auto& w : warnings) std::fprintf(stderr, "gx: %s\n", w.c_str());
       s->mcp = std::make_unique<McpManager>();
       s->mcp->start(std::move(servers), cwd);
       s->fe = std::make_unique<AcpFrontend>(peer, s->id, cwd, &s->cancel);
@@ -382,7 +404,15 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
         else if (stop != "max_tokens" && stop != "refusal" && stop != "cancelled")
           stop = "end_turn";  // ACP has no other reasons; errors and denials were already shown to the user
         s->busy = false;
-        peer.respond(id, Value(Object{{"stopReason", stop}}));
+        const Usage& u = s->fe->last_.usage;
+        const int64_t in = u.input + u.cache_read + u.cache_write;
+        peer.respond(id, Value(Object{{"stopReason", stop},
+                                      {"usage", Value(Object{{"inputTokens", in},
+                                                             {"outputTokens", u.output},
+                                                             {"cachedReadTokens", u.cache_read},
+                                                             {"cachedWriteTokens", u.cache_write},
+                                                             {"totalTokens", in + u.output}})}}));
+        s->fe->last_ = {};
       }).detach();
     } else if (method == "session/cancel") {
       if (Session* s = find(params)) s->cancel = true;

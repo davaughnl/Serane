@@ -19,7 +19,9 @@
 #include <sstream>
 
 #include "acp.hpp"
+#include "composer.hpp"
 #include "term_ui.hpp"
+#include "undo.hpp"
 
 namespace fs = std::filesystem;
 
@@ -44,7 +46,7 @@ void add_user_agents(std::vector<AcpAgentSpec>& out, const std::string& path) {
   if (text.empty()) return;
   Value v;
   if (!json::try_parse(text, v)) {
-    std::fprintf(stderr, "ax: %s: invalid JSON\n", path.c_str());
+    std::fprintf(stderr, "gx: %s: invalid JSON\n", path.c_str());
     return;
   }
   const Value* map = v.find("agents");
@@ -290,8 +292,11 @@ struct Client {
     }
   }
 
-  // Drains queued permission requests; returns true if any were handled.
   bool auto_allow = false;  // -y
+  bool cancelling = false;  // the turn has been cancelled, so nothing more may be approved
+  Composer* composer = nullptr;
+
+  // Drains queued permission requests; returns true if any were handled.
 
   bool pump() {
     std::pair<Value, Value> item;
@@ -301,7 +306,15 @@ struct Client {
       item = std::move(permissions.front());
       permissions.pop_front();
     }
+    if (cancelling) {
+      peer.respond(item.first, Value(Object{{"outcome", Value(Object{{"outcome", "cancelled"}})}}));
+      return true;
+    }
+    // What is typed into the message box must not be an answer.
+    const bool ask = composer && !auto_allow;
+    if (ask) composer->close();
     ask_permission(item.first, item.second, auto_allow);
+    if (ask) composer->open();
     return true;
   }
 };
@@ -337,7 +350,7 @@ int run_interactive(const std::vector<std::string>& argv, const EnvList& env) {
   std::string err;
   pid_t pid = spawn_child(spec, err);
   if (pid < 0) {
-    std::fprintf(stderr, "ax: %s\n", err.c_str());
+    std::fprintf(stderr, "gx: %s\n", err.c_str());
     return 1;
   }
   int st = 0;
@@ -373,7 +386,7 @@ std::vector<AcpAgentSpec> acp_agents() {
   const char* home = std::getenv("HOME");
   if (home) {
     add_user_agents(out, std::string(home) + "/.gx/agents.json");
-    add_user_agents(out, std::string(home) + "/.ax/agents.json");
+    add_user_agents(out, std::string(home) + "/.gx-cli/agents.json");
   }
   return out;
 }
@@ -388,7 +401,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   if (!spec) {
     std::string ids;
     for (const auto& a : agents) ids += (ids.empty() ? "" : ", ") + a.id;
-    std::fprintf(stderr, "ax: unknown agent \"%s\" (known: %s)\n", agent_id.c_str(), ids.c_str());
+    std::fprintf(stderr, "gx: unknown agent \"%s\" (known: %s)\n", agent_id.c_str(), ids.c_str());
     return 2;
   }
   const std::vector<std::string>* launch = nullptr;
@@ -398,7 +411,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
       break;
     }
   if (!launch) {
-    std::fprintf(stderr, "ax: can't start %s: %s\n", spec->label.c_str(), spec->install_hint.c_str());
+    std::fprintf(stderr, "gx: can't start %s: %s\n", spec->label.c_str(), spec->install_hint.c_str());
     return 1;
   }
 
@@ -408,7 +421,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   std::vector<std::string> argv = *launch;
   argv[0] = expand_home(argv[0]);
   if (!spawn_process(argv, spec->env, cwd, proc, err, /*keep_keys=*/true)) {
-    std::fprintf(stderr, "ax: %s\n", err.c_str());
+    std::fprintf(stderr, "gx: %s\n", err.c_str());
     return 1;
   }
   auto tail = StderrTail::start(proc.err);
@@ -429,7 +442,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
     } else if (m == "fs/read_text_file" || m == "fs/write_text_file") {
       cl.serve_fs(*id, m, p);
     } else {
-      peer.respond_error(*id, -32601, "ax does not support " + m);
+      peer.respond_error(*id, -32601, "gx does not support " + m);
     }
   });
 
@@ -448,7 +461,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
                    {"clientCapabilities", Value(Object{{"fs", Value(Object{{"readTextFile", true}, {"writeTextFile", true}})},
                                                        {"terminal", false},
                                                        {"auth", Value(Object{{"terminal", true}})}})},
-                   {"clientInfo", Value(Object{{"name", "ax"}, {"title", "ax"}, {"version", AX_VERSION}})}}),
+                   {"clientInfo", Value(Object{{"name", "gx"}, {"title", "gx"}, {"version", GX_VERSION}})}}),
       180000, &g_cancel);
   if (!init.ok) return fail("initialize: " + (init.message.empty() ? std::string("no response") : init.message));
   bool mcp_http = init.result["agentCapabilities"]["mcpCapabilities"]["http"].as_bool(false);
@@ -472,7 +485,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
     std::string ans;
     ReadResult rr = read_line(ans);
     term.mark_line_start();
-    if (rr != ReadResult::Line) return "sign-in cancelled; run `ax -a " + spec->id + "` in a terminal to sign in";
+    if (rr != ReadResult::Line) return "sign-in cancelled; run `gx -a " + spec->id + "` in a terminal to sign in";
     size_t pick = ans.empty() ? 1 : static_cast<size_t>(std::atoi(ans.c_str()));
     if (pick < 1 || pick > methods.size()) return "no sign-in method chosen";
     const Value& m = methods.at(pick - 1);
@@ -513,22 +526,57 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
     if (prompt.empty()) term.styled(ansi::dim, "Ctrl-C cancels a turn · /mode, /model, /help · /exit quits\n\n");
   }
 
+  Composer composer(term, [](const std::string& text) {
+    const std::string name = text.substr(0, text.find_first_of(" \t\n"));
+    return name == "/exit" || name == "/quit" || name == "/help" || name == "/mode" || name == "/model" ||
+           name == "/undo" || name == "/redo" || name == "/restore";
+  });
+  if (prompt.empty()) cl.composer = &composer;  // also while it signs in, so it must be closed then
+
+  // The agent makes its own changes, so files are saved only before and after each turn.
+  Undo undo(cwd);
+  std::string undo_problem, note;
+  auto save_files = [&](const Undo::Mark& mark, std::set<std::string>* changed) {
+    if (!cfg.undo) return;
+    if (undo.is_first()) term.styled(ansi::dim, "saving a first copy of this project's files, so changes can be undone\n");
+    std::string e;
+    const bool ok = undo.save(mark, e, changed ? nullptr : &g_cancel, changed);
+    if (!ok && !g_cancel && e != undo_problem) term.styled(ansi::yellow, "file changes can't be undone from here on: " + e + "\n");
+    undo_problem = ok ? "" : e;
+  };
+
   std::string last_stop = "error";
   std::function<void(const std::string&, bool)> run_prompt = [&](const std::string& text, bool retried) {
+    save_files({"", "", "changes gx didn't make"}, nullptr);
+    Array content;
+    if (!note.empty()) content.push_back(Value(Object{{"type", "text"}, {"text", "[Note from gx, not the user: " + note + "]"}}));
+    content.push_back(Value(Object{{"type", "text"}, {"text", text}}));
     int64_t id = peer.begin("session/prompt",
-                            Value(Object{{"sessionId", sid}, {"prompt", Value(Array{Value(Object{{"type", "text"}, {"text", text}})})}}));
-    bool sent_cancel = false;
+                            Value(Object{{"sessionId", sid}, {"prompt", Value(std::move(content))}}));
+    bool sent_cancel = false, stopped = false;
     last_stop = "error";
+    cl.cancelling = false;
+    if (cl.composer) composer.open();
     RpcPeer::Reply r;
     for (;;) {
       while (cl.pump()) {
       }
-      if (g_cancel.exchange(false) && !sent_cancel) {
+      const bool cancel = g_cancel.exchange(false);
+      stopped = stopped || cancel;
+      // Agents can't take a message during a turn, so sending one now ends the turn.
+      if ((cancel || composer.send_now) && !sent_cancel) {
+        cl.cancelling = true;
         peer.notify("session/cancel", Value(Object{{"sessionId", sid}}));
         sent_cancel = true;
       }
       if (peer.wait(id, 50, r)) break;
     }
+    composer.close();
+    std::set<std::string> changed;
+    save_files({Undo::new_turn(), text, spec->label}, &changed);
+    const std::string& reason = r.result["stopReason"].as_str();
+    const bool sign_in_again = !r.ok && r.code == -32000 && !retried;
+    if (!sign_in_again && (stopped || !r.ok || (reason != "end_turn" && !(reason == "cancelled" && sent_cancel)))) composer.stopped();
     if (!r.ok && r.code == -32000 && !retried) {
       {
         std::lock_guard<std::mutex> g(cl.mu);
@@ -545,6 +593,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
       term.styled(ansi::red, "error: " + r.message + "\n");
       return;
     }
+    note.clear();
     const std::string& stop = r.result["stopReason"].as_str();
     last_stop = stop;
     if (stop != "end_turn") term.styled(ansi::yellow, "[" + stop + "]\n");
@@ -553,6 +602,11 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
       if (cl.size > 0) line += " / " + fmt_tokens(cl.size);
       if (!cl.cost.empty()) line += " · " + cl.cost;
       term.styled(ansi::dim, line + "\n");
+    }
+    if (!changed.empty()) {
+      term.styled(ansi::dim, "  " + std::to_string(changed.size()) + (changed.size() == 1 ? " file" : " files") + " changed · " +
+                                 (prompt.empty() ? "/undo" : "gx undo") + " puts " + (changed.size() == 1 ? "it" : "them") + " back\n");
+      undo.tidy();
     }
   };
 
@@ -591,10 +645,15 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
     run_prompt(prompt, false);
   } else {
     for (;;) {
-      term.styled(ansi::bold, "›");
-      term.out(" ");
       std::string input;
-      ReadResult r = read_prompt(input, term);
+      ReadResult r = ReadResult::Line;
+      if (composer.next(input) || composer.finish_draft(input, r)) {
+        if (!input.empty() && r == ReadResult::Line) term.prompt(input);
+      } else {
+        term.styled(ansi::bold, "›");
+        term.out(" ");
+        r = read_prompt(input, term);
+      }
       if (r == ReadResult::Eof) break;
       if (r == ReadResult::Interrupted) {
         term.out("\n");
@@ -604,7 +663,16 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
       if (peer.closed()) return fail(spec->label + " exited");
       if (input == "/exit" || input == "/quit") break;
       if (input == "/help") {
-        term.out("ax commands: /mode [id]  /model [id]  /exit — anything else is sent to " + spec->label + "\n");
+        term.out("gx commands: /undo  /redo  /restore [id]  /mode [id]  /model [id]  /exit — anything else is sent to " + spec->label + "\n");
+        continue;
+      }
+      const std::string word = input.substr(0, input.find_first_of(" \t"));
+      if (word == "/undo" || word == "/redo" || word == "/restore") {
+        std::string arg = input.substr(word.size()), news;
+        arg.erase(0, std::min(arg.size(), arg.find_first_not_of(" \t")));
+        arg.erase(arg.find_last_not_of(" \t") + 1);
+        undo_command(term, undo, word.substr(1), arg, true, news);
+        if (!news.empty()) note += (note.empty() ? "" : " ") + news;
         continue;
       }
       if (input.rfind("/mode", 0) == 0 && (input.size() == 5 || input[5] == ' ')) {
@@ -629,6 +697,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
       run_prompt(input, false);
       term.out("\n");
     }
+    for (std::string unsent; composer.next(unsent);) term.styled(ansi::yellow, "not sent: " + unsent + "\n");
   }
   terminate_process(proc);
   return prompt.empty() ? 0 : exit_code(last_stop);

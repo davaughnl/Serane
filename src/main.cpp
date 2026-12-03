@@ -15,14 +15,19 @@
 
 #include "chatgpt.hpp"
 #include "provider.hpp"
+#include <sys/stat.h>
+
 #include "acp.hpp"
 #include "agent.hpp"
+#include "calls.hpp"
+#include "composer.hpp"
 #include "history.hpp"
 #include "login_env.hpp"
 #include "mcp.hpp"
 #include "process.hpp"
 #include "session.hpp"
 #include "term_ui.hpp"
+#include "undo.hpp"
 
 namespace {
 
@@ -30,17 +35,19 @@ void on_sigint(int) { ax::g_cancel.store(true); }
 
 void usage() {
   std::puts(
-      "ax " AX_VERSION " - a fast, minimal coding agent\n\n"
+      "gx " GX_VERSION " - a fast, minimal coding agent\n\n"
       "usage:\n"
-      "  ax [options] [prompt]      run a prompt once, or start an interactive session\n"
-      "  ax -a <agent> [prompt]     drive another ACP agent (claude, codex, gemini, fx, grok, opencode)\n"
-      "  ax login | ax logout       sign in with ChatGPT, to use your ChatGPT plan, or sign out\n"
-      "  ax models [-p <provider>]  list a provider's models\n"
-      "  ax acp                     run as an ACP agent on stdio (for Zed, gx, ...)\n"
-      "  ax sessions [--all]        list the conversations saved in this folder, or in all of them\n"
-      "  ax sessions <chat>         show one\n"
-      "  ax agents                  list ACP agents ax can drive\n"
-      "  ax mcp                     connect to configured MCP servers and list their tools\n\n"
+      "  gx [options] [prompt]      run a prompt once, or start an interactive session\n"
+      "  gx -a <agent> [prompt]     drive another ACP agent (claude, codex, gemini, fx, grok, opencode)\n"
+      "  gx login | gx logout       sign in with ChatGPT, to use your ChatGPT plan, or sign out\n"
+      "  gx models [-p <provider>]  list a provider's models\n"
+      "  gx undo | gx redo          undo the file changes of the last turn, or take that back\n"
+      "  gx restore [<id>]          list the saved states of this project's files, or go back to one (-y: don't ask)\n"
+      "  gx acp                     run as an ACP agent on stdio (for Zed, the gx app, ...)\n"
+      "  gx sessions [--all]        list the conversations saved in this folder, or in all of them\n"
+      "  gx sessions <chat>         show one\n"
+      "  gx agents                  list ACP agents gx can drive\n"
+      "  gx mcp                     connect to configured MCP servers and list their tools\n\n"
       "options:\n"
       "  -c, --continue        continue the last conversation in this folder\n"
       "  -r, --resume          choose a conversation from this folder to continue\n"
@@ -49,11 +56,12 @@ void usage() {
       "      --at <n>          with --fork: keep only its first n turns\n"
       "      --attach <chat>   give the model a past conversation as background (can be repeated)\n"
       "                        <chat> is an id, or some of its turns: <id>:3 or <id>:2-5\n"
-      "      --no-save         do not save the conversation in ~/.ax/sessions\n"
+      "      --no-undo         do not save the project's files, so changes can't be undone\n"
+      "      --no-save         do not save the conversation in ~/.gx-cli/sessions\n"
       "  -p, --provider <id>   anthropic | chatgpt (or codex) | openai | vercel | xai (or grok) | opencode |\n"
-      "                        opencode-go (or $AX_PROVIDER; by default, the one you have set up)\n"
+      "                        opencode-go (or $GX_PROVIDER; by default, the one you have set up)\n"
       "  -a, --agent <id>      use an ACP agent instead\n"
-      "  -m, --model <id>      model (or $AX_MODEL; the default depends on the provider)\n"
+      "  -m, --model <id>      model (or $GX_MODEL; the default depends on the provider)\n"
       "  -e, --effort <level>  low | medium | high | xhigh | max (default high), or default to let the\n"
       "                        model choose (for models without reasoning; not for Claude)\n"
       "  -y, --yolo            run tools without asking for approval\n"
@@ -68,23 +76,39 @@ void usage() {
       "  -h, --help            show this help\n"
       "  -v, --version         print the version\n\n"
       "files:\n"
-      "  ~/.ax/mcp.json, ./.mcp.json   MCP servers ({\"mcpServers\": {...}}; project files need trust)\n"
-      "  AGENTS.md (or CLAUDE.md)      project instructions; ~/.ax/AGENTS.md applies to all projects\n"
-      "  ~/.ax/agents.json             extra ACP agents ({\"agents\": {id: {command, args, env}}});\n"
-      "                                ~/.gx/agents.json is read too\n\n"
+      "  ~/.gx-cli/mcp.json, ./.mcp.json  MCP servers ({\"mcpServers\": {...}}; project files need trust)\n"
+      "  AGENTS.md (or CLAUDE.md)         project instructions; ~/.gx-cli/AGENTS.md applies to all projects\n"
+      "  ~/.gx-cli/agents.json            extra ACP agents ({\"agents\": {id: {command, args, env}}});\n"
+      "                                   ~/.gx/agents.json is read too\n\n"
       "exit status for a single prompt: 0 finished, 130 interrupted, 1 anything else (an API\n"
       "error, a refusal, a denied tool call, or a token or --max-turns limit)\n\n"
       "environment:\n"
       "  ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY, AI_GATEWAY_API_KEY (vercel),\n"
-      "  XAI_API_KEY, OPENCODE_API_KEY    API keys. chatgpt uses `ax login` instead\n"
+      "  XAI_API_KEY, OPENCODE_API_KEY    API keys. chatgpt uses `gx login` instead\n"
       "  ANTHROPIC_BASE_URL, OPENAI_BASE_URL, AI_GATEWAY_BASE_URL, XAI_BASE_URL, OPENCODE_BASE_URL\n"
       "                                   other addresses to send requests to\n"
-      "  AX_PASS_KEYS                     the API keys above that commands and MCP servers may have, such\n"
+      "  GX_USAGE_LOG                     where token counts of each request go (default\n"
+      "                                   ~/.gx-cli/usage.jsonl; off to turn it off)\n"
+      "  GX_TOOL_PREVIEWS                 on for smaller build and MCP previews (default: off)\n"
+      "  GX_CACHE_RETENTION               short (default), long (Anthropic 1h, OpenAI 12h/24h, at a higher\n"
+      "                                   write price) or none\n"
+      "  GX_CACHE_WARMING                 idle (default): while gx waits for you, refresh Claude's prompt\n"
+      "                                   cache before it expires when that pays for itself; off\n"
+      "  GX_FOLD_RESULTS                  auto (default): older tool results shrink to their first, last and\n"
+      "                                   error lines when the prompt cache has expired or it pays; off\n"
+      "  GX_CONTEXT_WINDOW                the model's context window in tokens; compaction starts at 85% of\n"
+      "                                   it, or at 150000 if that is less (default: learned from errors)\n"
+      "  GX_PASS_KEYS                     the API keys above that commands and MCP servers may have, such\n"
       "                                   as OPENAI_API_KEY,XAI_API_KEY (default: none)\n\n"
+      "while gx works: Enter queues a message, which the model gets after its current tool calls, or as\n"
+      "the next prompt. Ctrl-S sends it now: a reply is interrupted, and a command keeps running in the\n"
+      "background. Up takes queued messages back. Ctrl-C stops, and sends nothing.\n\n"
       "interactive commands: /compact  /clear  /usage  /mcp  /ps  /stop <id>  /exit   (end a line with \\ to continue it)\n"
       "  /history [all]    list saved conversations, numbered; <chat> below can be one of these numbers\n"
       "  /show [<chat>]    show this conversation, or another one, with its turns numbered\n"
       "  /resume [<chat>]  switch to another conversation from this folder\n"
+      "  /undo  /redo      undo the file changes of the last turn, or take that back\n"
+      "  /restore [<id>]   list the saved states of this project's files, or go back to one\n"
       "  /fork [<n>]       switch to a copy of this conversation, or of its first n turns\n"
       "  /attach <chat>    give the model a past conversation with your next message; /detach undoes it");
 }
@@ -96,13 +120,20 @@ const char* env(const char* k) {
 
 constexpr size_t kListed = 20;  // conversations shown at once in an interactive list
 
+// Commands for ax itself, which wait until the turn ends if they are queued.
+bool is_command(const std::string& text) {
+  static const std::vector<std::string> names = {"/exit", "/quit", "/clear", "/compact", "/ps", "/stop", "/mcp", "/usage",
+                                                 "/history", "/show", "/resume", "/fork", "/attach", "/detach", "/undo", "/redo", "/restore"};
+  return std::find(names.begin(), names.end(), text.substr(0, text.find_first_of(" \t\n"))) != names.end();
+}
+
 // Lets the user look at conversations and choose one to continue. Returns its id, or "" if they didn't.
 std::string choose_session(const std::vector<ax::SessionInfo>& sessions, ax::Term& term) {
   const size_t n = std::min(sessions.size(), kListed);
   ax::print_sessions(term, sessions, kListed, false);
   if (!ax::can_ask_user()) {
     std::fflush(stdout);
-    std::fputs("ax: choosing a conversation needs a terminal; use --session <id>\n", stderr);
+    std::fputs("gx: choosing a conversation needs a terminal; use --session <id>\n", stderr);
     return "";
   }
   for (;;) {
@@ -137,7 +168,7 @@ bool open_session(const Open& what, ax::Config& cfg, std::unique_ptr<ax::Session
   ax::SessionInfo info;
   if (!ax::find_session(what.id, info, error)) return false;
   if (info.cwd != cfg.cwd) {
-    error = "session " + what.id + " is from another folder; run ax from " + info.cwd + " to continue it";
+    error = "session " + what.id + " is from another folder; run gx from " + info.cwd + " to continue it";
     return false;
   }
   // Another provider may not be able to read the history, and it would also send it to someone new.
@@ -175,7 +206,7 @@ bool attach(ax::Agent& agent, const ax::Reference& ref, ax::Term& term, std::str
 }
 
 void print_start(ax::Term& term, const ax::Config& cfg) {
-  term.styled(ax::ansi::bold, "ax");
+  term.styled(ax::ansi::bold, "gx");
   term.styled(ax::ansi::dim, " · " + cfg.provider + " · " + cfg.model + " · " + cfg.cwd + "\n");
   if (cfg.provider == "chatgpt")
     term.styled(ax::ansi::dim, "Using ChatGPT plan · manage usage: https://chatgpt.com/settings/usage\n");
@@ -227,6 +258,9 @@ std::vector<ax::McpServerConfig> mcp_servers(const std::string& cwd, ax::Term& t
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Run by commands, so it's kept apart from everything else gx does.
+  if (argc > 2 && std::string(argv[1]) == "mcp" && std::string(argv[2]) == "call") return ax::run_mcp_call(argc - 3, argv + 3);
+
   ax::Config cfg;
   cfg.color = isatty(STDOUT_FILENO) && !env("NO_COLOR");
   std::string prompt, agent_id, command, provider, model;
@@ -238,13 +272,13 @@ int main(int argc, char** argv) {
     std::string a = argv[i];
     auto next = [&](const char* flag) -> std::string {
       if (i + 1 >= argc) {
-        std::fprintf(stderr, "ax: %s needs a value\n", flag);
+        std::fprintf(stderr, "gx: %s needs a value\n", flag);
         std::exit(2);
       }
       return argv[++i];
     };
     if (a == "-h" || a == "--help") { usage(); return 0; }
-    if (a == "-v" || a == "--version") { std::puts("ax " AX_VERSION); return 0; }
+    if (a == "-v" || a == "--version") { std::puts("gx " GX_VERSION); return 0; }
     if (a == "-a" || a == "--agent") agent_id = next("--agent");
     else if (a == "-p" || a == "--provider") provider = next("--provider");
     else if (a == "-m" || a == "--model") model = next("--model");
@@ -263,7 +297,7 @@ int main(int argc, char** argv) {
       const std::string v = next("--at");
       auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), what.turns);
       if (err != std::errc() || end != v.data() + v.size() || what.turns < 1) {
-        std::fprintf(stderr, "ax: --at needs a positive number\n");
+        std::fprintf(stderr, "gx: --at needs a positive number\n");
         return 2;
       }
       at_set = true;
@@ -271,12 +305,13 @@ int main(int argc, char** argv) {
     else if (a == "--attach") attach_args.push_back(next("--attach"));
     else if (a == "--all") all = true;
     else if (a == "--no-save") no_save = true;
+    else if (a == "--no-undo") cfg.undo = false;
     else if (a == "-y" || a == "--yolo") cfg.yolo = true;
     else if (a == "--max-turns") {
       const std::string v = next("--max-turns");
       auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.max_turns);
       if (err != std::errc() || end != v.data() + v.size() || cfg.max_turns < 1) {
-        std::fprintf(stderr, "ax: --max-turns needs a positive number\n");
+        std::fprintf(stderr, "gx: --max-turns needs a positive number\n");
         return 2;
       }
     }
@@ -290,9 +325,10 @@ int main(int argc, char** argv) {
     else if (a == "--") {
       for (++i; i < argc; ++i) prompt += (prompt.empty() ? "" : " ") + std::string(argv[i]);
     } else if (!a.empty() && a[0] == '-') {
-      std::fprintf(stderr, "ax: unknown option %s (try --help)\n", a.c_str());
+      std::fprintf(stderr, "gx: unknown option %s (try --help)\n", a.c_str());
       return 2;
     } else if (prompt.empty() && command.empty() && (a == "acp" || a == "agents" || a == "mcp" || a == "login" || a == "logout" || a == "models" ||
+               a == "undo" || a == "redo" || a == "restore" || a == "undo-cleanup" ||
                                                         a == "sessions")) {
       command = a;
     } else {
@@ -301,38 +337,92 @@ int main(int argc, char** argv) {
   }
 
   if (!agent_id.empty() && cfg.max_turns > 0) {
-    std::fprintf(stderr, "ax: --max-turns can't be used with --agent\n");
+    std::fprintf(stderr, "gx: --max-turns can't be used with --agent\n");
     return 2;
   }
 
   const bool resuming = resume_last || resume_pick || resume_id;
   if (resume_last + resume_pick + resume_id + no_save > 1) {
-    std::fprintf(stderr, "ax: use only one of --continue, --resume, --session and --no-save\n");
+    std::fprintf(stderr, "gx: use only one of --continue, --resume, --session and --no-save\n");
     return 2;
   }
   if (what.fork && !resuming) {
-    std::fprintf(stderr, "ax: --fork needs one of --continue, --resume and --session\n");
+    std::fprintf(stderr, "gx: --fork needs one of --continue, --resume and --session\n");
     return 2;
   }
   if (at_set && !what.fork) {
-    std::fprintf(stderr, "ax: --at needs --fork\n");
+    std::fprintf(stderr, "gx: --at needs --fork\n");
     return 2;
   }
   if (all && command != "sessions") {
-    std::fprintf(stderr, "ax: --all is only for ax sessions\n");
+    std::fprintf(stderr, "gx: --all is only for gx sessions\n");
     return 2;
   }
   if ((resuming || !attach_args.empty()) && (!agent_id.empty() || !command.empty())) {
-    std::fprintf(stderr, "ax: --continue, --resume, --session and --attach can't be used with %s\n",
+    std::fprintf(stderr, "gx: --continue, --resume, --session and --attach can't be used with %s\n",
                  agent_id.empty() ? command.c_str() : "--agent");
     return 2;
   }
 
+  if (command == "acp" && prompt == "login") {  // how ACP clients start the sign-in that `gx acp` offers
+    command = "login";
+    prompt.clear();
+  }
+
   // Before reading any settings, and before any thread starts.
   if (command == "acp" && !ax::load_login_env())
-    std::fputs("ax: couldn't load your login shell's environment, so some commands may not be found\n", stderr);
+    std::fputs("gx: couldn't load your login shell's environment, so some commands may not be found\n", stderr);
 
   cfg.cwd = std::filesystem::current_path().string();
+  if (const char* v = std::getenv("GX_TOOL_PREVIEWS"); v && *v) {
+    const std::string mode = v;
+    if (mode != "on" && mode != "off") {
+      std::fprintf(stderr, "gx: GX_TOOL_PREVIEWS must be on or off\n");
+      return 2;
+    }
+    cfg.tool_previews = mode == "on";
+  }
+  // Token counts of every request, for working out where usage went. GX_USAGE_LOG=off turns it off.
+  if (const char* v = std::getenv("GX_USAGE_LOG"); v && *v) {
+    if (std::string(v) != "off") cfg.usage_log = v;
+  } else if (const std::string home = ax::expand_home("~/.gx-cli"); !home.empty() && home[0] == '/') {
+    mkdir(home.c_str(), 0700);
+    cfg.usage_log = home + "/usage.jsonl";
+  }
+  // The model's context window, for providers that don't say. Automatic compaction starts at 85% of it, or 150K.
+  if (const char* v = std::getenv("GX_CONTEXT_WINDOW"); v && *v) {
+    char* end = nullptr;
+    const long long n = std::strtoll(v, &end, 10);
+    if (*end || n < 1000) {
+      std::fprintf(stderr, "gx: GX_CONTEXT_WINDOW must be a number of tokens, such as 200000\n");
+      return 2;
+    }
+    cfg.context_window = n;
+  }
+  if (const char* v = std::getenv("GX_CACHE_RETENTION"); v && *v) {
+    const std::string r = v;
+    if (r != "short" && r != "long" && r != "none") {
+      std::fprintf(stderr, "gx: GX_CACHE_RETENTION must be short, long or none\n");
+      return 2;
+    }
+    cfg.cache_retention = r;
+  }
+  if (const char* v = std::getenv("GX_CACHE_WARMING"); v && *v) {
+    const std::string w = v;
+    if (w != "idle" && w != "off") {
+      std::fprintf(stderr, "gx: GX_CACHE_WARMING must be idle or off\n");
+      return 2;
+    }
+    cfg.cache_warming = w == "idle";
+  }
+  if (const char* v = std::getenv("GX_FOLD_RESULTS"); v && *v) {
+    const std::string f = v;
+    if (f != "auto" && f != "off") {
+      std::fprintf(stderr, "gx: GX_FOLD_RESULTS must be auto or off\n");
+      return 2;
+    }
+    cfg.fold_results = f == "auto";
+  }
   signal(SIGPIPE, SIG_IGN);
   signal(SIGCHLD, SIG_DFL);  // if our parent ignored it, we would never see exit codes
   curl_global_init(CURL_GLOBAL_DEFAULT);
@@ -351,7 +441,7 @@ int main(int argc, char** argv) {
 
   auto fail = [&](const std::string& why) {
     std::fflush(stdout);
-    std::fprintf(stderr, "ax: %s\n", ax::visible(why).c_str());
+    std::fprintf(stderr, "gx: %s\n", ax::visible(why).c_str());
     return 1;
   };
   if (command == "sessions") {
@@ -359,8 +449,8 @@ int main(int argc, char** argv) {
     if (!prompt.empty()) {
       ax::ChatRef ref;
       if (all || prompt.find(' ') != std::string::npos) {
-        std::fprintf(stderr, "ax: use: ax sessions [--all], or ax sessions <chat>. To send a prompt that starts with it, "
-                             "use: ax -- sessions ...\n");
+        std::fprintf(stderr, "gx: use: gx sessions [--all], or gx sessions <chat>. To send a prompt that starts with it, "
+                             "use: gx -- sessions ...\n");
         return 2;
       }
       if (!ax::parse_chat_ref(prompt, ax::list_sessions(cfg.cwd), ref, error) || !ax::print_chat(term, ref, error))
@@ -373,9 +463,27 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  if (command == "undo-cleanup") {  // started by Undo::tidy()
+    std::string error;
+    if (ax::Undo(cfg.cwd).clean_up(error)) return 0;
+    std::fprintf(stderr, "gx: %s\n", ax::visible(error).c_str());
+    return 1;
+  }
+
+  if (command == "undo" || command == "redo" || command == "restore") {
+    if (prompt.find(' ') != std::string::npos || (command != "restore" && !prompt.empty())) {
+      std::fprintf(stderr, "gx: %s doesn't take that. To send a prompt that starts with it, use: gx -- %s ...\n", command.c_str(),
+                   command.c_str());
+      return 2;
+    }
+    ax::Undo undo(cfg.cwd);
+    std::string note;
+    return ax::undo_command(term, undo, command, prompt, !cfg.yolo, note) ? 0 : 1;
+  }
+
   if (command == "login" || command == "logout" || command == "models") {
     if (!prompt.empty()) {
-      std::fprintf(stderr, "ax: %s doesn't take anything else. To send a prompt that starts with it, use: ax -- %s ...\n",
+      std::fprintf(stderr, "gx: %s doesn't take anything else. To send a prompt that starts with it, use: gx -- %s ...\n",
                    command.c_str(), command.c_str());
       return 2;
     }
@@ -386,7 +494,7 @@ int main(int argc, char** argv) {
     std::string error;
     std::vector<std::string> models;
     if (!ax::set_provider(cfg, provider, model, error, false) || !ax::list_models(cfg, models, error)) {
-      std::fprintf(stderr, "ax: %s\n", ax::visible(error).c_str());
+      std::fprintf(stderr, "gx: %s\n", ax::visible(error).c_str());
       return 1;
     }
     for (const auto& name : models) term.out(ax::visible(name) + "\n");
@@ -409,7 +517,7 @@ int main(int argc, char** argv) {
   if (command == "mcp") {
     auto servers = mcp_servers(cfg.cwd, term, tty_in);
     if (servers.empty()) {
-      term.out("no MCP servers configured (~/.ax/mcp.json or ./.mcp.json)\n");
+      term.out("no MCP servers configured (~/.gx-cli/mcp.json or ./.mcp.json)\n");
       return 0;
     }
     ax::McpManager mcp;
@@ -425,6 +533,7 @@ int main(int argc, char** argv) {
   }
 
   if (!agent_id.empty()) {
+    ax::stop_processes_on({SIGTERM, SIGHUP});  // and put the terminal back
     auto servers = use_mcp ? mcp_servers(cfg.cwd, term, tty_in) : std::vector<ax::McpServerConfig>{};
     int rc = ax::run_acp_client(agent_id, cfg, prompt, servers);
     std::fflush(stdout);
@@ -479,8 +588,10 @@ int main(int argc, char** argv) {
   if (!prompt.empty()) {
     attach_all();
     rc = ax::exit_code(agent->run_turn(prompt));
-    if (!agent->processes().list().empty()) term.styled(ax::ansi::yellow, "stopping these processes, because ax is exiting\n");
+    if (!agent->processes().list().empty()) term.styled(ax::ansi::yellow, "stopping these processes, because gx is exiting\n");
   } else {
+    ax::Composer composer(term, is_command);
+    fe.set_composer(&composer);
     print_start(term, cfg);
     term.styled(ax::ansi::dim, "Ctrl-C interrupts · /history lists saved chats · /mcp lists MCP servers · /exit or Ctrl-D quits\n\n");
     if (resuming) print_continuing(term, *agent, title, what.fork ? what.id : "");
@@ -515,7 +626,7 @@ int main(int argc, char** argv) {
         return false;
       const std::string current = agent->session_id();
       if (arg.find_first_of(" \t\n") != std::string::npos) {
-        warn(name + " takes one thing at most (see ax --help)");
+        warn(name + " takes one thing at most (see gx --help)");
       } else if (name == "/history") {
         if (!arg.empty() && arg != "all") {
           warn("use /history or /history all");
@@ -532,7 +643,7 @@ int main(int argc, char** argv) {
       } else if (name == "/resume" || name == "/fork") {
         Open next;
         if (!agent->config().save) {
-          warn("--no-save is on, so there's nowhere to save it; start ax without it");
+          warn("--no-save is on, so there's nowhere to save it; start gx without it");
           return true;
         }
         if (name == "/fork") {
@@ -597,10 +708,15 @@ int main(int argc, char** argv) {
       return true;
     };
     for (;;) {
-      term.styled(ax::ansi::bold, "›");
-      term.out(" ");
       std::string input;
-      ax::ReadResult r = ax::read_prompt(input, term);
+      ax::ReadResult r = ax::ReadResult::Line;
+      if (composer.next(input) || composer.finish_draft(input, r)) {
+        if (!input.empty() && r == ax::ReadResult::Line) term.prompt(input);
+      } else {
+        term.styled(ax::ansi::bold, "›");
+        term.out(" ");
+        r = ax::read_prompt(input, term);
+      }
       if (r == ax::ReadResult::Eof) {
         term.out("\n");
         break;
@@ -617,6 +733,15 @@ int main(int argc, char** argv) {
         continue;
       }
       if (history_command(input)) continue;
+      const std::string word = input.substr(0, input.find_first_of(" \t"));
+      if (word == "/undo" || word == "/redo" || word == "/restore") {
+        std::string arg = input.substr(word.size()), note;
+        arg.erase(0, std::min(arg.size(), arg.find_first_not_of(" \t")));
+        arg.erase(arg.find_last_not_of(" \t") + 1);
+        ax::undo_command(term, agent->undo(), word.substr(1), arg, true, note);
+        if (!note.empty()) agent->add_note(note);
+        continue;
+      }
       if (input == "/compact") {
         if (agent->compact()) term.styled(ax::ansi::dim, "conversation compacted into a summary\n");
         continue;
@@ -642,11 +767,16 @@ int main(int argc, char** argv) {
                  " · context " + ax::fmt_tokens(agent->context_tokens()) + "\n");
         continue;
       }
-      agent->run_turn(input);
+      composer.open();
+      const std::string stop = agent->run_turn(input);
+      composer.close();
+      if (stop != "end_turn") composer.stopped();
       term.out("\n");
     }
+    for (std::string unsent; composer.next(unsent);) warn("not sent: " + unsent);
+    fe.set_composer(nullptr);
     if (const std::string id = agent->session_id(); !id.empty())
-      term.styled(ax::ansi::dim, "To continue this conversation: ax --session " + id + "\n");
+      term.styled(ax::ansi::dim, "To continue this conversation: gx --session " + id + "\n");
   }
   ax::stop_all_processes();
   std::fflush(stdout);

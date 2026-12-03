@@ -10,6 +10,8 @@
 
 namespace ax {
 
+class Composer;
+
 namespace ansi {
 constexpr const char* dim = "\x1b[2m";
 constexpr const char* bold = "\x1b[1m";
@@ -40,10 +42,13 @@ class Term {
   // Lines of a diff or of what is being approved, all of them.
   void diff(const std::vector<DiffLine>& lines);
   void style(const char* code);
+  // Sends terminal control codes as they are: never text from anyone else.
+  void control(const std::string& codes);
   void ensure_newline();
   void styled(const char* code, std::string_view s);
   // First few lines of `text`, indented under a tool call.
   void preview(const std::string& text, bool error, int max_lines = 4);
+  void prompt(const std::string& text);  // a message from the user that the terminal didn't echo
   bool color() const { return color_; }
   void mark_line_start() { last_ = '\n'; }
 
@@ -69,8 +74,15 @@ class TerminalFrontend : public Frontend {
                 const ToolResult& result) override;
   void notice(Level level, const std::string& message) override;
   void turn_end(const TurnStats& stats) override;
+  void files_changed(size_t files) override;
+  std::vector<std::string> take_messages() override;
+  const std::atomic<bool>* send_now() const override;
+  // Lets the user queue messages during turns.
+  void set_composer(Composer* composer) { composer_ = composer; }
 
  private:
+  void end_thinking();
+  Composer* composer_ = nullptr;
   Term& t_;
   bool show_thinking_;
   bool in_thinking_ = false;

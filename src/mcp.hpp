@@ -2,6 +2,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -16,6 +17,7 @@ namespace ax {
 
 struct McpServerConfig {
   std::string name;
+  std::string id;              // unique among the servers, for its tools' names; see mcp_server_id()
   std::string type = "stdio";  // stdio | http
   std::string command;
   std::vector<std::string> args;
@@ -32,7 +34,7 @@ struct McpConfigFile {
   std::vector<McpServerConfig> servers;
 };
 
-// Reads ~/.ax/mcp.json and <cwd>/.mcp.json ({"mcpServers": {...}} or {"servers": {...}}).
+// Reads ~/.gx-cli/mcp.json and <cwd>/.mcp.json ({"mcpServers": {...}} or {"servers": {...}}).
 std::vector<McpConfigFile> load_mcp_config(const std::string& cwd, std::vector<std::string>& warnings);
 // Parses one config text (exposed for tests and ACP-provided servers).
 std::vector<McpServerConfig> parse_mcp_config(const std::string& text, const std::string& source,
@@ -41,10 +43,14 @@ std::vector<McpServerConfig> parse_mcp_config(const std::string& text, const std
 bool project_trusted(const std::string& cwd);
 void trust_project(const std::string& cwd);
 
+// A name that can be part of a tool's. It never has "__" in it or "_" at either end, so
+// mcp__<id>__<tool> can't mean the tools of two servers.
+std::string mcp_server_id(const std::string& name);
+
 struct McpTool {
   std::string server;
   std::string name;      // name on the server
-  std::string api_name;  // mcp__server__tool, sanitized for the Messages API
+  std::string api_name;  // mcp__<server id>__<tool>, unique, with only characters that APIs allow
   std::string description;
   json::Value input_schema;
   bool read_only = false;
@@ -57,7 +63,9 @@ class McpClient {
 
   // cancel must outlive the client.
   bool connect(const std::string& cwd, std::string& error, const std::atomic<bool>* cancel = nullptr);
-  ToolResult call(const std::string& tool, const json::Value& args, const std::atomic<bool>& cancel);
+  // `raw`, if given, gets the result as the server sent it, or null if there wasn't one.
+  ToolResult call(const std::string& tool, const json::Value& args, const std::atomic<bool>& cancel,
+                  json::Value* raw = nullptr);
 
   const McpServerConfig& config() const { return cfg_; }
   const std::vector<McpTool>& tools() const { return tools_; }
@@ -79,6 +87,12 @@ class McpClient {
   std::string cwd_;
 };
 
+struct McpServerView {
+  enum State { Connecting, Ready, Failed } state = Connecting;
+  std::string id, name;
+  const std::vector<McpTool>* tools = nullptr;  // if it is ready; it doesn't change after that
+};
+
 class McpManager {
  public:
   ~McpManager();
@@ -87,12 +101,18 @@ class McpManager {
   // Waits until every server has connected or failed (each has its own timeout).
   // Returns false if cancelled first; they keep connecting. Idempotent.
   bool wait_ready(const std::atomic<bool>* cancel = nullptr);
+  // Waits until `stop` returns true or every server has connected or failed: or only `server`, if
+  // it is the id or name of one. Returns whether they have.
+  bool wait(const std::function<bool()>& stop, const std::string& server = "");
+  size_t finished();  // how many have connected or failed
+  std::vector<McpServerView> view() const;
   std::vector<std::string> failures() const;  // one line for each server that failed
 
   json::Array tool_definitions();  // Messages API tool objects; call wait_ready() first
   bool has_tool(const std::string& api_name) const;
   const McpTool* find(const std::string& api_name) const;
-  ToolResult call(const std::string& api_name, const json::Value& input, const std::atomic<bool>& cancel);
+  ToolResult call(const std::string& api_name, const json::Value& input, const std::atomic<bool>& cancel,
+                  json::Value* raw = nullptr);
   std::vector<std::string> status_lines() const;
   bool empty() const { return servers_.empty(); }
 
@@ -102,8 +122,10 @@ class McpManager {
     std::atomic<bool> ok{false}, done{false};
     std::string error;  // valid once done
   };
+  void join_finished();  // without waiting for servers that are still connecting
+
   std::vector<std::unique_ptr<Entry>> servers_;
-  std::vector<std::thread> threads_;
+  std::vector<std::thread> threads_;  // one for each server, in the same order, until wait_ready()
   bool ready_ = false;
   std::atomic<bool> stop_{false};
 };

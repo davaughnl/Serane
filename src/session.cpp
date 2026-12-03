@@ -35,7 +35,7 @@ constexpr const char* kIncompleteExt = ".incomplete";  // the file is missing re
 
 // A folder that only this user can use, or "" if there is none.
 std::string sessions_dir(bool make, std::string& error) {
-  const std::string home = expand_home("~/.ax");
+  const std::string home = expand_home("~/.gx-cli");
   const std::string dir = home + "/sessions";
   if (home[0] != '/') {
     error = "HOME isn't set";
@@ -177,6 +177,8 @@ bool apply(const Value& r, SavedSession& s) {
     const auto next = s.messages.erase(first, first + static_cast<std::ptrdiff_t>(remove));
     s.messages.insert(next, r["add"].items().begin(), r["add"].items().end());
     s.undone = r["undone"].as_str();
+    if (at == 0 && remove > 0) s.base_effort.clear();  // a history that starts again
+    if (r["base_effort"].is_string()) s.base_effort = r["base_effort"].as_str();
     s.context_tokens = static_cast<int64_t>(r["tokens"].as_num());
     s.started.clear();
     s.results.clear();
@@ -214,7 +216,7 @@ void read_header(const Value& r, SessionInfo& info) {
 
 // Removes what ax added for the model, and the code that marks it.
 std::string without_notes(std::string text, const std::string& code) {
-  for (const char* tag : {"ax-note", "ax-instructions"}) {
+  for (const char* tag : {"ax-note", "ax-instructions", "ax-tools"}) {
     const std::string open = "<" + std::string(tag) + " " + code + ">", close = "</" + std::string(tag) + " " + code + ">";
     for (size_t from = text.find(open); from != std::string::npos; from = text.find(open, from)) {
       const size_t to = text.find(close, from);
@@ -267,6 +269,21 @@ void follow(const Value& r, int64_t start, const std::string& code, Chat& chat) 
   }
   if (chat.turns.empty()) return;
   auto& items = chat.turns.back().items;
+  if (kind == "message") {
+    Chat::Item item;
+    item.kind = Chat::Item::Message;
+    item.text = text_of(r["add"].at(0)["content"], code);
+    items.push_back(std::move(item));
+    return;
+  }
+  if (kind == "unsent") {
+    for (size_t i = items.size(); i-- > 0;)
+      if (items[i].kind == Chat::Item::Message) {
+        items.erase(items.begin() + static_cast<std::ptrdiff_t>(i));
+        break;
+      }
+    return;
+  }
   for (const Value& m : r["add"].items())
     for (const Value& b : m["content"].items()) {
       const std::string& type = b["type"].as_str();
@@ -279,7 +296,15 @@ void follow(const Value& r, int64_t start, const std::string& code, Chat& chat) 
       } else if (type == "tool_use") {
         item.kind = Chat::Item::Call;
         item.id = b["id"].as_str();
-        item.text = b["name"].as_str() + " " + without_notes(tool_summary(b["name"].as_str(), b["input"]), code);
+        std::string name = b["name"].as_str();
+        Value input = b["input"];
+        std::string tool;
+        Value tool_input;
+        if (unwrap_mcp(name, input, tool, tool_input)) {
+          name = std::move(tool);
+          input = std::move(tool_input);
+        }
+        item.text = name + " " + without_notes(tool_summary(name, input), code);
         items.push_back(std::move(item));
       } else if (type == "text" && m["role"].as_str() == "assistant") {
         item.text = without_notes(b["text"].as_str(), code);
@@ -300,7 +325,7 @@ bool load(int fd, int64_t limit, SavedSession& s, Chat* chat, int64_t& end, std:
       problem = "line " + std::to_string(count) + " is damaged";
     } else if (count == 1) {
       if (r["type"].as_str() != "session") problem = "it isn't a session file";
-      else if (r["version"].as_num() != kVersion) problem = "it was saved by a different version of ax";
+      else if (r["version"].as_num() != kVersion) problem = "it was saved by a different version of gx";
       s.cwd = r["cwd"].as_str();
       s.provider = r["provider"].as_str();
       s.model = r["model"].as_str();
@@ -402,7 +427,7 @@ bool SessionLog::open(const std::string& id, SavedSession& s, std::string& error
   };
   if (fchmod(fd_, 0600) != 0) return fail("cannot open session " + id + ": " + std::strerror(errno));
   if (flock(fd_, LOCK_EX | LOCK_NB) != 0)
-    return fail(errno == EWOULDBLOCK ? "session " + id + " is open in another ax"
+    return fail(errno == EWOULDBLOCK ? "session " + id + " is open in another gx"
                                      : "cannot lock session " + id + ": " + std::strerror(errno));
   // It may have been marked while we waited for the lock.
   struct stat st {}, named {};
@@ -440,7 +465,7 @@ bool SessionLog::fork(const std::string& id, size_t turns, bool ours, SavedSessi
   if (turns == 0) turns = count;
   const bool whole = turns == count;
   if (whole && in_use && (!unfinished_results(s).empty() || (!s.messages.empty() && s.messages.back()["role"].as_str() == "user")))
-    return fail("session " + id + " is in the middle of a turn in another ax; wait for it, or keep fewer turns");
+    return fail("session " + id + " is in the middle of a turn in another gx; wait for it, or keep fewer turns");
   const int64_t cut = whole ? end : chat.turns[turns].start;
 
   // Everything after the first line is copied as it is, so all of it is exactly what was sent before.
@@ -590,9 +615,9 @@ Array unfinished_results(const SavedSession& s) {
       continue;
     }
     const char* text = s.started.count(id) || s.gap
-                           ? "Outcome unknown: ax stopped before this call's result was saved. It may have finished, stopped "
+                           ? "Outcome unknown: gx stopped before this call's result was saved. It may have finished, stopped "
                              "partway or never started. Check what it did before running it again."
-                           : "Not run: ax stopped before this call started.";
+                           : "Not run: gx stopped before this call started.";
     out.push_back(Value(Object{{"type", "tool_result"}, {"tool_use_id", id}, {"content", text}, {"is_error", true}}));
   }
   return out;

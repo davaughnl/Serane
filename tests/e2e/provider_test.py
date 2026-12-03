@@ -21,7 +21,7 @@ class Server:
     get one and are kept apart. `routes` maps other paths to functions of (headers, form or None) -> (status, JSON)."""
 
     def __init__(self, script=("done",), routes=None):
-        self.bodies, self.headers, self.paths, self.summaries = [], [], [], []
+        self.bodies, self.headers, self.paths, self.summaries, self.raw = [], [], [], [], []
         self.script, self.routes, self.lock = script, routes or {}, threading.Lock()
         server = self
 
@@ -48,6 +48,12 @@ class Server:
                     if not self.path.endswith("/responses"):
                         return self.answer(404, b"{}")
                     body = json.loads(data)
+                    server.raw.append(json.loads(data))
+                    # For OpenAI's models the instructions are the first input item. Put them back where the
+                    # checks below look for them; test_instructions checks where they really are.
+                    first = (body.get("input") or [{}])[0]
+                    if "instructions" not in body and first.get("role") == "developer":
+                        body["instructions"] = body["input"].pop(0)["content"][0]["text"]
                     server.headers.append(dict(self.headers))
                     if body.get("tool_choice") == "none":
                         server.summaries.append(body)
@@ -90,7 +96,7 @@ def reply(step, n):
         events.append({"type": "response.output_item.done", "output_index": i, "item": item})
     tokens = opts.get("tokens", 100)
     response = {"output": items, "usage": {
-        "input_tokens": tokens, "input_tokens_details": {"cached_tokens": 60, "cache_write_tokens": 10},
+        "input_tokens": tokens, "input_tokens_details": {"cached_tokens": opts.get("cached", 60), "cache_write_tokens": 10},
         "output_tokens": 5, "output_tokens_details": {"reasoning_tokens": 2}}}
     if "fail" in opts:
         events.append({"type": "response.failed", "response": {
@@ -140,16 +146,18 @@ def test_choice():
             h = {k.lower(): v for k, v in s.headers[0].items()} if s.headers else {}
             body = s.bodies[0] if s.bodies else {}
             check(code == 0 and s.paths == ["/v1/responses"] and h["authorization"] == "Bearer KEY-" + name and
+                  "prompt_cache_retention" not in body and "prompt_cache_options" not in body and
+                  (body.get("caching") == "auto") == (name == "vercel") and ("x-session-affinity" in h) == (name == "vercel") and
                   "x-api-key" not in h and not any(k.startswith("anthropic") for k in h) and body["model"] == model and
                   ("x-opencode-session" in h) == (name == "opencode") and
-                  ("prompt_cache_key" in body) == (name != "opencode") and h["user-agent"].startswith("ax/"),
+                  ("prompt_cache_key" in body) == (name != "opencode") and h["user-agent"].startswith("gx/"),
                   f"{name} {'with -p' if args else 'by its key alone'}", out + str(h))
     s = Server()
     urls = {f"{p}_BASE_URL": s.url + "/v1" for _, p, _ in table}
     both = environment(s, OPENAI_API_KEY="a", XAI_API_KEY="b", **urls)
     code, out = ax(s, env=both)
     check(code == 1 and not s.paths and "more than one provider is set up (openai, xai)" in out, "ax never guesses between two", out)
-    for extra, args in (({"AX_PROVIDER": "grok"}, ()), ({"AX_PROVIDER": "openai"}, ("-p", "xai"))):
+    for extra, args in (({"GX_PROVIDER": "grok"}, ()), ({"GX_PROVIDER": "openai"}, ("-p", "xai"))):
         s.bodies.clear()
         code, out = ax(s, *args, env={**both, **extra})
         check(code == 0 and s.bodies[0]["model"] == "grok-4.7", f"unless told: {extra} {args}", out)
@@ -158,9 +166,9 @@ def test_choice():
     code, out = ax(s, "-p", "vercel", env=both)
     check(code == 1 and "set AI_GATEWAY_API_KEY" in out, "so is one without a key", out)
     code, out = ax(s, env=environment(s))
-    check(code == 1 and "ax login" in out and "XAI_API_KEY" in out, "with none, ax says how to set one up", out)
+    check(code == 1 and "gx login" in out and "XAI_API_KEY" in out, "with none, ax says how to set one up", out)
     code, out = ax(s, "login", "page", "is", "broken", prompt=False)
-    check(code == 2 and "ax -- login" in out, "a prompt that starts with login isn't a login", out)
+    check(code == 2 and "gx -- login" in out, "a prompt that starts with login isn't a login", out)
 
 
 def test_request():
@@ -173,10 +181,46 @@ def test_request():
     ax(s, "--no-thinking")
     b = s.bodies[0]
     check(b["reasoning"] == {"effort": "high"} and b["store"] is False and b["stream"] is True and
-          b["include"] == ["reasoning.encrypted_content"] and b["instructions"].startswith("You are ax") and
+          b["include"] == ["reasoning.encrypted_content"] and b["instructions"].startswith("You are gx") and
           "max_output_tokens" not in b and "messages" not in b and "system" not in b, "requests are stateless", str(b)[:300])
     check(all(t["type"] == "function" and t["strict"] is False and t["parameters"]["type"] == "object" and
               "eager_input_streaming" not in t for t in b["tools"]) and len(b["tools"]) == 5, "tools are converted")
+
+
+def test_instructions():
+    # OpenAI bills top-level instructions at the full rate on every request, so for its models they go
+    # first in the input, where they are cached. Everyone else gets them as instructions.
+    for model, in_input in (("gpt-x", True), ("openai/gpt-x", True), ("gpt-oss-120b", False), ("a/grok-9", False),
+                            ("other", False)):
+        s = Server()
+        ax(s, "-m", model)
+        raw = s.raw[0]
+        first = raw["input"][0]
+        moved = "instructions" not in raw and first["role"] == "developer" and \
+            first["content"][0]["text"].startswith("You are gx") and raw["input"][1]["role"] == "user"
+        kept = raw.get("instructions", "").startswith("You are gx") and first["role"] == "user"
+        check(moved if in_input else kept, f"instructions for {model} go in the " + ("input" if in_input else "instructions"),
+              json.dumps(raw)[:300])
+
+
+def test_usage():
+    cmd = [["bash", {"command": "true"}]]
+    s = Server([{"do": cmd, "tokens": 20000, "cached": 0}, {"do": cmd, "tokens": 21000, "cached": 20000},
+                {"do": cmd, "tokens": 22000, "cached": 900}, {"do": "done", "tokens": 23000, "cached": 0}])
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1")
+    code, out = ax(s, "-y", env=env)
+    check(code == 0 and out.count("prompt cache missed") == 1 and "900 of 22.0k input tokens came from the cache" in out,
+          "a cache miss is reported, once a turn", out)
+    check("4 requests" in out, "the turn says how many requests it made", out)
+    with open(f"{env['HOME']}/.gx-cli/usage.jsonl") as f:
+        lines = [json.loads(line) for line in f]
+    check(len(lines) == 4 and lines[1]["cache_read"] == 20000 and lines[1]["input"] == 21000 - 20000 - 10 and
+          all(x["ok"] and x["provider"] == "openai" and x["kind"] == "reply" and x["session"] for x in lines) and
+          len({x["session"] for x in lines}) == 1, "every request's usage is logged", str(lines))
+    s = Server(["done"])
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", GX_USAGE_LOG="off")
+    ax(s, env=env)
+    check(not os.path.exists(f"{env['HOME']}/.gx-cli/usage.jsonl"), "GX_USAGE_LOG=off turns the log off")
 
 
 def test_loop():
@@ -197,7 +241,7 @@ def test_loop():
           "results are matched to calls, and failures marked", str([good, bad]))
     check(third["input"][:len(second["input"])] == second["input"] and
           all(third[k] == first[k] for k in ("instructions", "tools", "prompt_cache_key")), "earlier input never changes")
-    check("in 90 (cache read 180, write 30) · out 15" in out and "thinking" in out, "cached tokens aren't counted twice", out)
+    check("in 90 (cache read 180, write 30, 60% cached) · out 15" in out and "thinking" in out, "cached tokens aren't counted twice", out)
     code, out = ax(Server([{"do": "all at once", "whole": True}]))
     check(code == 0 and out.count("all at once") == 1, "a reply without deltas is shown", out)
 
@@ -205,7 +249,7 @@ def test_loop():
     s = Server([[["write_file", {"path": "t.json", "content": "{"}]], "done"])
     ax(s, "-y")
     secret = re.search("<ax-note ([0-9a-f]{32})>", s.bodies[0]["instructions"]).group(1)
-    check(f"<ax-note {secret}>\n[ax check] invalid JSON" in outputs(s.bodies[1])[0]["output"], "notes are tagged")
+    check(f"<ax-note {secret}>\n[gx check] invalid JSON" in outputs(s.bodies[1])[0]["output"], "notes are tagged")
 
 
 def test_images():
@@ -223,8 +267,8 @@ for line in sys.stdin:
 """
     s = Server([[["mcp__m__shot", {}], ["read_file", {"path": "a.txt"}]], "done"])
     env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1")
-    os.makedirs(env["HOME"] + "/.ax")
-    with open(env["HOME"] + "/.ax/mcp.json", "w") as f:
+    os.makedirs(env["HOME"] + "/.gx-cli")
+    with open(env["HOME"] + "/.gx-cli/mcp.json", "w") as f:
         json.dump({"mcpServers": {"m": {"command": sys.executable, "args": ["-c", server]}}}, f)
     code, out = ax(s, "-y", env=env)
     tail = s.bodies[1]["input"][-3:]
@@ -291,12 +335,104 @@ def test_compaction():
         step = lambda b, h: "done" if "THE SUMMARY" in str(b["input"]) else too_long
         s = Server([read, read, step])
         code, out = ax(s)
-        check(code == 0 and len(s.summaries) == 1 and "file contents" in outputs(s.bodies[-1])[-1]["output"],
+        check(code == 0 and len(s.summaries) == 1 and "just summarized" in outputs(s.bodies[-1])[-1]["output"],
               f"a conversation that gets too long is compacted ({'HTTP' if 'http' in too_long else 'stream'} error)", out)
     s = Server(["one", "two", "three"])
     code, out = ax(s, stdin="a\n/compact\nb\n/compact\nc\n")
     check(len(s.summaries) == 2 and "THE SUMMARY" in str(s.summaries[1]["input"]) and
           str(s.bodies[2]["input"]).count("THE SUMMARY") == 1 and said(s.bodies[2])[-1] == "c", "/compact works, twice", out)
+
+
+def test_window():
+    # A smaller context window than 150K moves automatic compaction to 85% of it.
+    read = [["read_file", {"path": "a.txt"}]]
+    for window, want in (("100000", 1), (None, 0)):
+        s = Server([read, {"tokens": 90000, "do": read}, "done"])
+        env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", **({"GX_CONTEXT_WINDOW": window} if window else {}))
+        code, out = ax(s, env=env)
+        check(code == 0 and len(s.summaries) == want, f"90K tokens with a window of {window or 'unknown'}: {want} summaries", out)
+    s = Server()
+    code, out = ax(s, env=environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", GX_CONTEXT_WINDOW="big"))
+    check(code == 2 and "GX_CONTEXT_WINDOW" in out and not s.bodies, "a window that isn't a number is an error", out)
+
+    # One that a "too long" error states is used from then on, so it isn't hit again.
+    too_long = {"http": 400, "body": {"error": {"code": "context_length_exceeded",
+                                                "message": "This model's maximum context length is 100000 tokens."}}}
+    first = [True]
+
+    def step(b, h):
+        if first[0] and len(s.bodies) == 3:
+            first[0] = False
+            return too_long
+        return {"tokens": 90000, "do": read} if len(s.bodies) < 6 else "done"
+    s = Server([read, read, step])
+    code, out = ax(s)
+    check(code == 0 and len(s.summaries) >= 2, "a window stated in an error is learned", out)
+
+
+def test_retention():
+    # GX_CACHE_RETENTION picks the lifetime, and the catalog says how each model asks for it.
+    def body(retention, *args, provider="OPENAI"):
+        s = Server()
+        env = environment(s, **{f"{provider}_API_KEY": "KEY", f"{provider}_BASE_URL": s.url + "/v1"})
+        if retention:
+            env["GX_CACHE_RETENTION"] = retention
+        code, out = ax(s, *args, env=env)
+        check(code == 0, f"runs with {retention} {args}", out)
+        return s.bodies[0], {k.lower(): v for k, v in s.headers[0].items()}
+    b, _ = body("long")
+    check(b.get("prompt_cache_options") == {"ttl": "12h"} and "prompt_cache_retention" not in b,
+          "GPT-5.6 and later: a 12-hour lifetime through prompt_cache_options", str(b.get("prompt_cache_options")))
+    b, _ = body("long", "-m", "gpt-5.2")
+    check(b.get("prompt_cache_retention") == "24h" and "prompt_cache_options" not in b, "earlier models: 24 hours", str(b)[:200])
+    b, _ = body("none")
+    check(b.get("prompt_cache_options") == {"mode": "explicit"} and "prompt_cache_key" not in b, "none caches nothing", str(b)[:200])
+    b, _ = body("long", provider="XAI")
+    check("prompt_cache_retention" not in b and "prompt_cache_options" not in b and "prompt_cache_key" in b,
+          "xAI has no lifetime to ask for", str(b)[:200])
+    b, h = body("long", "-m", "anthropic/claude-opus-5.5", provider="AI_GATEWAY")
+    check(b.get("caching") == "auto" and b.get("cache_ttl") == "1h" and h.get("x-session-affinity") == b["prompt_cache_key"],
+          "Claude through Vercel: the gateway adds Anthropic's markers, for an hour", str(b)[:200])
+    s = Server()
+    code, out = ax(s, env=environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", GX_CACHE_RETENTION="forever"))
+    check(code == 2 and "GX_CACHE_RETENTION" in out, "an unknown retention is an error", out)
+
+    # Not every model takes the long lifetime. Then it's left out, and the request goes on.
+    s = Server([lambda b, h: {"http": 400, "body": {"error": {"message": "Unsupported parameter: 'prompt_cache_options.ttl'",
+                                                               "param": "prompt_cache_options"}}}
+                if "prompt_cache_options" in b else "fine"])
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", GX_CACHE_RETENTION="long")
+    code, out = ax(s, stdin="a\nb\n", env=env)
+    check(code == 0 and "fine" in out and len(s.bodies) == 3 and "prompt_cache_options" not in s.bodies[2] and
+          out.count("long prompt cache lifetime") == 1, "a refused lifetime is dropped once", out)
+
+
+def test_effort_updates():
+    # Where the model takes effort changes in the conversation, they go there, and the request keeps its effort.
+    s = Server(["one", "two", "three"])
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", HOME=tempfile.mkdtemp(dir=work))
+    ax(s, "-e", "high", env=env)
+    code, out = ax(s, "-c", "-e", "low", env=env)
+    first, second = s.bodies
+    n = len(first["input"])
+    updates = [i for i in second["input"] if i["type"] == "configuration_update"]
+    check(code == 0 and second["reasoning"]["effort"] == "high" and json.dumps(second["input"][:n]) == json.dumps(first["input"]) and
+          updates == [{"type": "configuration_update", "reasoning": {"effort": "low"}}] and
+          second["input"][-2]["type"] == "configuration_update" and second["input"][-1]["role"] == "user" and
+          "can't reuse the prompt cache" not in out,
+          "a lower effort is a configuration_update before the prompt", out + json.dumps(second["input"][n:])[:400])
+    code, out = ax(s, "-c", "-e", "low", env=env)
+    check(code == 0 and s.bodies[2]["reasoning"]["effort"] == "high" and
+          json.dumps(s.bodies[2]["input"][:len(second["input"])]) == json.dumps(second["input"]) and
+          sum(i["type"] == "configuration_update" for i in s.bodies[2]["input"]) == 1,
+          "and stays where it is, without another one", out)
+    s = Server(["one", "two"])
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", HOME=tempfile.mkdtemp(dir=work))
+    ax(s, "-m", "gpt-5.2", "-e", "high", env=env)
+    code, out = ax(s, "-c", "-m", "gpt-5.2", "-e", "low", env=env)
+    check(code == 0 and s.bodies[1]["reasoning"]["effort"] == "low" and
+          not any(i["type"] == "configuration_update" for i in s.bodies[1]["input"]),
+          "other models get the new effort on the request", out)
 
 
 def test_resume():
@@ -352,7 +488,9 @@ def test_models():
 
 def test_acp():
     """A model change mid-session, and a provider that isn't set up."""
-    s = Server([[["read_file", {"path": "a.txt"}]], "one", "two"])
+    s = Server([{"do": [["read_file", {"path": "a.txt"}]], "tokens": 20000, "cached": 0},
+                {"do": "one", "tokens": 21000, "cached": 20000}, {"do": "two", "tokens": 22000, "cached": 0}])
+    said = []  # what the agent showed the user
 
     def session(env, args, work_on):
         p = subprocess.Popen([AX, *args, "acp"], env={**env, "SHELL": "/bin/sh"}, stdin=subprocess.PIPE,
@@ -364,6 +502,9 @@ def test_acp():
                 m = json.loads(line)
                 if m.get("id") == i:
                     return m
+                content = m.get("params", {}).get("update", {}).get("content")
+                if isinstance(content, dict):
+                    said.append(content.get("text", ""))
         try:
             return work_on(call)
         finally:
@@ -373,12 +514,17 @@ def test_acp():
     def talk(call):
         new = call(1, "session/new", {"cwd": ws, "mcpServers": []})["result"]
         sid, hi = new["sessionId"], [{"type": "text", "text": "hi"}]
-        call(2, "session/prompt", {"sessionId": sid, "prompt": hi})
+        first = call(2, "session/prompt", {"sessionId": sid, "prompt": hi})["result"]
         call(3, "session/set_config_option", {"sessionId": sid, "configId": "model", "value": "gpt-6.2-astra"})
         call(4, "session/prompt", {"sessionId": sid, "prompt": hi})
-        return [o["value"] for o in new["configOptions"][0]["options"]]
+        return [o["value"] for o in new["configOptions"][0]["options"]], first
 
-    options = session(environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1"), [], talk)
+    options, first = session(environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1"), [], talk)
+    check(first.get("usage") == {"inputTokens": 41000, "outputTokens": 10, "cachedReadTokens": 20000,
+                                 "cachedWriteTokens": 20, "totalTokens": 41010}, "a prompt's response has its usage", str(first))
+    text = "".join(said)
+    check("the model changed, so the next request can't reuse the prompt cache" in text and "prompt cache missed" not in text,
+          "changing the model warns about the cache, instead of reporting a miss", text)
     last = s.bodies[-1]
     check(options == ["gpt-6.2-sol", "gpt-6.2-astra"], "ACP offers the provider's models", str(options))
     check(last["model"] == "gpt-6.2-astra" and not any(i["type"] == "reasoning" or "id" in i for i in last["input"]) and
@@ -394,7 +540,7 @@ def test_acp():
     for name in (".profile", ".bash_profile"):
         with open(f"{env['HOME']}/{name}", "w") as f:
             f.write(f"export OPENAI_API_KEY=x OPENAI_BASE_URL={other.url}/v1 ANTHROPIC_API_KEY=y ANTHROPIC_BASE_URL={other.url} "
-                    "AX_PROVIDER=openai\n")
+                    "GX_PROVIDER=openai\n")
 
     def one(call):
         sid = call(1, "session/new", {"cwd": ws, "mcpServers": []})["result"]["sessionId"]
@@ -415,8 +561,8 @@ class ChatGpt:
             "/api/accounts/oauth/token": self.token, "/api/accounts/oauth/revoke": self.revoke,
             "/.well-known/jwks.json": lambda h, f: (200, {"keys": [{"kty": "RSA", "kid": "other", "n": b64(b"\xff" * 256), "e": "AQAB"}, JWK]}),
             "/v1/models": lambda h, f: (200, {"models": [{"slug": "shown", "visibility": "list"}, {"slug": "hidden", "visibility": "hide"}]})})
-        self.env = environment(self.server, AX_TEST_CHATGPT=self.server.url)
-        self.file = self.env["HOME"] + "/.ax/chatgpt.json"
+        self.env = environment(self.server, GX_TEST_CHATGPT=self.server.url)
+        self.file = self.env["HOME"] + "/.gx-cli/chatgpt.json"
 
     def saved(self):
         with open(self.file) as f:
@@ -453,8 +599,8 @@ class ChatGpt:
         self.revoked.append(form)
         return 200, None
 
-    def login(self, back=None, before=None, interrupt=False):
-        p = subprocess.Popen([AX, "login"], cwd=ws, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    def login(self, back=None, before=None, interrupt=False, args=("login",)):
+        p = subprocess.Popen([AX, *args], cwd=ws, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True)
         p.stdout.readline()
         url = p.stdout.readline().strip()
@@ -488,6 +634,44 @@ def make_key():
     JWK = {"kty": "RSA", "use": "sig", "kid": "k1", "alg": "RS256", "n": b64(bytes.fromhex(n.strip().split("=")[1])), "e": "AQAB"}
 
 
+def test_acp_login():
+    """Signing in from an editor, as the gx app does: in its terminal, while `gx acp` goes on running."""
+    c = ChatGpt()
+    terminal = {"protocolVersion": 1, "clientCapabilities": {"auth": {"terminal": True}}}
+
+    def start(args=(), **env):
+        return subprocess.Popen([AX, *args, "acp"], cwd=ws, env={**c.env, "SHELL": "/bin/sh", **env}, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True, bufsize=1)
+
+    def call(p, i, method, params):
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
+        for line in p.stdout:
+            m = json.loads(line)
+            if m.get("id") == i:
+                return m
+
+    def offered(params, *args, **env):
+        p = start(args, **env)
+        out = call(p, 1, "initialize", params)["result"]["authMethods"]
+        p.stdin.close()
+        p.wait(timeout=5)
+        return out
+
+    check(offered({"protocolVersion": 1}) == [] and offered(terminal, "-p", "xai") == [] and offered(terminal, GX_PROVIDER="openai") == [],
+          "ACP only offers signing in if it can work")
+    check(len(offered(terminal, "-p", "codex")) == 1, "also if ChatGPT is chosen")
+    p = start()
+    [method] = call(p, 1, "initialize", terminal)["result"]["authMethods"]
+    error = call(p, 2, "session/new", {"cwd": ws, "mcpServers": []})["error"]
+    check(method["type"] == "terminal" and method["args"] == ["login"] and error["code"] == -32000, "ACP offers to sign in", str(error))
+    code, out = c.login(args=("acp", *method["args"]))
+    check(code == 0 and "Signed in to ChatGPT" in out, "what it says to run signs in", out)
+    sid = call(p, 3, "session/new", {"cwd": ws, "mcpServers": []})["result"]["sessionId"]
+    reply = call(p, 4, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]})
+    check(reply["result"]["stopReason"] == "end_turn" and c.server.headers[-1]["authorization"] == "Bearer access1",
+          "and then the same process works, without a restart", str(reply))
+    p.stdin.close()
+    p.wait(timeout=5)
 def test_login():
     c = ChatGpt([[('read_file', {'path': 'cache-fixture.txt'})], 'done'])
     put('cache-fixture.txt', 'Mock tool result\n')
@@ -502,9 +686,9 @@ def test_login():
 
     code, out = c.login(before=stray)
     a, first = c.authorized, c.saved()
-    check(code == 0 and "Signed in to ChatGPT as me@example.com" in out and "go back to ax" in c.page, "signing in", out)
+    check(code == 0 and "Signed in to ChatGPT as me@example.com" in out and "go back to gx" in c.page, "signing in", out)
     check(c.authorize_url.startswith(c.server.url + "/api/accounts/authorize?") and a["client_id"] == "dynamic_agent_client" and
-          a["agent_name_hint"] == "ax" and re.fullmatch("urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+          a["agent_name_hint"] == "gx" and re.fullmatch("urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
                                                         a["ext_agent_host_id"]) and a["response_type"] == "code" and
           re.fullmatch(r"http://127\.0\.0\.1:\d+/auth/callback", a["redirect_uri"]) and a["code_challenge_method"] == "S256" and
           a["resource"] == "https://api.openai.com/v1" and "chatgpt.tokens.use.direct" in a["scope"].split() and
@@ -543,7 +727,7 @@ def test_login():
           not saved["session"] and "refresh2" not in json.dumps(saved) and saved["client_id"] == "oaiapp_1" and
           saved["host_id"] == first["host_id"], "signing out revokes the session", out + str(saved))
     code, out = ax(c.server, "-p", "chatgpt", env=c.env)
-    check(code == 1 and "run `ax login`" in out, "and ax says to sign in", out)
+    check(code == 1 and "run `gx login`" in out, "and ax says to sign in", out)
 
 
 def test_login_refused():
@@ -576,7 +760,7 @@ def test_login_refused():
 
     c = ChatGpt()
     c.scope = "openid profile email offline_access resource.invoke"
-    refused("signing in without allowing plan use", "didn't let ax use your ChatGPT plan", c)
+    refused("signing in without allowing plan use", "didn't let gx use your ChatGPT plan", c)
     check(c.revoked and c.saved()["client_id"] == "oaiapp_1", "its tokens are revoked, and the registration kept")
     c.scope += " chatgpt.tokens.use.direct"
     code, out = c.login()
@@ -629,10 +813,10 @@ with tempfile.TemporaryDirectory() as work:
     work = os.path.realpath(work)
     ws = os.path.join(work, "ws")
     os.makedirs(ws)
-    tests = [test_choice, test_request, test_loop, test_images, test_failures, test_compaction, test_resume, test_models, test_acp]
+    tests = [test_choice, test_request, test_instructions, test_usage, test_loop, test_images, test_failures, test_compaction, test_window, test_retention, test_effort_updates, test_resume, test_models, test_acp]
     if shutil.which("openssl"):
         make_key()
-        tests += [test_login, test_login_refused, test_refresh]
+        tests += [test_acp_login, test_login, test_login_refused, test_refresh]
     else:
         print("skipped: the sign-in tests need openssl")
     for test in tests:

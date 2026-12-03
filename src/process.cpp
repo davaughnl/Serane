@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -25,6 +26,9 @@
 #include <system_error>
 #include <thread>
 
+#include "calls.hpp"
+#include "composer.hpp"
+#include "fold.hpp"
 #include "rpc.hpp"
 
 namespace fs = std::filesystem;
@@ -37,15 +41,22 @@ using std::chrono::milliseconds;
 
 namespace {
 
-constexpr size_t kHalfResult = 15000;       // bytes of new output shown from each end
+// Bytes of new output shown from each end. Whatever the model is shown stays in the conversation and goes
+// with every later request; the rest is in a log file that it can search or read part of.
+constexpr size_t kHalfResult = 5000;
 constexpr size_t kMaxLog = 16 << 20;        // the start of the output, in N.log
 constexpr size_t kMaxRecent = 1 << 20;      // past that, the end of it, in N-recent.log
+constexpr size_t kMaxKept = 16 << 20;       // a result from keep()
+constexpr size_t kMaxKeptFiles = 20;
 constexpr size_t kMaxRunning = 16;
 constexpr size_t kMaxEnded = 20;
 constexpr size_t kMaxTypedLine = 1000;      // macOS drops what doesn't fit in 1024 bytes
 constexpr long kMaxWaitMs = 600000;
 constexpr long kBashWaitMs = 120000;
 constexpr long kTerminalWaitMs = 10000;
+// How long checking on a process waits by default for it to end, or with a terminal, to go quiet. Returning
+// at once only has the model ask again, and every request sends the whole conversation again.
+constexpr long kCheckWaitMs = 30000;
 constexpr milliseconds kQuiet{1000};        // a terminal program this quiet is probably waiting for input
 constexpr milliseconds kCloseGrace{50};     // output usually closes right after the exit
 constexpr int kStopGraceMs = 2000;
@@ -63,10 +74,49 @@ size_t unfinished_utf8(const std::string& s) {
   return 0;
 }
 
-// Output since the last report: the start and the end of it.
+// Runs of 3 or more identical lines become the line once and a count, like
+// caveman's repetition folding, when that is shorter. Blank lines are left alone.
+std::string fold_repeats(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  size_t pos = 0;
+  while (pos < text.size()) {
+    size_t end = text.find('\n', pos);
+    if (end == std::string::npos) {  // the last, unfinished line
+      out.append(text, pos, std::string::npos);
+      break;
+    }
+    const std::string_view line(text.data() + pos, end - pos);
+    size_t next = end + 1, run = 1;
+    while (next + line.size() < text.size() && text[next + line.size()] == '\n' &&
+           std::string_view(text.data() + next, line.size()) == line) {
+      next += line.size() + 1;
+      ++run;
+    }
+    out.append(line);
+    out += '\n';
+    const std::string note = "... [the line above repeats " + std::to_string(run - 1) + " more times] ...\n";
+    if (run >= 3 && line.find_first_not_of(" \t") != std::string_view::npos && note.size() < (run - 1) * (line.size() + 1))
+      out += note;
+    else
+      for (size_t i = 1; i < run; ++i) (out.append(line)) += '\n';
+    pos = next;
+  }
+  return out;
+}
+
+constexpr size_t kMaxNotable = 2500;      // bytes of notable lines kept from a dropped middle
+constexpr size_t kMaxNotableLines = 40;
+constexpr size_t kMaxNotableLine = 300;   // each is clipped to this
+constexpr size_t kAlignSlack = 500;       // how far a cut may move to land on a line start
+
+// Output since the last report: the start and the end of it, and lines from
+// the dropped middle that mention errors or warnings.
 struct Window {
   std::string head, tail;
   size_t dropped = 0;
+  std::string notable;             // kept lines from what was dropped, each ending in \n
+  size_t notable_lines = 0, notable_more = 0;
 
   void add(std::string_view s) {
     const size_t n = std::min(s.size(), tail.empty() ? kHalfResult - std::min(head.size(), kHalfResult) : 0);
@@ -74,16 +124,49 @@ struct Window {
     tail.append(s.substr(n));
     if (tail.size() > 4 * kHalfResult) trim();
   }
+  void keep_notable(std::string_view gone) {
+    for (size_t pos = 0; pos < gone.size();) {
+      size_t end = gone.find('\n', pos);
+      if (end == std::string_view::npos) end = gone.size();
+      std::string_view line = gone.substr(pos, end - pos);
+      pos = end + 1;
+      if (!notable_line(line)) continue;
+      std::string kept(line.substr(0, kMaxNotableLine));
+      kept.resize(kept.size() - unfinished_utf8(kept));
+      if (kept.size() < line.size()) kept += "…";
+      kept += '\n';
+      if (notable.find(kept) != std::string::npos) continue;  // already kept, word for word
+      if (notable_lines >= kMaxNotableLines || notable.size() + kept.size() > kMaxNotable) {
+        ++notable_more;
+        continue;
+      }
+      notable += kept;
+      ++notable_lines;
+    }
+  }
   void trim() {
     if (tail.size() <= kHalfResult) return;
-    dropped += tail.size() - kHalfResult;
-    tail.erase(0, tail.size() - kHalfResult);
+    size_t cut = tail.size() - kHalfResult;
+    // Drop whole lines, so the end that is kept starts at a line.
+    const size_t nl = tail.find('\n', cut);
+    if (nl != std::string::npos && nl - cut < kAlignSlack) cut = nl + 1;
+    keep_notable(std::string_view(tail).substr(0, cut));
+    dropped += cut;
+    tail.erase(0, cut);
   }
   std::string take(bool all) {
     trim();
-    std::string out = std::move(head);
-    if (dropped) out += "\n\n... [" + std::to_string(dropped) + " characters truncated] ...\n\n";
-    out += tail;
+    std::string out = fold_repeats(head);
+    if (dropped) {
+      out += "\n\n... [" + std::to_string(dropped) + " characters truncated] ...\n";
+      if (!notable.empty()) {
+        out += "... [lines from them that mention errors or warnings" +
+               (notable_more ? ", with " + std::to_string(notable_more) + " more left out" : std::string()) +
+               ":] ...\n" + notable + "... [the end of the output:] ...\n";
+      }
+      out += "\n";
+    }
+    out += fold_repeats(tail);
     *this = Window{};
     if (const size_t n = all ? 0 : unfinished_utf8(out)) {
       head = out.substr(out.size() - n);
@@ -235,6 +318,7 @@ void TtyCleaner::feed(std::string_view in, std::string& out) {
     } else if (c == '\r') {
       cr_ = true;
     } else if (c == '\n') {
+      if (cr_ && keep_crlf_) line_.push_back('\r');  // a line ending, not a redraw
       cr_ = false;
       line_.push_back('\n');
       flush(out);
@@ -290,6 +374,7 @@ struct Processes::Proc {
   int id = 0;
   std::string command;
   bool tty = false;
+  bool preview = false;
   pid_t pid = -1;
   int wake[2] = {-1, -1};  // closing wake[1] makes the reader give up on the output
   std::shared_ptr<Logs> logs;
@@ -306,6 +391,7 @@ struct Processes::Proc {
   bool told_exit = false;    // the model knows the exit code
   bool stopped = false;      // by us
   size_t total = 0, seen = 0;  // bytes read; of those, how many were reported
+  size_t added = 0;            // bytes of text made from them
   Clock::time_point last_output;
   TtyCleaner cleaner;
   Window fresh;
@@ -316,6 +402,7 @@ struct Processes::Proc {
   bool log_started = false, log_failed = false;
   size_t log_size = 0, log_dropped = 0;
   std::string recent;
+  std::unique_ptr<VerificationOutput> checks;
 
   ~Proc() {
     if (reader.joinable()) reader.detach();  // only if a start failed half way
@@ -362,6 +449,8 @@ struct Processes::Proc {
 
   void add(std::string_view s) {
     if (s.empty()) return;
+    added += s.size();
+    if (checks) checks->feed(s);
     // Before anything is dropped from the window.
     if (!log_started && fresh.head.size() + fresh.tail.size() + s.size() > 2 * kHalfResult) start_log();
     fresh.add(s);
@@ -401,24 +490,42 @@ struct Processes::Proc {
   }
 
   // New output, if any. Call with mu held.
-  std::string take() {
-    if (tty) {
+  std::string take(std::string_view diagnostics = {}) {
+    {
       std::string rest;
       cleaner.flush(rest);
       add(rest);
     }
+    const size_t new_bytes = total - seen;
     seen = total;
-    return fresh.take(ended);
+    std::string output = fresh.take(ended);
+    if (!preview || diagnostics.empty() || diagnostics.size() > 2800 ||
+        !log_started || log_failed || log_size != added || new_bytes <= 2 * kHalfResult)
+      return output;
+    return "[Build output preview. Search the full log below, or use read_file with offset and limit.]\n" +
+           std::string(diagnostics);
   }
-  bool quiet(size_t since) const { return total > since && Clock::now() - last_output >= kQuiet; }
+  bool quiet(size_t since) const { return total > since && idle(); }
+  bool idle() const { return Clock::now() - last_output >= kQuiet; }
 
   // Waits until done() (checked with mu held) or the time is up. Returns false if cancelled.
+  // Handles `calls` meanwhile, if there are any; that doesn't count towards the time, since the
+  // user may have to approve them.
   template <class F>
-  bool wait(milliseconds ms, const std::atomic<bool>* cancel, F done) {
-    const auto end = Clock::now() + ms;
+  bool wait(milliseconds ms, const std::atomic<bool>* cancel, F done, CallServer* calls = nullptr,
+            const CallServer::Handler& handler = {}) {
+    auto end = Clock::now() + ms;
     std::unique_lock<std::mutex> lk(mu);
     while (!done()) {
       if (cancel && cancel->load()) return false;
+      if (calls && calls->waiting()) {  // notify() needs mu, so one that comes after this isn't missed
+        lk.unlock();
+        const auto start = Clock::now();
+        calls->handle_next(handler);
+        end += Clock::now() - start;
+        lk.lock();
+        continue;
+      }
       const auto now = Clock::now();
       if (now >= end) break;
       cv.wait_until(lk, std::min(end, now + milliseconds(50)));
@@ -457,13 +564,11 @@ void Processes::read_output(std::shared_ptr<Proc> p) {
       std::lock_guard<std::mutex> g(p->mu);
       p->total += data.size();
       p->last_output = Clock::now();
-      if (p->tty) {
-        text.clear();
-        p->cleaner.feed(data, text);
-        p->add(text);
-      } else {
-        p->add(data);
-      }
+      // Escape sequences and progress redraws (\r) are noise to the model, in a
+      // terminal or not: keep the text and the final state of each line.
+      text.clear();
+      p->cleaner.feed(data, text);
+      p->add(text);
     }
     if (now_exited) {
       exited = true;
@@ -575,6 +680,34 @@ Processes::~Processes() {
 
 std::string Processes::log_dir() const { return logs_->peek(); }
 
+std::string Processes::keep(const std::string& text, bool counted) {
+  std::lock_guard<std::mutex> g(mu_);
+  const std::string dir = logs_->get();
+  if (dir.empty()) return "";
+  const std::string path = dir + "/result-" + std::to_string(next_kept_++) + ".txt";
+  const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) return "";
+  bool ok = true;
+  const size_t size = std::min(text.size(), kMaxKept);
+  for (size_t done = 0; ok && done < size;) {
+    const ssize_t n = write(fd, text.data() + done, size - done);
+    if (n > 0) done += static_cast<size_t>(n);
+    else if (n == 0 || errno != EINTR) ok = false;
+  }
+  ok = close(fd) == 0 && ok;
+  if (!ok || size < text.size()) {  // don't say that it has everything
+    unlink(path.c_str());
+    return "";
+  }
+  if (!counted) return path;  // small, and gone when gx exits
+  kept_.push_back(path);
+  if (kept_.size() > kMaxKeptFiles) {
+    unlink(kept_.front().c_str());
+    kept_.pop_front();
+  }
+  return path;
+}
+
 std::shared_ptr<Processes::Proc> Processes::find(int id) const {
   std::lock_guard<std::mutex> g(mu_);
   for (const auto& p : procs_)
@@ -606,6 +739,15 @@ void Processes::retire(const std::shared_ptr<Proc>& p) {
   }
 }
 
+std::string Processes::verification(Proc& p, bool* recognized) {
+  if (!p.checks || !p.ended || !p.exited || p.stopped) return "";
+  auto checks = std::move(p.checks);
+  checks->finish();
+  if (recognized) *recognized = checks->has_diagnostics();
+  std::lock_guard<std::mutex> g(verification_mu_);
+  return verification_history_.report(p.command, p.code, *checks);
+}
+
 ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
   ToolResult e;
   const Value* cmd = in.find("command");
@@ -613,11 +755,17 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
   long wait_ms = 0;
   bool tty = false;
   if (!get_flag(in, "tty", tty, e) || !get_wait(in, tty ? kTerminalWaitMs : kBashWaitMs, wait_ms, e)) return e;
+  if (const Value* preview = in.find("preview"); preview && !preview->is_bool())
+    return err("parameter 'preview' must be a boolean");
 
   auto p = std::make_shared<Proc>();
   p->command = cmd->as_str();
   p->tty = tty;
+  p->cleaner.keep_crlf(!tty);
+  p->preview = ctx.tool_previews && !tty && in["preview"].as_bool(true);
   p->logs = logs_;
+  if ((ctx.verification || p->preview) && !tty && !is_read_only_command(p->command))
+    p->checks = std::make_unique<VerificationOutput>();
 
   SpawnSpec spec;
   spec.argv = {access("/bin/bash", X_OK) == 0 ? "/bin/bash" : "/bin/sh", "-c", p->command};
@@ -625,9 +773,20 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
   spec.new_session = true;
   if (tty) spec.env = {{"TERM", "dumb"}, {"PAGER", "cat"}, {"GIT_PAGER", "cat"}};
   else if (is_read_only_command(p->command)) spec.env = git_safe_env();
+  std::unique_ptr<CallServer> calls;
+  if (ctx.on_call && !is_read_only_command(p->command)) {
+    if (!tty)
+      calls = CallServer::start(logs_->get(), [p] {
+        std::lock_guard<std::mutex> g(p->mu);
+        p->cv.notify_all();
+      });
+    // Without a server, `gx mcp call` says why it can't work.
+    spec.env.emplace_back("GX_BIN", own_path());
+    if (!tty) spec.env.emplace_back("GX_CALLS", calls ? calls->address() : kNoCalls);
+  }
   {
     std::lock_guard<std::mutex> g(mu_);
-    if (closing_) return err("ax is exiting");
+    if (closing_) return err("gx is exiting");
     if (procs_.size() >= kMaxRunning) {
       std::string ids;
       for (const auto& q : procs_) ids += (ids.empty() ? "" : ", ") + std::to_string(q->id);
@@ -669,7 +828,10 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
     procs_.push_back(p);
   }
 
-  if (!p->wait(milliseconds(wait_ms), ctx.cancel, [&] { return p->exited || (tty && p->quiet(0)); })) {
+  if (!p->wait(milliseconds(wait_ms), ctx.cancel, [&] {
+        return p->exited || (tty && p->quiet(0)) || (ctx.stop_waiting && ctx.stop_waiting->load());
+      }, calls.get(), ctx.on_call)) {
+    calls.reset();
     stop_procs({p}, 0);
     std::string text;
     {
@@ -680,6 +842,8 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
     return err(text + "\n[command interrupted by user]");
   }
 
+  const bool called = calls && (calls->used() || p->command.find("mcp call") != std::string::npos);
+  calls.reset();  // before taking mu, which its thread may be waiting for
   std::unique_lock<std::mutex> lk(p->mu);
   ToolResult res;
   res.is_error = p->exited && p->code != 0;
@@ -690,9 +854,14 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
     res.text = p->take();
     if (res.text.empty()) res.text = "(no output yet)";
     res.text += "\n[process " + std::to_string(p->id) + ": " + p->status() + p->log_note() + "]";
+    if (!p->exited && ctx.stop_waiting && ctx.stop_waiting->load())
+      res.text += "\n[the user sent a message, so gx stopped waiting]";
+    if (!p->exited && called) res.text += "\n[it can't call MCP tools any more]";
     return res;
   }
-  res.text = p->take();
+  bool recognized = false;
+  res.verification = verification(*p, &recognized);
+  res.text = p->take(recognized ? std::string_view(res.verification) : std::string_view());
   if (res.text.empty()) res.text = "(no output)";
   if (const std::string note = p->log_note(); !note.empty()) res.text += "\n[" + note.substr(2) + "]";
   if (p->code != 0) res.text += "\n[exit code: " + std::to_string(p->code) + "]";
@@ -776,7 +945,7 @@ std::string type_into(int fd, const std::string& text) {
 
 }  // namespace
 
-ToolResult Processes::control(const Value& in, const std::atomic<bool>* cancel) {
+ToolResult Processes::control(const Value& in, const std::atomic<bool>* cancel, const std::atomic<bool>* stop_waiting) {
   if (std::string no = refuse(in); !no.empty()) return err(no);
   const int id = get_id(in);
   const std::string name = "process " + std::to_string(id);
@@ -791,7 +960,9 @@ ToolResult Processes::control(const Value& in, const std::atomic<bool>* cancel) 
   ToolResult e;
   const std::string& input = in["input"].as_str();
   long wait_ms = 0;
-  get_wait(in, input.empty() ? 0 : kTerminalWaitMs, wait_ms, e);
+  get_wait(in, input.empty() ? kCheckWaitMs : kTerminalWaitMs, wait_ms, e);
+  // A program with a terminal may be waiting for input, so a check that didn't ask to wait doesn't wait for more output.
+  const bool waits_by_default = input.empty() && (!in.find("wait_ms") || in["wait_ms"].is_null());
   std::string problem;
   bool waited = true;
   if (in["stop"].as_bool()) {
@@ -813,13 +984,16 @@ ToolResult Processes::control(const Value& in, const std::atomic<bool>* cancel) 
     }
     if (problem.empty())
       waited = p->wait(milliseconds(wait_ms), cancel, [&] {
-        return p->ended || (p->exited && !had_exited) || (p->tty && p->quiet(since));
+        return p->ended || (p->exited && !had_exited) || (p->tty && (p->quiet(since) || (waits_by_default && p->idle()))) ||
+               (stop_waiting && stop_waiting->load());
       });
   }
 
   std::unique_lock<std::mutex> lk(p->mu);
   ToolResult res;
-  res.text = p->take();
+  bool recognized = false;
+  res.verification = verification(*p, &recognized);
+  res.text = p->take(recognized && problem.empty() && waited ? std::string_view(res.verification) : std::string_view());
   if (res.text.empty()) res.text = "(no new output)";
   if (!problem.empty()) res.text += "\n[" + problem + "]";
   if (!waited) res.text += "\n[wait interrupted by user]";
@@ -859,12 +1033,13 @@ std::string Processes::news() {
       }
       if (!text.empty()) out += "\nThe end of its output:\n" + text;
     }
+    if (std::string note = verification(*p); !note.empty()) out += "\n" + note;
     p->told_exit = p->exited;
     const bool ended = p->ended;
     lk.unlock();
     if (ended) retire(p);
   }
-  return out.empty() ? "" : "[ax] Processes:" + out;
+  return out.empty() ? "" : "[gx] Processes:" + out;
 }
 
 void Processes::forget() {
@@ -926,6 +1101,10 @@ size_t Processes::stop_all() {
   std::lock_guard<std::mutex> g(mu_);
   ended_.clear();
   announce_ = false;
+  {
+    std::lock_guard<std::mutex> checks(verification_mu_);
+    verification_history_.clear();
+  }
   logs_->remove();
   return running;
 }
@@ -961,6 +1140,7 @@ void stop_processes_on(std::vector<int> signals) {
   std::thread([set] {
     int sig = 0;
     while (sigwait(&set, &sig) != 0) {}
+    restore_terminal();
     stop_all_processes();
     signal(sig, SIG_DFL);
     sigset_t one;

@@ -153,7 +153,7 @@ std::string summarize_diagnostics(const std::string& out, const std::string& lab
     }
   }
   if (n_errors == 0) return "";
-  std::string s = "[ax check] " + label + ": " + std::to_string(n_errors) + " error" + (n_errors == 1 ? "" : "s");
+  std::string s = "[gx check] " + label + ": " + std::to_string(n_errors) + " error" + (n_errors == 1 ? "" : "s");
   s += "\n" + join(errors, "\n");
   if (n_errors > errors.size()) s += "\n… " + std::to_string(n_errors - errors.size()) + " more";
   return s;
@@ -201,11 +201,11 @@ std::string check_c_family(const std::string& path, const std::string& ext, cons
   if (r.code == 0) {
     double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     char buf[64];
-    std::snprintf(buf, sizeof buf, "[ax check] syntax ok (%s -fsyntax-only, %.1fs)", comp.c_str(), s);
+    std::snprintf(buf, sizeof buf, "[gx check] syntax ok (%s -fsyntax-only, %.1fs)", comp.c_str(), s);
     return buf + caveat;
   }
   std::string summary = summarize_diagnostics(r.output, comp + " -fsyntax-only");
-  if (summary.empty()) summary = "[ax check] " + comp + " -fsyntax-only failed:\n" + clip_note(r.output);
+  if (summary.empty()) summary = "[gx check] " + comp + " -fsyntax-only failed:\n" + clip_note(r.output);
   return summary + caveat;
 }
 
@@ -216,8 +216,8 @@ std::string check_json(const std::string& path) {
   if (!read_text(path, text)) return "";
   std::string error;
   json::Value v;
-  if (json::try_parse(text, v, &error)) return "[ax check] valid JSON";
-  return "[ax check] invalid JSON: " + clip_note(error, 300);
+  if (json::try_parse(text, v, &error)) return "[gx check] valid JSON";
+  return "[gx check] invalid JSON: " + clip_note(error, 300);
 }
 
 struct ToolCheck {
@@ -381,8 +381,8 @@ std::string check_file(const std::string& abs_path, const std::string& cwd, cons
   tc.argv.push_back(rel.empty() || rel.rfind("..", 0) == 0 ? abs_path : "./" + rel);  // "./": never parsed as an option
   ProcResult r = run_process(tc.argv, cwd, kCheckTimeoutMs, cancel);
   if (!r.spawn_error.empty() || r.code == 127 || r.timed_out || r.interrupted) return "";
-  if (r.code == 0) return std::string("[ax check] syntax ok (") + tc.label + ")";
-  return std::string("[ax check] ") + tc.label + " reports a syntax error:\n" + clip_note(r.output);
+  if (r.code == 0) return std::string("[gx check] syntax ok (") + tc.label + ")";
+  return std::string("[gx check] ") + tc.label + " reports a syntax error:\n" + clip_note(r.output);
 }
 
 // ------------------------------------------------------------ Feedback
@@ -395,15 +395,26 @@ std::string Feedback::rel(const std::string& abs) const {
 void Feedback::clear() {
   reads_.clear();
   pending_stale_.clear();
+  not_shown_.clear();
   reported_problem_.clear();
   have_pre_ = reusable_ = reused_ = false;
 }
 
 void Feedback::forget_content() {
+  not_shown_.clear();
   for (auto& [path, r] : reads_) {
     r.seen = false;
     r.lines.clear();
     r.total = r.cut_line = 0;
+  }
+}
+
+void Feedback::forget_content(const std::string& abs_path) {
+  not_shown_.clear();
+  if (auto it = reads_.find(abs_path); it != reads_.end()) {
+    it->second.seen = false;
+    it->second.lines.clear();
+    it->second.total = it->second.cut_line = 0;
   }
 }
 
@@ -465,11 +476,30 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
                      const std::atomic<bool>* cancel, bool with_notes) {
   std::vector<std::string> notes;
   const std::string path = tool_path(ToolContext{cwd_, nullptr}, name, input);
+  repeated_ = false;
 
   if (name == "read_file" && !result.is_error) {
     Read& r = reads_[path];
-    if (r.stamp != read_stamp_ || r.stale) r = Read{read_stamp_};
-    if (!r.seen && result.total_lines > 0) {
+    bool repeat = false;
+    // Lines it read before, from a file that hasn't changed since, are still in the conversation: showing them
+    // again would only add them to every later request. Asking for exactly the same again shows them, though.
+    if (with_notes && r.stamp == read_stamp_ && !r.stale && result.total_lines > 0) {
+      const long first = result.first_line, last = result.last_line;
+      const bool covered = std::any_of(r.lines.begin(), r.lines.end(),
+                                       [&](const auto& range) { return range.first <= first && range.second >= last; });
+      const std::string key = path + ":" + std::to_string(first) + "-" + std::to_string(last);
+      if (covered && key != not_shown_) {
+        repeat = true;
+        not_shown_ = key;
+        result.text = "[gx] Not shown again: lines " + std::to_string(first) + "-" + std::to_string(last) + " of " + rel(path) +
+                      " haven't changed since you read them earlier in this conversation, so they are above. If you "
+                      "really need them again, make the same call once more.";
+      }
+    }
+    repeated_ = repeat;
+    if (!repeat) not_shown_.clear();
+    if (!repeat && (r.stamp != read_stamp_ || r.stale)) r = Read{read_stamp_};
+    if (!repeat && !r.seen && result.total_lines > 0) {
       long first = result.first_line, last = result.last_line;
       // Join the ranges this one overlaps or touches.
       for (auto it = r.lines.begin(); it != r.lines.end();) {
@@ -489,7 +519,7 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
   } else if ((name == "write_file" || name == "edit_file") && !result.is_error) {
     bool was_stale = std::find(pending_stale_.begin(), pending_stale_.end(), path) != pending_stale_.end();
     if (was_stale && name == "edit_file")
-      notes.push_back("[ax] " + rel(path) + " had changed outside your tools since you read it; the edit matched the current content.");
+      notes.push_back("[gx] " + rel(path) + " had changed outside your tools since you read it; the edit matched the current content.");
     // An edit shows the model only the part it matched.
     auto it = reads_.find(path);
     const bool seen = name == "write_file" || (it != reads_.end() && it->second.seen);
@@ -504,7 +534,7 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
     if (problem.empty()) {
       reported_problem_.clear();
     } else if (problem != reported_problem_) {
-      notes.push_back("[ax] File changes were not tracked for this call: " + problem +
+      notes.push_back("[gx] File changes were not tracked for this call: " + problem +
                       ". You won't be told again while this lasts, so check for changes yourself.");
       reported_problem_ = problem;
     }
@@ -537,7 +567,7 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
         add(cs.modified, "modified");
         add(cs.created, "new");  // created, or no longer ignored
         add(cs.deleted, "deleted");
-        std::string note = "[ax] " + std::to_string(total) + " file" + (total == 1 ? "" : "s") +
+        std::string note = "[gx] " + std::to_string(total) + " file" + (total == 1 ? "" : "s") +
                            " changed while this " + (name == "bash" ? "command" : "call") + " ran" +
                            (reused_ ? " or just before it" : "") + ": " + join(items, ", ");
         if (total > items.size()) note += ", and " + std::to_string(total - items.size()) + " more";
@@ -554,7 +584,7 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
     if (p != path) stale.push_back(rel(p));
   pending_stale_.clear();
   if (!stale.empty())
-    notes.push_back("[ax] Changed outside your tools since you last read them: " + join(stale, ", ") +
+    notes.push_back("[gx] Changed outside your tools since you last read them: " + join(stale, ", ") +
                     ". Re-read before editing.");
 
   if (!with_notes || notes.empty()) return;

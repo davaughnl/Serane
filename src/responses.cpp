@@ -41,11 +41,12 @@ Value responses_body(const ResponsesRequest& req, const std::string& instruction
   Object body{{"model", req.model},
               {"stream", true},
               {"store", false},
-              {"include", Value(Array{Value("reasoning.encrypted_content")})},
-              {"instructions", instructions},
-              {"tools", Value(std::move(defs))}};
+              {"include", Value(Array{Value("reasoning.encrypted_content")})}};
+  if (!instructions_in_input(req.model)) body.emplace_back("instructions", instructions);
+  body.emplace_back("tools", Value(std::move(defs)));
   if (req.summarize) body.emplace_back("tool_choice", "none");
   if (!req.cache_key.empty()) body.emplace_back("prompt_cache_key", req.cache_key);
+  for (const auto& [k, v] : req.extra) body.emplace_back(k, v);
   if (req.effort != "default") {
     const bool grok = req.model.find("grok") != std::string::npos;
     Object reasoning{{"effort", grok && req.effort == "max" ? std::string("xhigh") : req.effort}};
@@ -54,6 +55,16 @@ Value responses_body(const ResponsesRequest& req, const std::string& instruction
     body.emplace_back("reasoning", Value(std::move(reasoning)));
   }
   return Value(std::move(body));
+}
+
+bool instructions_in_input(const std::string& model) {
+  // OpenAI's own names, also behind a gateway ("openai/gpt-6.2-sol"); not open-weight ones served elsewhere.
+  const size_t at = model.find("gpt-");
+  return at != std::string::npos && (at == 0 || model[at - 1] == '/') && model.find("gpt-oss") == std::string::npos;
+}
+
+Value developer_item(const std::string& text) {
+  return Value(Object{{"type", "message"}, {"role", "developer"}, {"content", Value(Array{text_part(text)})}});
 }
 
 void append_input_items(const Value& message, const std::string& model, Array& out) {

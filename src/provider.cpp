@@ -62,7 +62,7 @@ std::vector<std::string> provider_variables() {
 
 bool set_provider(Config& cfg, const std::string& id, const std::string& model, std::string& error, bool need_key) {
   std::string name = id;
-  if (name.empty() && env("AX_PROVIDER")) name = env("AX_PROVIDER");
+  if (name.empty() && env("GX_PROVIDER")) name = env("GX_PROVIDER");
   const Provider* p = name.empty() ? nullptr : find_provider(name);
   std::string ids;
   for (const Provider& q : providers()) ids += (ids.empty() ? "" : ", ") + std::string(q.id);
@@ -79,15 +79,15 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
       p = &q;
     }
     if (found.find(',') != std::string::npos) {
-      error = "more than one provider is set up (" + found + "); choose one with -p or AX_PROVIDER";
+      error = "more than one provider is set up (" + found + "); choose one with -p or GX_PROVIDER";
       return false;
     }
   }
   if (!p) {
-    error = "no model provider is set up. Run `ax login` to use a ChatGPT plan, or set ";
+    error = "no model provider is set up. Run `gx login` to use a ChatGPT plan, or set ";
     for (const Provider& q : providers())
       if (*q.key_env && std::string(q.id) != "opencode-go") error += std::string(q.key_env) + ", ";
-    error += "or use another agent's sign-in: ax -a codex, grok, opencode, claude";
+    error += "or use another agent's sign-in: gx -a codex, grok, opencode, claude";
     return false;
   }
 
@@ -100,7 +100,7 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
     cfg.models_url.clear();
     while (!cfg.base_url.empty() && cfg.base_url.back() == '/') cfg.base_url.pop_back();
   }
-  cfg.model = !model.empty() ? model : env("AX_MODEL") ? env("AX_MODEL") : p->models[0];
+  cfg.model = !model.empty() ? model : env("GX_MODEL") ? env("GX_MODEL") : p->models[0];
   cfg.api_key.clear();
   cfg.auth_token.clear();
   cfg.get_token = nullptr;
@@ -108,7 +108,7 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
     cfg.base_url = chatgpt_base_url();
     cfg.get_token = chatgpt_token;
     if (!chatgpt_signed_in()) {
-      error = "not signed in to ChatGPT; run `ax login`";
+      error = "not signed in to ChatGPT; run `gx login`";
       return false;
     }
     return true;

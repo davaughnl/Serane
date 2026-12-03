@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #if defined(__APPLE__)
+#include <mach-o/dyld.h>
 #include <spawn.h>
 #include <sys/event.h>
 #elif defined(__linux__)
@@ -97,10 +98,10 @@ bool make_pipe(int fds[2]) {
 }
 
 // Providers' keys that child processes don't get: all but those the user names in
-// $AX_PASS_KEYS, separated by commas or spaces.
+// $GX_PASS_KEYS, separated by commas or spaces.
 std::vector<std::string> withheld_keys() {
   std::vector<std::string> keys = provider_keys();
-  const char* allowed = std::getenv("AX_PASS_KEYS");
+  const char* allowed = std::getenv("GX_PASS_KEYS");
   const std::string list = allowed ? allowed : "";
   for (size_t pos = 0; (pos = list.find_first_not_of(", \t", pos)) != std::string::npos;) {
     const size_t end = std::min(list.find_first_of(", \t", pos), list.size());
@@ -115,6 +116,7 @@ std::vector<std::string> build_env(const EnvList& extra, bool keep_keys) {
   std::vector<std::string> envs;
   for (char** e = environ; e && *e; ++e) {
     std::string kv = *e;
+    if (kv.rfind("GX_CALLS=", 0) == 0) continue;  // it was for this process; see calls.hpp
     if (std::find(withheld.begin(), withheld.end(), kv.substr(0, kv.find('='))) != withheld.end()) continue;
     bool overridden = false;
     for (const auto& [k, v] : extra)
@@ -123,6 +125,17 @@ std::vector<std::string> build_env(const EnvList& extra, bool keep_keys) {
   }
   for (const auto& [k, v] : extra) envs.push_back(k + "=" + v);
   return envs;
+}
+
+std::string own_path() {
+  char buf[4096];
+#if defined(__APPLE__)
+  uint32_t size = sizeof buf;
+  return _NSGetExecutablePath(buf, &size) == 0 ? buf : "";
+#else
+  const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf);
+  return n > 0 && static_cast<size_t>(n) < sizeof buf ? std::string(buf, static_cast<size_t>(n)) : "";
+#endif
 }
 
 pid_t spawn_child(const SpawnSpec& spec, std::string& error) {

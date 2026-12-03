@@ -1,4 +1,4 @@
-# ax — spec and roadmap
+# gx — spec and roadmap
 
 The goal: the most capable coding-agent harness you can fit in one small native binary.
 Everything Claude Code, Codex, fx and opencode do that matters, at a fraction of the
@@ -14,7 +14,7 @@ inside each phase; phases are roughly in build order.
 | Metric | Budget | Today |
 |---|---|---|
 | Binary size, stripped, macOS arm64 | **< 3 MB** (stretch: < 1 MB) | ~1.32 MB |
-| Cold start (`ax --version`) | < 5 ms | ~2.4 ms |
+| Cold start (`gx --version`) | < 5 ms | ~2.4 ms |
 | Peak RSS, 50-turn session | < 20 MB | ~8.5 MB (short session) |
 | Runtime dependencies | libcurl + libc++ only | ✓ |
 | Idle CPU while waiting on the model | 0% (no polling loops) | ✓ |
@@ -28,11 +28,11 @@ Rules that follow from the budgets:
 
 ---
 
-## What makes ax different: the harness tells the model what happened
+## What makes gx different: the harness tells the model what happened
 
 Other harnesses act and then make the model look around to find out what happened: re-read files, re-run
-builds, scroll through logs, retry. ax watches the workspace natively and puts the answer in the tool result,
-so the model spends fewer turns and tokens. This, not feature count, is ax's pitch.
+builds, scroll through logs, retry. gx watches the workspace natively and puts the answer in the tool result,
+so the model spends fewer turns and tokens. This, not feature count, is gx's pitch.
 
 Rules for everything in this section:
 - **Append only.** Notes are added to the tool result being returned; history is never rewritten, so the
@@ -40,10 +40,10 @@ Rules for everything in this section:
 - **Short and factual.** Every note is capped in size and quotes real paths, lines and output.
 - **Never on the critical path by surprise.** Deterministic code first; anything slow is bounded by a timeout.
 - **Nothing the workspace supplies may run.** Automatic checks only *parse* code. Compiler flags from project
-  files go through an exact allowlist (no `@file` values), file paths can't be read as options, and ax's own
+  files go through an exact allowlist (no `@file` values), file paths can't be read as options, and gx's own
   git calls switch off fsmonitor, hooks, index writes and network. Checkers come from the user's `PATH`.
   Each known way around this has a regression test (`test_feedback_safety`).
-- **Claim only what was checked.** Notes say what ax compared; when it can't compare, it makes no claim.
+- **Claim only what was checked.** Notes say what gx compared; when it can't compare, it makes no claim.
 - `--no-feedback` turns the notes off. It doesn't turn off the `write_file` guard (Phase 3), which protects data.
 
 ### Feedback layer (deterministic, no model)
@@ -58,7 +58,7 @@ Rules for everything in this section:
       result lists new / modified / deleted files, flagging files the model had read. It says they changed
       *while* the command ran, since the user may be editing too; ignored files are not covered. Commands that
       run back to back in one response, with no approval or other tool between them, share the snapshot between
-      them; the note then says "or just before it". If a file the model read changed in between, ax takes a
+      them; the note then says "or just before it". If a file the model read changed in between, gx takes a
       fresh one. The file
       list is read as a stream (up to 100,000 files, 20,000 outside git). When changes can't be tracked, the
       model is told why, once.
@@ -69,12 +69,12 @@ Rules for everything in this section:
 - [ ] **F4 — Structured build/test output.** Parse `file:line:col: error:` (clang, gcc, rustc, tsc, go) and
       pytest/ctest summaries; show the first N distinct errors (the full log is already saved, see
       Phase 3), and diff against the previous run of the same command ("2 new, 3 fixed").
-- [ ] **F5 — Instant checkpoints.** `clonefile()` (APFS) / reflinks (btrfs, XFS) / copy fallback:
+- [ ] **F5 — Instant checkpoints.** (For undo, see Phase 4. This is about the model trying things out.) `clonefile()` (APFS) / reflinks (btrfs, XFS) / copy fallback:
       `checkpoint` + `rollback` tools for the model, `/rewind` for the user; later, try two approaches in two
       clones and keep the one whose tests pass.
 - [ ] **F6 — Outline reads.** `read_file(outline=true)` returns signatures with line numbers (per-language
       regexes, no tree-sitter), so orienting in a repo costs a fraction of full reads.
-- [ ] **F7 — Record and replay.** `ax --record` saves every request/response as JSONL; `ax replay` runs a
+- [ ] **F7 — Record and replay.** `gx --record` saves every request/response as JSONL; `gx replay` runs a
       recorded session against the mock API. Catches harness regressions. Recorded replies don't react to
       different notes, so replay can't measure turns or tokens saved.
 - [ ] **F8 — Live benchmark.** 10–20 small tasks with a live model, with and without `--no-feedback`, several
@@ -88,7 +88,7 @@ Principle: **the model decides once, code does it every time after.** The sideca
 the deterministic layer then uses; it is not in the loop on every edit.
 
 - [ ] **S1 — Project setup.** On first run in a repo (and when build files change) it reads build and CI
-      files and writes `.ax/checks.json`: per-file check, build, test, and error-line format. F1 and F4 use
+      files and writes `.gx-cli/checks.json`: per-file check, build, test, and error-line format. F1 and F4 use
       it; the user can read and edit it. These commands can run project code, so the user approves the exact
       commands, and again whenever they change; folder trust alone is not enough.
 - [ ] **S2 — Log triage.** When output is large and F4's parsers don't match, it returns the few lines that
@@ -101,7 +101,7 @@ the deterministic layer then uses; it is not in the loop on every edit.
 
 Sidecar rules:
 - **Hints, not instructions:** output goes in a labeled `[sidecar]` block with a hard size cap, and must quote
-  evidence (file:line, log lines). ax checks the quotes exist and drops notes whose quotes don't match.
+  evidence (file:line, log lines). gx checks the quotes exist and drops notes whose quotes don't match.
 - **Never blocks:** it runs alongside the tool; if not done when the tool finishes, the note goes on a later
   result or is dropped.
 - **Event-triggered, not per turn:** new repo, oversized log, repeated failure, risky command. Its cost is
@@ -119,10 +119,10 @@ benchmark shows it helps.
 - [x] Own JSON codec: ordered keys, strict parsing, UTF-8 sanitizing
 - [x] Agent loop: tool use, parallel tool calls answered in one message, retries with backoff. A reply that is
       cut off partway is thrown away and requested again: no tool runs until the whole reply is in
-- [x] If the API rejects a request (400 or 413), ax retries without the tool results it hasn't accepted before:
+- [x] If the API rejects a request (400 or 413), gx retries without the tool results it hasn't accepted before:
       first the likely one, then all. If that doesn't help, they are put back. A rejected prompt is removed.
       MCP images are checked first, and the API gets their real type
-- [x] ax's notes and instruction files come in `<ax-note CODE>` and `<ax-instructions CODE>` tags. CODE is random
+- [x] gx's notes and instruction files come in `<ax-note CODE>` and `<ax-instructions CODE>` tags. CODE is random
       for each session, named in the system prompt, hidden from the user and removed from tool output. Not
       `role: "system"` messages: notes quote file names and output, which shouldn't get that authority, and
       a user message can't come right after one
@@ -132,7 +132,7 @@ benchmark shows it helps.
       that may have changed something
 - [x] Tools: `read_file`, `write_file`, `edit_file`, `bash`, `process` (see Phase 3)
 - [x] Approvals (yes / always / no / feedback), `--yolo`
-- [x] Approvals show the whole command, diff or MCP input, in the terminal, to ACP clients and for `ax -a`
+- [x] Approvals show the whole command, diff or MCP input, in the terminal, to ACP clients and for `gx -a`
       agents. Terminal output makes control characters and invisible or direction-changing Unicode visible,
       so text can't disguise itself.
 - [x] Approval safety: typed-ahead and pasted input is flushed before every prompt, Enter alone never
@@ -143,7 +143,7 @@ benchmark shows it helps.
       macOS, pidfd on Linux, short backoff polling where neither works) instead of sleeping between checks
 - [x] Multi-line paste stays one prompt
 - [x] Ctrl-C interrupts streams and commands
-- [x] One-shot mode (`ax "prompt"`) and interactive REPL. One-shot exits 0 only when the turn finished (`end_turn`), 130 if
+- [x] One-shot mode (`gx "prompt"`) and interactive REPL. One-shot exits 0 only when the turn finished (`end_turn`), 130 if
       interrupted, otherwise 1; `--max-turns` limits model requests per prompt
 - [x] Unit tests and CLI end-to-end tests against a mock API (`cli_test.py`), both in CTest; ASan/UBSan build.
       The other scripts in `tests/e2e` are run by hand.
@@ -151,7 +151,7 @@ benchmark shows it helps.
 ## Phase 1 — protocols: MCP + ACP  (core done; remaining items below)
 
 ### MCP client
-- [x] Config: `.mcp.json` (project), `~/.ax/mcp.json` (user); `{"mcpServers": {...}}`, VS Code
+- [x] Config: `.mcp.json` (project), `~/.gx-cli/mcp.json` (user); `{"mcpServers": {...}}`, VS Code
       `{"servers": {...}}` also accepted; `${VAR}` expansion in env/headers
 - [x] stdio transport: newline-delimited JSON-RPC, stderr captured, SIGTERM→SIGKILL shutdown
 - [x] Dual-era lifecycle: probe `server/discover` (2026-07-28, `_meta` on every request),
@@ -161,13 +161,31 @@ benchmark shows it helps.
 - [x] `tools/list` with pagination → tools named `mcp__<server>__<tool>`; `tools/call`
       with text/image/resource content, `structuredContent`, `isError`
 - [x] HTTP requests have time limits too (30 s to connect, 10 min for a call). Ctrl-C works while servers connect,
-      and ax says which ones failed and carries on without them
-- [x] Servers connect in parallel in the background; the tool list is fixed before the
-      first request so the prompt cache stays valid
+      and gx says which ones failed and carries on without them
+- [x] Servers connect in parallel in the background
 - [x] Approval required unless the tool is annotated `readOnlyHint`
+- [x] The gx app has one tool, `gx_use_tool`, for everything from screenshots to `terminal_run`. `gx_tool` gets the real
+      one, and an unclear or repeated `name` counts as none. Only a fixed list on the `gx-browser` server runs without
+      asking (`gx_tool_only_reads`). On any server, "always" depends on the real tool (`always_key`), so it can't go
+      from the browser to running commands. Tools it doesn't know are remembered only as exact calls.
 - [ ] `/mcp` command: list servers, status, tools, stderr tail; reconnect
-- [ ] Deferred tool loading (fx-style "toolbox"): only names + one-line descriptions in the
-      prompt, schemas loaded on demand — keeps huge MCP servers cheap
+- [x] Tools on demand (`mcp_catalog.cpp`): MCP tools aren't in `tools`. One tool that never changes, `mcp`, has the actions
+      search, describe and call.
+      - `unwrap_mcp` turns a call into the real tool and its input before anything else sees it: approval, "always", undo,
+        crash records, what the user and editors see, and `/show`. It only accepts names that start with `mcp__`.
+      - A list of servers goes before the first prompt, in `<ax-tools CODE>` tags, because servers write the text: it
+        is data, unlike `<ax-note>`. It fits a budget: first the names of all the tools, then what they do, then
+        full definitions, smaller servers first. It is sent again if a server connects or fails, after compaction and on resuming.
+      - A call only runs if the model has seen the tool's current definition in the context it has now. Definitions in results
+        that it hasn't replied to don't count, so describing and calling in one reply isn't enough. Otherwise it gets
+        the definition. Missing required inputs, and ones that aren't allowed, are refused before asking the user.
+      - The first request waits at most 1 s for servers. Searching all servers waits up to 15 s; one server, or a call to its
+        tool, waits until it connects or fails. Ctrl-C and sending a message now end any wait.
+      - Server ids are decided before any connect and never have `__` in them, so a name can't mean the tools of two
+        servers, whichever connects first. Long or repeated tool names end in a hash.
+      - Conversations saved with MCP tools in `tools` keep using those, with the rules under Phase 2. So do ones that
+        started without any MCP server, so they can't use any.
+      - `mcp_test.py` checks this.
 - [ ] OAuth 2.1 for HTTP servers: protected-resource metadata, PKCE (S256), RFC 8707
       `resource`, client ID metadata documents → pre-registered → DCR, token storage
 - [ ] `InputRequiredResult` (modern) / server requests (legacy): elicitation (form) and roots
@@ -175,9 +193,9 @@ benchmark shows it helps.
 - [ ] `notifications/tools/list_changed` → refresh at the next turn boundary
 - [ ] Progress notifications, request timeouts with `notifications/cancelled`
 
-### ACP agent (`ax acp`) — run ax inside Zed, gx, and other ACP clients
+### ACP agent (`gx acp`) — run gx inside Zed, the gx app, and other ACP clients
 - [x] stdio JSON-RPC, protocol version 1, `initialize` with agentInfo and capabilities
-- [x] `session/new` (cwd, `mcpServers` from the client merged with ax config)
+- [x] `session/new` (cwd, `mcpServers` from the client merged with gx config)
 - [x] `session/prompt` streaming `agent_message_chunk`, `agent_thought_chunk`,
       `tool_call` / `tool_call_update` (kind, status, rawInput, diff content, locations),
       `usage_update`; stop reasons `end_turn`, `max_tokens`, `refusal`, `cancelled`
@@ -191,26 +209,26 @@ benchmark shows it helps.
 - [ ] `plan` updates from a todo tool; `available_commands_update` for slash commands
 - [ ] Images in prompts (`promptCapabilities.image`)
 
-### ACP client (`ax -a <agent>`) — drive subscription-backed agents from ax's terminal UI
+### ACP client (`gx -a <agent>`) — drive subscription-backed agents from gx's terminal UI
 - [x] Built-in launchers: `claude` (claude-agent-acp), `codex` (codex-acp), `gemini`
       (`gemini --acp`), `fx` (`fx acp`), `opencode` (`opencode acp`); falls back to `npx -y`
       (handshake verified against real fx 0.0.18 and OpenCode 2.3.2)
-- [x] User agents from `~/.ax/agents.json` and `~/.gx/agents.json` (same format)
+- [x] User agents from `~/.gx-cli/agents.json` and `~/.gx/agents.json` (same format)
 - [x] Render message/thought chunks, tool calls with status, plans, usage
 - [x] Permission prompts with the agent's options, showing the command (`rawInput`) and diff (`content`)
 - [x] Sign-in offered when `session/new` *or* a prompt reports auth required (Claude Code reports an
       expired login only at prompt time); verified end to end with real Codex 2.12.1
 - [x] Auth: terminal auth methods run interactively, `authenticate` for agent methods
 - [x] Serve `fs/read_text_file` / `fs/write_text_file`
-- [x] Pass ax's MCP servers through `session/new`
+- [x] Pass gx's MCP servers through `session/new`
 - [ ] Serve `terminal/*`
 - [ ] Mode / model switching via config options (`/mode`, `/model`)
 - [ ] Session list / resume
 
 ## Phase 2 — sessions, context, speed proofs  ← next
 
-- [x] Session persistence: append-only JSONL per session in `~/.ax/sessions/` (folder 0700, files 0600); `ax -c`
-      (continue last in this folder), `ax -r` (pick), `--session <id>`, `--no-save`. The format is in `session.hpp`
+- [x] Session persistence: append-only JSONL per session in `~/.gx-cli/sessions/` (folder 0700, files 0600); `gx -c`
+      (continue last in this folder), `gx -r` (pick), `--session <id>`, `--no-save`. The format is in `session.hpp`
       - Every change to the history (prompts, replies, compaction, undone turns, replaced results) is a `splice` record,
         made by `Agent::change()`, so loading can't bring back what was removed. Tool results are the one exception:
         they are saved one by one, and a `results` record makes them a message.
@@ -221,21 +239,21 @@ benchmark shows it helps.
         with a result keep it, started ones have an unknown outcome, and the others didn't run. None is run again.
       - A half-written last record is cut off. Any other damage, or another version, is an error. Tests cut a
         conversation off after every record and partway through each one.
-      - If saving fails, the file is renamed to `.incomplete`, which works on a full disk, and ax carries on without
+      - If saving fails, the file is renamed to `.incomplete`, which works on a full disk, and gx carries on without
         saving. Resuming tells the model that part is missing, and then any call without a result is unknown.
-      - `flock` keeps a session open in one ax at a time. Sessions stay with their folder and provider: the prompt
+      - `flock` keeps a session open in one gx at a time. Sessions stay with their folder and provider: the prompt
         names the folder, and histories differ between APIs.
       - After resuming, approvals, processes and the files that count as read start afresh, but process numbers aren't
         reused. A note gives the date and says all this, and instructions are sent again.
-- [x] Chat history: `ax sessions`, `/history` and `/show`. Records mark where turns start and which are undone, so a
-      chat can be rebuilt in full after compaction. Tool output is shown as a short preview, and ax's notes and tag
-      codes are left out. Reading one takes no lock, so it works while another ax has it open
+- [x] Chat history: `gx sessions`, `/history` and `/show`. Records mark where turns start and which are undone, so a
+      chat can be rebuilt in full after compaction. Tool output is shown as a short preview, and gx's notes and tag
+      codes are left out. Reading one takes no lock, so it works while another gx has it open
 - [x] Switching: `/resume`. The other conversation is opened first, so a failure changes nothing. Then a new `Agent`
       takes over: processes stop, and approvals and unsent attachments are dropped
 - [x] Forking: `--fork [--at n]` and `/fork [n]`. The records up to the end of that turn are copied byte for byte, so
       the prompt, tools and thinking stay valid, and a fork from before a compaction has the full history. The folder,
       provider and sign-in are checked first, and the copy is checked before it gets its name, so a failure leaves
-      nothing behind. A turn in progress in another ax can't be copied, but earlier ones can
+      nothing behind. A turn in progress in another gx can't be copied, but earlier ones can
 - [x] Attaching past chats: `--attach` and `/attach`, with optional turns. They go in an `<ax-note>` (so this works
       in sessions with older system prompts) that says they are background, not instructions. Tool output is left
       out: it can be long, out of date, or written by someone else. So are notes, so attached chats don't nest. They
@@ -244,27 +262,50 @@ benchmark shows it helps.
 - [ ] Undo file changes when forking (needs F5 checkpoints)
 - [ ] Delete old sessions: a command, and a limit on age or size
 - [x] Context management: on-demand compaction only (beta `compact-2026-09-04`), since threshold compaction can't
-      run once the history has an on-demand summary. At about 150K tokens, or if a request turns out to be too
-      long, ax summarizes everything before the model's latest reply. That is exactly what an earlier request
-      sent, so it fits, and thinking in the kept messages stays valid. If it fails, ax carries on and tries
+      run once the history has an on-demand summary. At about 150K tokens (or 85% of the model's context window if that
+      is less: from `GX_CONTEXT_WINDOW`, or learned from a "too long" error that states it, until the model changes),
+      or if a request turns out to be too
+      long, gx summarizes everything before the model's latest reply. That is exactly what an earlier request
+      sent, so it fits, and thinking in the kept messages stays valid. If it fails, gx carries on and tries
       again 50K tokens later. `/compact` (also in ACP) summarizes everything. `--no-compact` turns off automatic
       compaction. Token totals include summaries (`usage.iterations`) and replies that were cut off
-- [ ] Configurable compaction trigger
+- [x] Compaction trigger follows the context window (`GX_CONTEXT_WINDOW`, or learned from errors)
+- [x] Prompt caching per provider and model from a catalog (`catalog.cpp`): how it's asked for, `GX_CACHE_RETENTION`
+      (short, long, none; a refused long lifetime is dropped for that model), prices and lifetimes for warming, effort
+      changes in the conversation, and context windows
+- [x] Effort changes as conversation messages where the model takes them (Anthropic's per-message effort, OpenAI's
+      `configuration_update`), so the request's effort and the cache stay: the history's first effort is saved with
+      its splice records (`base_effort`), and a prompt sent at another effort carries `effort`, sent before it
+- [x] Idle cache warming for Claude (`GX_CACHE_WARMING`): after a turn, the last request again with `max_tokens: 0`
+      and no streaming at 90% of the entry's lifetime, for 30 minutes, while 15% of a miss's extra cost is at least
+      $0.05 more than the refresh. Stops before anything else uses the history or the API
+- [x] Folding older tool results (`GX_FOLD_RESULTS`, `src/fold.cpp`, after caveman's aged-output compaction): the
+      last 4 results and those under 1,000 bytes stay. Others keep their first 2 and last 3 lines and up to 16
+      error, warning or test-total lines, with the original in an uncounted `Processes::keep` file; `read_file`
+      results become a note and that file's reads are forgotten, so it can be read again in full. gx notes are
+      dropped, instructions kept whole. Done with splice records, before compaction is checked, when the cache is
+      cold (expired, `none`, or already broken) and it saves 2,500+ tokens, or when warm with 12+ candidates,
+      10,000+ tokens and 18 requests since the last fold, if read × saved × clamp(0.35 × requests, 8, 20) >
+      1.6 × (write − read) × the tokens from the first folded message on
+- [x] A repeated `read_file` of unchanged lines sends only gx's "Not shown again" note, not the lines as well
+      (`Feedback::repeated`). A read such a note points back at isn't folded, and after compaction a kept note
+      says the lines were summarized and to read them again
 - [x] Large command output is saved to a file, with a preview and its path in the result (see Phase 3).
-      Not done for MCP results
-- [x] Project instructions: `~/.ax/AGENTS.md`, then `AGENTS.md` (or `CLAUDE.md` in a folder without one) from
+      Long MCP results are saved too (`Processes::keep`). The limit is for all of a result's text blocks together, and
+      they are saved as one file, so a result can't push out its own files
+- [x] Project instructions: `~/.gx-cli/AGENTS.md`, then `AGENTS.md` (or `CLAUDE.md` in a folder without one) from
       the repository root down to cwd, sent before the first prompt and again after compaction, which drops
       them. Deeper ones go with the first `read_file` / `write_file` / `edit_file` result from their folder
       (not with bash). They are only added to new messages, so the cached history never changes. Limits: 32 KB
       per file, about 64 KB per message. Because they are sent without asking, project files that lead outside
       the project, to secrets or to something other than a regular file are skipped with a warning, and a
       parent `.git` owned by another user isn't trusted. `--no-instructions` turns this off.
-- [ ] Config file `~/.ax/config.json` + project `.ax/config.json` (model, effort, permissions,
+- [ ] Config file `~/.gx-cli/config.json` + project `.gx-cli/config.json` (model, effort, permissions,
       hooks); project config cannot widen permissions
 - [ ] Benchmarks in-repo (`bench/`): startup, RSS over a scripted session, first-token
       latency vs. curl baseline, request-body size per turn; CI gate on the budgets above
-- [ ] `ax doctor`: auth, connectivity, MCP servers, agents found, sandbox support
-- [ ] `--json` / `--stream-json` output for scripts and CI (`ax exec`)
+- [ ] `gx doctor`: auth, connectivity, MCP servers, agents found, sandbox support
+- [ ] `--json` / `--stream-json` output for scripts and CI (`gx exec`)
 - [ ] Cost display per turn and per session (from the models' price table)
 
 ## Phase 3 — tools
@@ -285,28 +326,32 @@ benchmark shows it helps.
       command ends or its wait does; then it keeps running as a numbered process. `process(id, input, wait_ms,
       stop)` returns its new output and status, types into it, or stops it.
       - A thread per command reads its output, so a background job can still write after its shell exits.
-      - Each command gets its own session without ax's terminal, so it can't prompt there. Stopping it finds the
+      - Each command gets its own session without gx's terminal, so it can't prompt there. Stopping it finds the
         jobs in other process groups: SIGTERM, up to 2 s, then SIGKILL. It isn't reaped until its output closes,
         so its pid can't have been reused. Programs that start their own session (daemons) are left alone, and so
         are redirected jobs (`cmd > log &`) whose command has ended.
       - `tty` runs it in a real terminal (`TERM=dumb`, 120x40). Output becomes plain text; there is no terminal
-        emulator, so no full-screen programs. ax refuses lines that the terminal would silently cut short.
-      - Output past 30,000 characters, and all output of processes, is saved in a private temporary folder: the
+        emulator, so no full-screen programs. gx refuses lines that the terminal would silently cut short.
+      - Outside a terminal too, escape sequences go and a line redrawn with `\r` keeps its final state (`\r\n` stays).
+        Three or more identical lines become the line and a count, when that is shorter. Past 10,000 characters the
+        result keeps the first and last 5,000 (the end starting at a line), plus up to 40 distinct lines (2,500
+        characters) from the middle that mention an error, failure, warning, panic, exception or traceback.
+      - Output past 10,000 characters, and all output of processes, is saved in a private temporary folder: the
         first 16 MB, then the most recent 1 MB. Logs are kept for running processes and the last 20 that ended,
         and deleted on exit. Reading them doesn't ask, unless a link leads out of the folder.
       - Starting a terminal and every input need approval and can't be remembered. The approval shows the process,
         the last line it printed, control keys, and whether Enter is pressed. Checking and stopping don't ask.
       - The model hears about a process that ended on the next tool result or prompt, with the end of its output
         if it failed. After compaction or a refused turn it gets the list again.
-      - At most 16 run at once. They stop when ax exits, on `/clear`, and on SIGTERM, SIGHUP (and SIGINT for
-        `ax acp`). Ctrl-C stops the command being run, but only the wait for a process. If ax is killed with
+      - At most 16 run at once. They stop when gx exits, on `/clear`, and on SIGTERM, SIGHUP (and SIGINT for
+        `gx acp`). Ctrl-C stops the command being run, but only the wait for a process. If gx is killed with
         SIGKILL they are left running. `/ps` and `/stop <id>` are for the user.
 - [x] Persistent shell: a `tty` process running `bash` keeps its folder and variables
-- [x] `ax acp` loads the login shell's environment at startup, since apps started from the Dock or a desktop
+- [x] `gx acp` loads the login shell's environment at startup, since apps started from the Dock or a desktop
       have a bare PATH. The shell runs once from the home folder (so no project hooks run) in its own session,
       for at most 5 s, or 2 s more for login files only. The editor's variables win; its own PATH entries
       come first, then the shell's. Providers' keys and addresses are all taken or all left, so a key from the editor
-      can't be sent to an address from a startup file. If the shell doesn't answer, ax warns and continues.
+      can't be sent to an address from a startup file. If the shell doesn't answer, gx warns and continues.
 - [ ] `web_fetch` / `web_search` (server tools `web_fetch_20260209`, `web_search_20260209`)
 - [ ] `todo` tool (plan list rendered in the UI and sent as ACP `plan`)
 - [ ] `ask_user` tool (multiple-choice questions to the user)
@@ -319,52 +364,102 @@ benchmark shows it helps.
 - [ ] Sandboxed `bash`: Seatbelt profiles on macOS (`sandbox-exec`), Landlock + seccomp on
       Linux; modes `read-only`, `workspace-write`, `full-access`; network on/off
 - [x] Read-only bash allowlist runs without approval (ls, rg, grep, find without -exec/-delete, git
-      status/diff/log/show, ...), quote-aware: anything with `;` `&` `>` `<` `` ` `` `$(` or newlines asks, as
-      do unquoted `$` / `{` and programs outside `/bin` and `/usr/bin` when given by path (`./ls`)
+      status/diff/log/show, ...), quote-aware. `split_commands` splits at `|` `||` `&&` `;` and newlines, and every
+      part must be read-only. Background `&`, `<`, `` ` ``, `$(`, unquoted backslashes, newlines in quotes and
+      redirections other than to `/dev/null` or between stdout and stderr ask, as do unquoted `$` / `{` and programs outside `/bin` and `/usr/bin` when given by path (`./ls`)
 - [x] Options are allowlisted per program (`safe_options` in `tools.cpp`): an unknown option asks, so
       `sort -o`, `uniq in out`, `rg --pre`, `fd -x` and the like always do. So do unquoted globs that could
       expand to an option (`rg foo *`; `src/*.cpp` is fine, except for git and uniq, where any unquoted glob
       asks), variables in double quotes, and unquoted non-ASCII text. `ag` and `shasum` always ask. Programs
       are still found on the user's `PATH`, which is trusted. To add an option, show on macOS and Linux that
       it can't write or run anything, and add a test to `test_read_only_options`.
+- [x] `sed` runs only with scripts of line numbers, `$` or plain `/patterns/` and the commands `p`, `d`, `q` and `=`
+      (`sed_only_prints`): others can write files or run programs. `cd` runs only to the workspace's absolute path,
+      so later relative paths are checked against the right folder. Tests: `test_read_only_chains`.
 - [x] git runs unprompted only when the repository's config has nothing but known-harmless keys (filters,
       textconv etc. run programs even for `git status`) and there are no submodules; read-only commands also
       run with fsmonitor, hooks, index writes and network off for git
 - [x] "Always" remembers the exact command, except for `git add …` and `git commit …`. Other programs'
-      arguments can run code (`bash -c`, `npm test --script-shell`, `go test -exec`). Chained commands can't
-      be remembered.
+      arguments can run code (`bash -c`, `npm test --script-shell`, `go test -exec`). Chained commands are
+      always remembered exactly, also ones that start with `git add` or `git commit`.
 - [x] For `write_file` and `edit_file`, "always" covers that tool on ordinary files in the workspace, checked again
       for each call (`ordinary_write`). Links are followed the way the write does (`follow_links`), so a link to a
       missing file can't create one outside. Anything outside, hidden (`.git`, `.mcp.json`, `.vscode` …), secret,
       hard-linked or not a regular file asks, existing or not, with no "always". So does every write if the workspace
-      contains the home folder, or is in a `.git`, `.ax` or `.gx` folder. This isn't a sandbox: another process
+      contains the home folder, or is in a `.git`, `.gx-cli` or `.gx` folder. This isn't a sandbox: another process
       could still change a path between the check and the write.
 - [x] Reading outside the workspace (after following symlinks) or reading a file that usually holds secrets
       (`.env`, keys, `.ssh/` …) asks, for `read_file` and for auto-approved commands that name one; so do
-      `jq` and `ps` forms that can print environment variables. This isn't a sandbox: `grep -r` or `git diff`
+      `jq` and `ps` forms that can print environment variables. Downloaded dependency and toolchain source
+      (`dependency_source`) doesn't ask, unless the file usually holds secrets or a link leads elsewhere; project
+      instructions still can't come from there. This isn't a sandbox: `grep -r` or `git diff`
       can still show a secret file they weren't given by name.
 - [x] Child processes don't get providers' API keys. `spawn_child` removes them unless `keep_keys` is set, so a new
-      launcher is safe by default. Only `ax -a` agents and their sign-in set it. The login shell gets them as explicit
-      `env`, since startup files may check them. The user can name keys to pass on in `AX_PASS_KEYS`, and an MCP
+      launcher is safe by default. Only `gx -a` agents and their sign-in set it. The login shell gets them as explicit
+      `env`, since startup files may check them. The user can name keys to pass on in `GX_PASS_KEYS`, and an MCP
       server's `env` still works. Addresses (`*_BASE_URL`) and other variables are passed on. This isn't a sandbox:
-      commands run as the same user, so they can read files and ax's starting environment (`ps eww` does on macOS; `/proc` is untested).
+      commands run as the same user, so they can read files and gx's starting environment (`ps eww` does on macOS; `/proc` is untested).
 - [ ] Persistent permission rules with wildcards: `bash(git status*)`, `edit(src/**)`, `mcp__github__*`;
       allow / ask / deny; user + session scopes
 - [ ] Auto mode: a cheap reviewer model (e.g. Haiku) classifies risky actions, with quoted
       evidence checked against the command
 - [ ] Secret scrubbing in tool output; enforce secret-file rules for all commands (needs the sandbox)
-- [ ] Undo: snapshot files before edits (`/undo`, `/rewind` to any turn)
+- [x] Undo (`undo.cpp`): `/undo`, `/redo` and `/restore`, also as `gx undo` etc. and with `gx -a`. Files are saved
+      before each prompt, before and after each call that may change something, and after a turn that leaves processes
+      running. With `gx -a`, only around turns. A save is a commit in a repository of gx's own per project.
+      - The project's repository is only read. Saving uses plumbing (`update-index --stdin` from gx's own list), not
+        `git add`, which fails on repositories inside the project. `info/attributes` overrides every
+        `.gitattributes`, so nothing is converted and no filter runs. Only gx's git configuration is used to save.
+      - git only keeps the executable bit, so unusual permissions are saved with the files (`kMeta`). A file that is put
+        back is never readable by others in the meantime.
+      - Every save lists what it left out. A file missing from a save is only deleted if that save would have had it:
+        a folder that stops being ignored looks new, but its files aren't. Once saved, a file stays saved, even if
+        it is ignored later.
+      - Before anything is put back, the current files are saved, or nothing is done. Each file must still be as it
+        was saved (type, permissions, size, times including ctime, inode) and its parents must be real folders. Removals don't
+        follow links, only empty folders are removed, and a file that has just appeared isn't replaced. There is still a moment between
+        the check and the change.
+      - Undo takes a turn's own saves and puts back the files they changed, unless something else changed them in
+        between or since. Turns with nothing left to undo are skipped. A restore counts as a turn.
+      - Where branches, tags and the stash pointed is saved, to report it. gx doesn't change them.
+      - A project's saves are used by one gx at a time (`flock`). If gx is killed, the next save has what it had done.
+      - On a project with 5,890 files, the first save took about 3 s, and each command that changed files took about 0.1 s more.
+      - Each project's saves note which folders turns that changed files ran in (`from-*`). If a folder's root has changed
+        since, `Undo::elsewhere()` finds the saves with its last turn. It doesn't just look in the folders above, as
+        that could undo another project's turn.
+      - Variables such as `GIT_DIR` and `GIT_WORK_TREE` are unset to find and list the project, so they can't make gx
+        save another one. A repository that is only found through them isn't used: its ignore rules and refs aren't read.
+      - On disks that ignore case (checked on macOS), files are saved under their names on disk, because git goes on
+        listing an old name if only its case has changed. Only ASCII letters are compared.
+      - `undo_test.py` checks this.
+- [x] Undo: saves are packed and limited (30 days, 1 GB per project, 5 GB in all; `GX_UNDO_DAYS` and `GX_UNDO_GB`)
+      - After a turn that changed files, `Undo::tidy()` checks whether cleaning up is due: once a day, over 50 MB or 2,000 unpacked
+        objects, or over the limit. It then runs `gx undo-cleanup` in its own session, so it outlives gx.
+      - Dropping the oldest saves writes git's `shallow` file. No commit is rewritten, so ids stay the same. Nothing is deleted until
+        git lists exactly the saves that should be left; if not, the cut is taken back. `Undo::cuts()` never
+        splits a turn, or a turn from its undo or redo. How much a cut leaves is measured first, without making it.
+      - `git gc --prune=now` deletes anything no save needs, so it must never run while something is being saved. It has the lock's
+        open file as its input, so it keeps the lock even if gx is killed. There is no commit-graph, as it would
+        still list the dropped saves.
+      - Cleaning up stops within about 50 ms when another gx wants the lock (`wanted`). Turns that follow closely
+        could stop it every time, so at twice the limit it has to finish. If the latest 5 alone are over the
+        limit, it isn't tried again until they have grown by a quarter.
+      - Another project's saves are only deleted with their lock. They are renamed first, so half of them is never
+        used, and whoever gets the lock checks that it is still the one in the folder.
+- [ ] Undo: save ignored folders that aren't dependencies or build output
+- [ ] Saved conversations have no limit yet (see Phase 2)
+- [ ] Undo: rewind the conversation together with the files
 
 ## Phase 5 — extensibility
 
 - [ ] Hooks: `pre_tool`, `post_tool`, `user_prompt`, `stop`, `session_start` — shell commands
       with JSON on stdin, can block or rewrite
-- [ ] Skills: `SKILL.md` folders from `.ax/skills`, `~/.ax/skills`, `.claude/skills`,
+- [ ] Skills: `SKILL.md` folders from `.gx-cli/skills`, `~/.gx-cli/skills`, `.claude/skills`,
       `.agents/skills`; only name + description in context, body loaded on use
-- [ ] Custom slash commands from Markdown files (`.ax/commands/*.md`) with arguments
+- [ ] Custom slash commands from Markdown files (`.gx-cli/commands/*.md`) with arguments
 - [ ] Subagents: `task` tool that runs a child agent with its own context and a tool subset,
-      in parallel; named profiles (`.ax/agents/*.md`)
-- [ ] MCP server mode (`ax mcp`): expose ax's tools to other agents
+      in parallel; named profiles (`.gx-cli/agents/*.md`)
+- [ ] MCP server mode (`gx mcp`): expose gx's tools to other agents
 - [ ] Library build (`libax`): C API for embedding the agent core
 
 ## Phase 6 — terminal UX
@@ -374,7 +469,22 @@ benchmark shows it helps.
 - [ ] Markdown rendering in the terminal: code blocks with syntax colors, lists, tables
 - [ ] Diff rendering for edits (colored, side-by-side when wide)
 - [ ] Status line: model, effort, context %, cost, cwd, git branch
-- [ ] Message queueing while a turn runs; Esc to interrupt, double-Esc to rewind
+- [x] Messages while a turn runs (`composer.cpp`), in gx and `gx -a`: Enter queues, Ctrl-S sends now, Up takes back.
+      - Messages join the history only when every tool call has a result, as their own user message (kind `message`),
+        and only before a request. If the API rejects one, it is removed. After the last reply they are the next prompt.
+        Commands wait for the turn to end, and messages queued after one stay behind it.
+      - Sending now (`Frontend::send_now`) is separate from cancelling, which kills commands. It interrupts a reply or
+        a retry, but not compaction. The unfinished reply can't be kept (its thinking is unsigned), so a note says what
+        the user had seen. Commands become processes, calls that haven't started don't run, and others finish first.
+      - Only a turn that ends normally, or one that was cut short to send now, sends the queue. Otherwise it goes back
+        in the box. A draft stays there when a turn ends. The queue is only in memory until it is sent.
+      - The box is below a scroll region, so output, scrollback and selection work as usual. Its thread is the only
+        reader of stdin, and is stopped before an approval is shown. With `gx -a`, once a turn is cancelled, every
+        approval the agent asks for is answered `cancelled`. Ctrl-Z, SIGTERM and SIGHUP put the terminal back.
+      - Its editor only types at the end. The full line editor should replace it, and the prompt between turns.
+      - `queue_test.py` checks this on an emulated terminal, including what is shown.
+- [ ] Esc to interrupt, double-Esc to rewind
+- [ ] Interrupting a reply can take a second, because libcurl only checks that often while no data arrives
 - [ ] Notifications on turn end (terminal bell / OSC 9 / OSC 777)
 - [ ] Themes respecting `NO_COLOR`, light/dark detection
 
@@ -389,16 +499,16 @@ benchmark shows it helps.
       are sent with `strict: false`, so optional fields stay optional
 - [x] Compaction on these providers: the model writes the summary as an ordinary reply that isn't shown, and it goes
       first in the history as an `<ax-note>`. Otherwise it works as it does for Claude
-- [x] Choosing a provider (`provider.cpp`): `-p`, `AX_PROVIDER`, Anthropic if it has a key, or the only one set up.
-      ax never guesses between several. `ax models` lists a provider's models
+- [x] Choosing a provider (`provider.cpp`): `-p`, `GX_PROVIDER`, Anthropic if it has a key, or the only one set up.
+      gx never guesses between several. `gx models` lists a provider's models
 - [x] Sign in with ChatGPT (`chatgpt.cpp`), as documented at developers.openai.com/siwc/token-sharing-open-source:
       a public client registered at the first sign-in, PKCE, a callback on 127.0.0.1 checked against `state`, and
       the ID token's signature (RS256, against OpenAI's keys), issuer, audience, nonce and expiry. The session is
       saved atomically, mode 0600. Refresh tokens work once, so refreshing holds a file lock. Nothing is kept unless
-      the user allowed plan use. `AX_TEST_CHATGPT` replaces OpenAI's server in tests, and only with 127.0.0.1
+      the user allowed plan use. `GX_TEST_CHATGPT` replaces OpenAI's server in tests, and only with 127.0.0.1
 - [x] `provider_test.py` covers this against mock servers, with real RSA signatures (it needs `openssl`)
-- [ ] Try `ax login` and each provider's API for real. So far only the model lists and starting `ax -a grok` and
-      `ax -a opencode` have been
+- [ ] Try `gx login` and each provider's API for real. So far only the model lists and starting `gx -a grok` and
+      `gx -a opencode` have been
 - [ ] Chat Completions API, for servers that have nothing else
 - [ ] Linux static build (musl + mbedTLS or BearSSL) for a single portable binary
 - [ ] Release pipeline: universal macOS binary, Linux x86_64/arm64, Homebrew tap, install script

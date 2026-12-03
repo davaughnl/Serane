@@ -73,10 +73,15 @@ class Feedback {
   void after(const std::string& name, const json::Value& input, ToolResult& result,
              const std::atomic<bool>* cancel, bool notes = true);
 
+  // The last after() replaced a read_file result with "Not shown again": the caller must drop the tool's own
+  // output too, if it kept that apart.
+  bool repeated() const { return repeated_; }
+
   void clear();  // forget reads (new conversation)
   // The model can no longer see what it read (the conversation was compacted or cut back), so
   // write_file needs it read again. Changes to those files are still reported.
   void forget_content();
+  void forget_content(const std::string& abs_path);  // just this file's
 
  private:
   std::string rel(const std::string& abs) const;
@@ -99,6 +104,8 @@ class Feedback {
   FileStamp read_stamp_;         // taken before a read_file, so a change during it isn't missed
   std::string reported_problem_;  // why changes can't be tracked, as last told to the model
   std::vector<std::string> pending_stale_;
+  bool repeated_ = false;
+  std::string not_shown_;  // the last read that wasn't shown because it was already, as path:first-last
 };
 
 }  // namespace ax

@@ -1,0 +1,3 @@
+- Use extendable and scalable architecture.
+- Ask before keeping backward compatibility (mostly not needed).
+- No file in the codebase should be larger than 700 lines (files older than this AGENTS.md file are exceptions)

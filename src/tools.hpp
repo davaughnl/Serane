@@ -18,6 +18,7 @@ struct ToolResult {
   json::Value content;  // optional rich content (array of API blocks); overrides text
   // read_file: the lines it shows, how many the file has, and the first one that was too long to show in full.
   long first_line = 0, last_line = 0, total_lines = 0, cut_line = 0;
+  std::string verification;  // command feedback, separate from untrusted raw output
 };
 
 class Processes;
@@ -26,10 +27,17 @@ struct ToolContext {
   std::string cwd;  // absolute working directory for relative paths and commands
   const std::atomic<bool>* cancel = nullptr;
   Processes* processes = nullptr;  // without it, nothing bash starts outlives the call
+  // Set when the user has sent a message: stop waiting for commands, but leave them running.
+  const std::atomic<bool>* stop_waiting = nullptr;
+  // Makes the MCP calls that a command asks for while bash waits for it; see calls.hpp. Optional.
+  std::function<json::Value(const json::Value& call)> on_call;
+  bool verification = false;
+  bool tool_previews = false;
 };
 
 // Runs argv (no shell) with stdin from /dev/null and stdout+stderr captured
-// together, in its own process group; killed on timeout or cancel.
+// together, in its own process group; killed on timeout or cancel. stdin_fd and stderr_fd, if given,
+// are used for those instead.
 // With more output than the capture limit, the start and end are kept.
 struct ProcResult {
   std::string output;
@@ -42,13 +50,23 @@ struct ProcResult {
 using OutputSink = std::function<bool(std::string_view)>;
 ProcResult run_process(const std::vector<std::string>& argv, const std::string& cwd, long timeout_ms,
                        const std::atomic<bool>* cancel = nullptr, const EnvList& env = {},
-                       const OutputSink& sink = {}, bool new_session = false);
+                       const OutputSink& sink = {}, bool new_session = false, int stdin_fd = -1,
+                       int stderr_fd = -1);
 
 // Environment for git commands that run without approval: no fsmonitor, hooks,
 // index writes or network, whatever the repository's own config says.
 EnvList git_safe_env();
 
 json::Value tool_definitions();
+// The one tool for finding and calling MCP tools; see mcp_catalog.hpp.
+json::Value mcp_tool_definition();
+// If this is a call to an MCP tool through `mcp`, gets that tool and its input. Everything to do with
+// the call (approval, undo, what the user sees) must use those instead.
+bool unwrap_mcp(const std::string& name, const json::Value& input, std::string& tool, json::Value& tool_input);
+// The gx app's tool that a call to its gx_use_tool is for ("" for other tools, or if that isn't clear).
+std::string gx_tool(const std::string& name, const json::Value& input);
+// Whether this call to one of the gx app's tools only looks, so it needs no approval.
+bool gx_tool_only_reads(const std::string& name, const json::Value& input);
 bool is_builtin_tool(const std::string& name);
 // Whether a built-in tool call must be approved. Reads run unprompted inside the
 // workspace, except for files that usually hold secrets.
@@ -61,17 +79,19 @@ bool sensitive_file(const std::string& path, const std::string& cwd);
 // Adds a note after a tool's result.
 void append_note(ToolResult& result, const std::string& note);
 // True for shell commands that only read: a known read-only program (ls, rg,
-// git status, ...) in a plain pipeline with no redirection, chaining or substitution.
+// git status, ...), or several joined by | || && ; or newlines, with no substitution
+// and no redirection except to /dev/null or between stdout and stderr.
 bool is_read_only_command(const std::string& command);
 // Whether a command may run unprompted in cwd: read-only and, if it uses git, the
 // repository's config has only known-harmless keys (filters, textconv and similar
 // settings run programs even for `git status`) and there are no submodules. Commands
-// that name a secret file or a path outside cwd ask. This is not a sandbox: a
+// that name a secret file, or a path outside cwd and downloaded dependencies' source, ask,
+// and so does cd to anywhere but cwd. This is not a sandbox: a
 // recursive search can still read a secret file it isn't given by name.
 bool can_auto_run(const std::string& command, const std::string& cwd, const std::string& log_dir = "");
-// What "always allow" remembers for this call ("" = can't be remembered, e.g. a
-// chained shell command), and how to describe it to the user. For bash that is the
-// exact command, except for `git add` and `git commit`, whose arguments can't name
+// What "always allow" remembers for this call ("" = can't be remembered, e.g. typing
+// into a process), and how to describe it to the user. For the gx app's gx_use_tool it
+// depends on the tool behind it (see gx_tool). For bash it is the exact command, except for `git add` and `git commit`, whose arguments can't name
 // another program to run. For write_file and edit_file it is the tool, but only for
 // ordinary files in cwd: anything outside once links are followed, hidden or secret
 // always asks. So does any file if cwd contains the user's home folder.

@@ -14,6 +14,7 @@ struct Ctx {
   CURL* curl;
   const std::function<void(std::string_view)>* on_data;
   const std::atomic<bool>* cancel;
+  const std::atomic<bool>* cancel_too;  // may be null
   HttpResult* res;
 };
 
@@ -59,7 +60,7 @@ size_t header_cb(char* buf, size_t size, size_t nitems, void* ud) {
 
 int progress_cb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
   auto* c = static_cast<Ctx*>(ud);
-  return c->cancel->load() ? 1 : 0;
+  return c->cancel->load() || (c->cancel_too && c->cancel_too->load()) ? 1 : 0;
 }
 
 }  // namespace
@@ -73,8 +74,9 @@ HttpClient::~HttpClient() {
 HttpResult HttpClient::post_stream(const std::string& url, const std::vector<std::string>& headers,
                                    const std::string& body,
                                    const std::function<void(std::string_view)>& on_data,
-                                   const std::atomic<bool>& cancel, long timeout_ms) {
-  return perform(url, headers, &body, on_data, cancel, timeout_ms);
+                                   const std::atomic<bool>& cancel, long timeout_ms,
+                                   const std::atomic<bool>* cancel_too) {
+  return perform(url, headers, &body, on_data, cancel, timeout_ms, cancel_too);
 }
 
 HttpResult HttpClient::fetch(const std::string& url, std::vector<std::string> headers, const std::string* form,
@@ -92,7 +94,7 @@ HttpResult HttpClient::fetch(const std::string& url, std::vector<std::string> he
 
 HttpResult HttpClient::perform(const std::string& url, const std::vector<std::string>& headers, const std::string* body,
                                const std::function<void(std::string_view)>& on_data, const std::atomic<bool>& cancel,
-                               long timeout_ms) {
+                               long timeout_ms, const std::atomic<bool>* cancel_too) {
   HttpResult res;
   if (!curl_) {
     res.error = "curl_easy_init failed";
@@ -104,7 +106,7 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
   for (const auto& h : headers) hl = curl_slist_append(hl, h.c_str());
   hl = curl_slist_append(hl, "Expect:");  // skip the 100-continue round trip
 
-  Ctx ctx{curl_, &on_data, &cancel, &res};
+  Ctx ctx{curl_, &on_data, &cancel, cancel_too, &res};
   curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl_, CURLOPT_HTTPHEADER, hl);
   if (body) {
@@ -130,7 +132,7 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
   curl_easy_setopt(curl_, CURLOPT_TCP_KEEPALIVE, 1L);
   curl_easy_setopt(curl_, CURLOPT_TCP_NODELAY, 1L);
   curl_easy_setopt(curl_, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(curl_, CURLOPT_USERAGENT, "ax/" AX_VERSION);
+  curl_easy_setopt(curl_, CURLOPT_USERAGENT, "gx/" GX_VERSION);
 
   CURLcode rc = curl_easy_perform(curl_);
   long status = 0;

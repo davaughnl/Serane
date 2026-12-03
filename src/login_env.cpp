@@ -88,7 +88,7 @@ EnvList login_env_changes(const EnvList& login) {
   const std::vector<std::string> api = provider_variables();
   for (const std::string& name : api) have_api = have_api || std::getenv(name.c_str());
   auto is_api = [&](const std::string& name) {
-    return name.rfind("ANTHROPIC_", 0) == 0 || name == "AX_PROVIDER" || std::find(api.begin(), api.end(), name) != api.end();
+    return name.rfind("ANTHROPIC_", 0) == 0 || name == "GX_PROVIDER" || std::find(api.begin(), api.end(), name) != api.end();
   };
   EnvList out;
   for (const auto& [name, value] : login) {

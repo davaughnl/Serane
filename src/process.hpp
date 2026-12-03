@@ -18,6 +18,7 @@
 
 #include "json.hpp"
 #include "tools.hpp"
+#include "verification.hpp"
 
 namespace ax {
 
@@ -28,10 +29,12 @@ class TtyCleaner {
   void feed(std::string_view in, std::string& out);  // adds finished lines to out
   void flush(std::string& out);                      // adds the unfinished line, such as a prompt
   const std::string& line() const { return line_; }
+  void keep_crlf(bool on) { keep_crlf_ = on; }  // keep \r\n line endings as they are
 
  private:
   enum class State { Text, Escape, Charset, Csi, String, StringEscape };
   State state_ = State::Text;
+  bool keep_crlf_ = false;
   bool cr_ = false;  // after \r: the next text replaces the line, unless \n comes first
   std::string line_;
 };
@@ -44,7 +47,8 @@ class Processes {
   Processes& operator=(const Processes&) = delete;
 
   ToolResult run(const json::Value& input, const ToolContext& ctx);                      // bash
-  ToolResult control(const json::Value& input, const std::atomic<bool>* cancel);         // process
+  ToolResult control(const json::Value& input, const std::atomic<bool>* cancel,
+                     const std::atomic<bool>* stop_waiting = nullptr);                  // process
 
   // Why a process call can't work ("" if it can), so the user isn't asked about it.
   std::string refuse(const json::Value& input) const;
@@ -60,6 +64,8 @@ class Processes {
   bool stop(int id);                      // false if there is no such process
   size_t stop_all();                      // also deletes the logs; returns how many were running
   int last_id() const;                    // the last number given out
+  // Saves text for the model to search, as if it were a command's output. Returns its path, or "".
+  std::string keep(const std::string& text, bool counted = true);  // counted: one of the last 20 kept
   void number_after(int id);              // so a number the model has already seen isn't used again
   std::string log_dir() const;            // symlinks resolved; "" until there is a log
 
@@ -74,6 +80,9 @@ class Processes {
   friend void stop_all_processes();
 
   std::shared_ptr<Proc> find(int id) const;
+  std::string verification(Proc& p, bool* recognized = nullptr);  // with p.mu held; report once
+  std::mutex verification_mu_;
+  VerificationHistory verification_history_;
   void retire(const std::shared_ptr<Proc>& p);  // after it has ended
   static void read_output(std::shared_ptr<Proc> p);
   static void stop_procs(const std::vector<std::shared_ptr<Proc>>& procs, int grace_ms);
@@ -82,6 +91,8 @@ class Processes {
   std::shared_ptr<Logs> logs_;
   std::vector<std::shared_ptr<Proc>> procs_;
   std::deque<Ended> ended_;  // the most recent ones; their logs are kept
+  std::deque<std::string> kept_;  // the most recent files from keep()
+  int next_kept_ = 1;
   int next_id_ = 1;
   bool closing_ = false;
   bool announce_ = false;

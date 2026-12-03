@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -10,7 +11,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <vector>
 
+#include "catalog.hpp"
 #include "feedback.hpp"
 #include "http.hpp"
 #include "instructions.hpp"
@@ -19,6 +22,7 @@
 #include "session.hpp"
 #include "stream.hpp"
 #include "tools.hpp"
+#include "undo.hpp"
 
 namespace ax {
 
@@ -40,18 +44,28 @@ struct Config {
   bool show_thinking = true;   // request summarized thinking
   bool fallbacks = true;       // server-side refusal fallbacks
   bool auto_compact = true;    // summarize earlier messages when the context gets large
+  bool tool_previews = false;  // smaller previews for recognized large tool outputs
   bool feedback = true;        // syntax checks, change reports and stale-file notes on tool results
   bool instructions = true;    // load AGENTS.md files
   bool save = false;           // save conversations, so they can be resumed
+  bool undo = true;            // save the project's files around changes, so they can be undone
   bool color = true;
   std::string cwd;             // working directory for tools (defaults to the process cwd)
   std::string base_url = "https://api.anthropic.com";
   std::string api_key;         // x-api-key, or a bearer token for the Responses API
   std::string auth_token;      // Authorization: Bearer (OAuth)
+  std::string usage_log;       // a JSON line per model request is appended here ("" for none)
+  int64_t context_window = 0;  // the model's, in tokens; 0 for the catalog's, or what a "too long" error says
+  // How long the prompt cache should last: "short" (the provider's default), "long" (Anthropic's 1 hour, OpenAI's
+  // 12 or 24 hours, at a higher write price) or "none".
+  std::string cache_retention = "short";
+  bool cache_warming = true;  // while idle, refresh Anthropic's cache before it expires when that pays for itself
+  bool fold_results = true;   // shrink older tool results once the prompt cache makes that pay (see fold.hpp)
 };
 
 struct TurnStats {
   Usage usage;
+  int requests = 0;  // model requests, retries included
   double seconds = 0;
   std::string stop_reason;  // see run_turn
 };
@@ -81,12 +95,22 @@ class Frontend {
     (void)id, (void)name, (void)input, (void)result;
   }
 
+  // What the user has sent since the turn started, to give the model now.
+  virtual std::vector<std::string> take_messages() { return {}; }
+  // Set while the user wants that done without waiting for the reply or command. Null if they can't
+  // ask for it. Unlike cancelling, this never stops anything that is running.
+  virtual const std::atomic<bool>* send_now() const { return nullptr; }
+
   virtual void notice(Level level, const std::string& message) { (void)level, (void)message; }
+  // How many files changed in the turn that is ending, all of which can be undone.
+  virtual void files_changed(size_t files) { (void)files; }
   virtual void turn_end(const TurnStats& stats) { (void)stats; }
 };
 
 // What went wrong, from the body of a failed API request.
 std::string api_error_text(const std::string& body);
+// The context window a "too long" error states, such as "maximum context length is 128000 tokens"; 0 if none.
+int64_t stated_context_limit(const std::string& text);
 
 // Process exit code for a one-shot prompt: 0 only when the turn finished normally.
 int exit_code(const std::string& stop_reason);
@@ -95,6 +119,7 @@ class Agent {
  public:
   // mcp may be null; it is not owned. cancel is polled during streams and tools.
   Agent(Config cfg, Frontend* frontend, McpManager* mcp, std::atomic<bool>* cancel);
+  ~Agent();
 
   // Runs one user turn to completion (possibly many API calls). Returns the stop reason:
   // end_turn | max_tokens | max_turns | refusal | denied | cancelled | error, or another
@@ -120,6 +145,10 @@ class Agent {
   std::string last_reply() const;
   std::string session_id() const { return log_ ? log_->id() : ""; }  // "" if it isn't being saved
 
+  // Tells the model something with the next prompt.
+  void add_note(const std::string& note) { resume_note_ += (resume_note_.empty() ? "" : "\n\n") + note; }
+
+  Undo& undo() { return undo_; }
   Processes& processes() { return processes_; }
   Config& config() { return cfg_; }
   const Usage& totals() const { return totals_; }
@@ -143,6 +172,8 @@ class Agent {
   // Summarizes everything before the model's latest reply. Returns false if it can't.
   bool compact_earlier();
   void compact_if_needed();  // near the limit
+  void fold_old_results();   // when that pays; see fold.hpp
+  int fold_requests_ = -1000;  // requests_ at the last fold
   void forget_context();  // after the model loses sight of earlier messages
   void undo_turn(std::string undone);
   // Replaces `remove` messages from `at` with `add`. The history must only change through this
@@ -150,11 +181,25 @@ class Agent {
   // `more` is added to the record (see session.hpp).
   void change(size_t at, size_t remove, json::Array add, json::Object more = {});
   void push(json::Value message) { change(messages_.size(), 0, {std::move(message)}); }
+  // Adds what the user has sent during the turn to the history, after `note` if there is one.
+  // Returns false if there was nothing.
+  bool add_messages(const std::string& note);
+  bool send_now() const;
+  // Saves the project's files. `what` is what this turn just did, or "" for changes that aren't its own.
+  void save_files(const std::string& what, const std::atomic<bool>* cancel);
   void start_saving(const std::string& title);
   void save(const json::Value& record, bool sync = false);
   void check_saved_tools(const json::Array& mcp_tools);
+  // What there is in MCP servers, for the model, if that has changed since it was told. "" if it hasn't.
+  std::string mcp_news();
+  // Why this can't be done with MCP tools now, or "". For a tool whose definition the model hasn't seen, this gives it.
+  std::string check_mcp(const std::string& name, const json::Value& input);
+  ToolResult find_mcp(const json::Value& input);  // the `mcp` tool, except for calls
+  json::Value call_from_command(const json::Value& call);  // an MCP call that a command asks for; see calls.hpp
+  std::string report_calls();  // what the last command did with MCP tools, for the model
+  void shorten(ToolResult& result);               // saves what is too long
   bool prepare_tools();  // false if cancelled while MCP servers connect
-  std::string build_body(size_t count, bool compact_now);
+  std::string build_body(size_t count, bool compact_now, bool warm = false);
   bool starts_with_summary() const;
   size_t unaccepted() const;  // index of the first message the API hasn't replied to
   bool needs_approval(const std::string& name, const json::Value& input) const;
@@ -176,11 +221,64 @@ class Agent {
   json::Value system_;
   json::Value tools_;  // frozen at the first request so the prompt cache holds
   bool tools_ready_ = false;
+  bool mcp_on_demand_ = false;  // MCP tools are used through `mcp`, and aren't in tools_
+  // What the model knows about them. Definitions in what it hasn't replied to yet don't count,
+  // because calls in the same reply were written before it saw them.
+  struct KnownMcp {
+    static constexpr size_t kNothing = static_cast<size_t>(-1);
+    size_t told = kNothing;  // how many servers had connected or failed at the last mcp_news()
+    std::set<std::string> defined, unread;
+  } known_mcp_;
+  // What the command that is running does with MCP tools. The model is told with its result, since
+  // the command can hide it.
+  struct CommandCalls {
+    std::string id, command;
+    size_t count = 0;
+    bool declined = false;  // the user said no, so nothing more is run
+    std::map<std::string, std::pair<size_t, size_t>> ran;  // tool -> how often, and how many of those failed
+    std::set<std::string> not_run;
+    std::set<std::string> undefined;  // tools that weren't run because the model hasn't seen their definitions
+    std::vector<std::string> changes;  // calls that may have changed something
+  } command_calls_;
+  std::set<std::string> reported_mcp_;  // problems the user has been told about
   json::Array messages_;
   std::set<std::string> always_allow_;
   Usage totals_;
   int64_t context_tokens_ = 0;
+  // Prompt caching, whatever the provider: the prompt tokens of the last request, which the next one should
+  // mostly read from the cache. 0 when the history or the request's settings have changed since.
+  int64_t cache_base_ = 0;
+  std::chrono::steady_clock::time_point cache_time_;  // when it was sent
+  std::string cache_model_, cache_effort_;            // what it was sent with
+  bool cache_warned_ = false;                         // in this turn
+  int requests_ = 0;                                  // made in all, retries included
+  // Records a request's usage (log file, cache check). `ok` if the reply came in whole.
+  void note_usage(const Usage& u, bool compact_now, bool ok, long status, size_t bytes, int64_t elapsed_ms);
+  void check_settings();  // warns if a change to the model or effort will make the next request miss the cache
   int64_t compact_at_ = 0;  // next automatic compaction, in tokens
+  int64_t window_ = 0;      // the model's context window, if known
+  // Where automatic compaction starts: 150K tokens, or less if the model's window is smaller than that leaves room for.
+  int64_t compact_threshold() const;
+  void learn_window(const std::string& error);  // from a "too long" error that states the limit
+  bool long_cache_ = true;  // the long cache lifetime, if asked for; off once the API refuses it
+  ModelInfo info_;           // the catalog's, for info_model_
+  std::string info_model_;
+  std::string retention() const;  // "none", "short" or "long", as this request can have it
+  // The effort the requests of this history are sent with. Where the model takes effort changes in the
+  // conversation, later changes go there (see mark_effort), so the prompt cache isn't restarted.
+  std::string base_effort_;
+  std::string request_effort() const;
+  void mark_effort(json::Value& prompt);  // on a new prompt, if the effort has changed since the last one
+  void append_messages(std::string& out, size_t count) const;  // Messages API, with effort changes
+  // Cache warming: while gx waits for the user, the last request is sent again with no output shortly before
+  // its cache entry expires, while what that saves on average is worth more than it costs (see start_warming).
+  struct Warmer;
+  std::unique_ptr<Warmer> warmer_;
+  std::chrono::steady_clock::time_point request_started_;  // the last request that was answered
+  int64_t last_prompt_ = 0;                                 // and its prompt tokens
+  void start_warming();
+  void stop_warming();  // before anything else uses the history or the API; adds up what warming used
+  void log_usage(const Usage& u, const char* kind, bool ok, long status, size_t bytes, int64_t elapsed_ms);
   std::string code_;     // see tagged()
   std::unique_ptr<SessionLog> log_;
   bool cannot_save_ = false;  // so it isn't tried again, or reported again, in this conversation
@@ -189,6 +287,8 @@ class Agent {
   std::string resume_note_;                    // for the next prompt
   std::map<std::string, std::string> broken_;  // saved MCP tools that can't be called now, and why
   std::string session_;  // identifies the conversation to the provider, for caching. Not a secret, unlike code_
+  bool interrupted_ = false;  // the last request was stopped to send the user's messages
+  std::string partial_;       // the text shown from the current reply
   std::string undone_;   // what the tools did in turns that were removed, for the next prompt
   // To undo the current turn: how many messages came before it, and those messages
   // themselves if they have been summarized since.
@@ -199,7 +299,12 @@ class Agent {
     int64_t context_tokens = 0;
     Instructions instructions;
     std::string undone, resume_note;
+    KnownMcp known_mcp;
   } turn_;
+  Undo undo_;
+  std::string undo_problem_;  // why files can't be saved, as last told to the user
+  std::string turn_id_, turn_title_;  // for undo_
+  std::set<std::string> changed_;  // files changed in this turn
   Feedback feedback_;
   Instructions instructions_;
   Processes processes_;

@@ -7,6 +7,8 @@
 #include <cerrno>
 #include <cstdio>
 
+#include "composer.hpp"
+
 namespace ax {
 
 ReadResult read_line(std::string& line) {
@@ -96,6 +98,19 @@ void Term::style(const char* code) {
   std::fputs(code, stdout);
 }
 
+void Term::control(const std::string& codes) {
+  std::lock_guard<std::recursive_mutex> g(mu_);
+  std::fwrite(codes.data(), 1, codes.size(), stdout);
+  std::fflush(stdout);
+}
+
+void Term::prompt(const std::string& text) {
+  std::lock_guard<std::recursive_mutex> g(mu_);
+  ensure_newline();
+  styled(ansi::bold, "›");
+  out(" " + text + "\n");
+}
+
 void Term::ensure_newline() {
   std::lock_guard<std::recursive_mutex> g(mu_);
   if (last_ != '\n') out("\n");
@@ -163,10 +178,9 @@ void TerminalFrontend::block_stop(const json::Value& b) {
 }
 
 void TerminalFrontend::reply_discarded() {
-  if (in_thinking_) t_.style(ansi::reset);
-  in_thinking_ = false;
+  end_thinking();
   t_.ensure_newline();
-  t_.styled(ansi::yellow, "[the reply was cut off; ignore it, ax is asking again]\n");
+  t_.styled(ansi::yellow, "[the reply was cut off; ignore it, gx is asking again]\n");
 }
 
 void TerminalFrontend::tool_start(const std::string&, const std::string& name, const json::Value& input) {
@@ -183,6 +197,12 @@ Frontend::Approval TerminalFrontend::approve(const std::string&, const std::stri
     t_.styled(ansi::yellow, "  denied: approval needs a terminal (stdin is not a TTY); pass -y to allow tools\n");
     return Approval::Deny;
   }
+  // So that what is typed into the message box can't be an answer.
+  struct Closed {
+    Composer* c;
+    explicit Closed(Composer* composer) : c(composer) { if (c) c->close(); }
+    ~Closed() { if (c) c->open(); }
+  } closed(composer_);
   std::string scope = always_label(name, input, "");
   if (!about.empty()) t_.styled(ansi::dim, "  " + visible(about) + "\n");
   t_.diff(approval_details(name, input, ""));
@@ -222,20 +242,41 @@ void TerminalFrontend::notice(Level level, const std::string& message) {
   t_.styled(c, (level == Level::Error ? "error: " : "") + message + "\n");
 }
 
+void TerminalFrontend::end_thinking() {
+  if (in_thinking_) t_.style(ansi::reset);
+  in_thinking_ = false;
+}
+
+std::vector<std::string> TerminalFrontend::take_messages() {
+  if (!composer_) return {};
+  std::vector<std::string> out = composer_->take();
+  if (!out.empty()) end_thinking();
+  for (const auto& m : out) t_.prompt(m);
+  return out;
+}
+
+void TerminalFrontend::files_changed(size_t files) {
+  t_.styled(ansi::dim, "  " + std::to_string(files) + (files == 1 ? " file" : " files") + " changed · " +
+                           (composer_ ? "/undo" : "gx undo") + " puts " + (files == 1 ? "it" : "them") + " back\n");
+}
+
+const std::atomic<bool>* TerminalFrontend::send_now() const { return composer_ ? &composer_->send_now : nullptr; }
+
 void TerminalFrontend::turn_end(const TurnStats& s) {
-  if (in_thinking_) {
-    t_.style(ansi::reset);
-    in_thinking_ = false;
-  }
+  end_thinking();
   t_.ensure_newline();
   if (s.stop_reason == "cancelled") t_.styled(ansi::yellow, "[interrupted]\n");
   else if (s.stop_reason == "max_tokens") t_.styled(ansi::yellow, "[response hit max_tokens]\n");
   else if (s.stop_reason == "model_context_window_exceeded")
     t_.styled(ansi::yellow, "[response cut off: the context window is full]\n");
-  char line[200];
-  std::snprintf(line, sizeof line, "  %.1fs · in %s (cache read %s, write %s) · out %s\n", s.seconds,
-                fmt_tokens(s.usage.input).c_str(), fmt_tokens(s.usage.cache_read).c_str(),
-                fmt_tokens(s.usage.cache_write).c_str(), fmt_tokens(s.usage.output).c_str());
+  char line[240];
+  const int64_t prompt = s.usage.input + s.usage.cache_read + s.usage.cache_write;
+  char cached[32] = "";
+  if (prompt > 0) std::snprintf(cached, sizeof cached, ", %.0f%% cached", 100.0 * s.usage.cache_read / prompt);
+  std::snprintf(line, sizeof line, "  %.1fs · %d request%s · in %s (cache read %s, write %s%s) · out %s\n", s.seconds,
+                s.requests, s.requests == 1 ? "" : "s", fmt_tokens(s.usage.input).c_str(),
+                fmt_tokens(s.usage.cache_read).c_str(), fmt_tokens(s.usage.cache_write).c_str(), cached,
+                fmt_tokens(s.usage.output).c_str());
   t_.styled(ansi::dim, line);
 }
 

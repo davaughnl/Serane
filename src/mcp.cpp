@@ -1,5 +1,6 @@
 #include "mcp.hpp"
 
+#include <algorithm>
 #include <unistd.h>
 
 #include <cctype>
@@ -29,7 +30,6 @@ constexpr int kConnectTimeoutMs = 30000;  // npx-launched servers can be slow to
 constexpr int kProbeTimeoutMs = 3000;
 constexpr size_t kMaxImage = 10000000;  // base64 characters, the API's limit
 constexpr int kCallTimeoutMs = 10 * 60 * 1000;
-constexpr size_t kMaxResultChars = 30000;
 
 std::string read_text(const fs::path& p) {
   std::ifstream f(p, std::ios::binary);
@@ -41,7 +41,7 @@ std::string read_text(const fs::path& p) {
 
 std::string ax_dir() {
   const char* home = std::getenv("HOME");
-  return home ? std::string(home) + "/.ax" : ".ax";
+  return home ? std::string(home) + "/.gx-cli" : ".gx-cli";
 }
 
 // ${VAR} and ${VAR:-default}
@@ -74,14 +74,16 @@ std::string sanitize(const std::string& s) {
   return out;
 }
 
-std::string clip(const std::string& s) {
-  if (s.size() <= kMaxResultChars) return s;
-  return s.substr(0, kMaxResultChars) + "\n... [" + std::to_string(s.size() - kMaxResultChars) +
-         " characters truncated]";
+std::string short_hash(const std::string& s) {
+  uint32_t h = 2166136261u;  // FNV-1a
+  for (unsigned char c : s) h = (h ^ c) * 16777619u;
+  char buf[12];
+  std::snprintf(buf, sizeof buf, "%08x", h);
+  return buf;
 }
 
 Value client_info() {
-  return Value(Object{{"name", "ax"}, {"version", AX_VERSION}});
+  return Value(Object{{"name", "gx"}, {"version", GX_VERSION}});
 }
 
 // MCP content blocks -> Messages API tool_result content blocks.
@@ -138,13 +140,12 @@ Value convert_content(const Value& result, std::string& plain) {
     } else {
       text = c.dump();
     }
-    text = clip(text);
     plain += text + "\n";
     blocks.push_back(Value(Object{{"type", "text"}, {"text", text}}));
   }
   if (blocks.empty()) {
     const Value& sc = result["structuredContent"];
-    std::string text = sc.is_null() ? "(no output)" : clip(sc.dump());
+    std::string text = sc.is_null() ? "(no output)" : sc.dump();
     plain += text;
     blocks.push_back(Value(Object{{"type", "text"}, {"text", text}}));
   }
@@ -152,6 +153,15 @@ Value convert_content(const Value& result, std::string& plain) {
 }
 
 }  // namespace
+
+std::string mcp_server_id(const std::string& name) {
+  std::string id;
+  for (char c : sanitize(name))
+    if (c != '_' || (!id.empty() && id.back() != '_')) id.push_back(c);
+  while (!id.empty() && id.back() == '_') id.pop_back();
+  if (id.empty()) return "server-" + short_hash(name);
+  return id.size() > 40 ? id.substr(0, 31) + "-" + short_hash(name) : id;
+}
 
 // ---------------------------------------------------------------- config
 
@@ -398,7 +408,7 @@ bool McpClient::connect(const std::string& cwd, std::string& error, const std::a
       if (m == "ping") peer->respond(*id, Value(Object{}));
       else if (m == "roots/list")
         peer->respond(*id, Value(Object{{"roots", Value(Array{Value(Object{{"uri", root}, {"name", "workspace"}})})}}));
-      else peer->respond_error(*id, -32601, "method not supported by ax: " + m);
+      else peer->respond_error(*id, -32601, "method not supported by gx: " + m);
     });
   }
 
@@ -442,6 +452,8 @@ bool McpClient::list_tools(std::string& error, const std::atomic<bool>* cancel) 
   using Clock = std::chrono::steady_clock;
   const auto deadline = Clock::now() + std::chrono::milliseconds(kConnectTimeoutMs);  // for all pages together
   tools_.clear();
+  if (cfg_.id.empty()) cfg_.id = mcp_server_id(cfg_.name);
+  std::set<std::string> names;
   std::string cursor;
   for (int page = 0; page < 50; ++page) {
     Value params(Object{});
@@ -461,10 +473,11 @@ bool McpClient::list_tools(std::string& error, const std::atomic<bool>* cancel) 
       tool.server = cfg_.name;
       tool.name = t["name"].as_str();
       if (tool.name.empty()) continue;
-      tool.api_name = "mcp__" + sanitize(cfg_.name) + "__" + sanitize(tool.name);
-      if (tool.api_name.size() > 64) tool.api_name.resize(64);
-      tool.description = t["description"].as_str();
-      if (tool.description.size() > 2000) tool.description.resize(2000);
+      tool.api_name = "mcp__" + cfg_.id + "__" + sanitize(tool.name);
+      if (tool.api_name.size() > 64 || names.count(tool.api_name))
+        tool.api_name = tool.api_name.substr(0, 55) + "_" + short_hash(tool.name);
+      if (!names.insert(tool.api_name).second) continue;
+      tool.description = clip_text(t["description"].as_str(), 2000);
       tool.input_schema = t["inputSchema"].is_object() ? t["inputSchema"] : Value(Object{{"type", "object"}});
       if (!tool.input_schema.find("type")) tool.input_schema.set("type", "object");
       tool.read_only = t["annotations"]["readOnlyHint"].as_bool(false);
@@ -476,14 +489,16 @@ bool McpClient::list_tools(std::string& error, const std::atomic<bool>* cancel) 
   return true;
 }
 
-ToolResult McpClient::call(const std::string& tool, const json::Value& args, const std::atomic<bool>& cancel) {
+ToolResult McpClient::call(const std::string& tool, const json::Value& args, const std::atomic<bool>& cancel,
+                           json::Value* raw) {
   RpcPeer::Reply r = request("tools/call", Value(Object{{"name", tool}, {"arguments", args}}), kCallTimeoutMs, &cancel);
   if (!r.ok) {
     if (r.code == -32800) return {"MCP call interrupted by user", true, Value()};
     return {"MCP error" + (r.code ? " " + std::to_string(r.code) : std::string()) + ": " + r.message, true, Value()};
   }
   if (r.result["resultType"].as_str() == "input_required")
-    return {"The MCP server asked for user input, which ax does not support yet.", true, Value()};
+    return {"The MCP server asked for user input, which gx does not support yet.", true, Value()};
+  if (raw) *raw = r.result;
   std::string plain;
   Value content = convert_content(r.result, plain);
   return {plain, r.result["isError"].as_bool(false), std::move(content)};
@@ -498,9 +513,13 @@ McpManager::~McpManager() {
 }
 
 void McpManager::start(std::vector<McpServerConfig> servers, const std::string& cwd) {
-  std::set<std::string> seen;
+  // Decided before any connect, so which one connects first doesn't change what a name means.
+  std::set<std::string> seen, ids;
   for (auto& cfg : servers) {
     if (!seen.insert(cfg.name).second) continue;
+    cfg.id = mcp_server_id(cfg.name);
+    if (ids.count(cfg.id)) cfg.id = cfg.id.substr(0, 31) + "-" + short_hash(cfg.name);
+    if (!ids.insert(cfg.id).second) continue;
     auto e = std::make_unique<Entry>();
     e->client = std::make_unique<McpClient>(std::move(cfg));
     Entry* raw = e.get();
@@ -525,6 +544,41 @@ bool McpManager::wait_ready(const std::atomic<bool>* cancel) {
   threads_.clear();
   ready_ = true;
   return true;
+}
+
+void McpManager::join_finished() {
+  for (size_t i = 0; i < threads_.size(); ++i)
+    if (servers_[i]->done && threads_[i].joinable()) threads_[i].join();
+}
+
+bool McpManager::wait(const std::function<bool()>& stop, const std::string& server) {
+  for (const auto& e : servers_) {
+    const McpServerConfig& c = e->client->config();
+    if (!server.empty() && server != c.id && server != c.name) continue;
+    while (!e->done) {
+      if (stop()) return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  return true;
+}
+
+size_t McpManager::finished() {
+  join_finished();
+  return static_cast<size_t>(std::count_if(servers_.begin(), servers_.end(), [](const auto& e) { return e->done.load(); }));
+}
+
+std::vector<McpServerView> McpManager::view() const {
+  std::vector<McpServerView> out;
+  for (const auto& e : servers_) {
+    McpServerView v;
+    v.id = e->client->config().id;
+    v.name = e->client->config().name;
+    if (e->done) v.state = e->ok ? McpServerView::Ready : McpServerView::Failed;
+    if (v.state == McpServerView::Ready) v.tools = &e->client->tools();
+    out.push_back(std::move(v));
+  }
+  return out;
 }
 
 std::vector<std::string> McpManager::failures() const {
@@ -564,11 +618,12 @@ const McpTool* McpManager::find(const std::string& api_name) const {
 
 bool McpManager::has_tool(const std::string& api_name) const { return find(api_name) != nullptr; }
 
-ToolResult McpManager::call(const std::string& api_name, const json::Value& input, const std::atomic<bool>& cancel) {
+ToolResult McpManager::call(const std::string& api_name, const json::Value& input, const std::atomic<bool>& cancel,
+                            json::Value* raw) {
   for (auto& e : servers_) {
     if (!e->ok) continue;
     for (const McpTool& t : e->client->tools())
-      if (t.api_name == api_name) return e->client->call(t.name, input, cancel);
+      if (t.api_name == api_name) return e->client->call(t.name, input, cancel, raw);
   }
   return {"unknown MCP tool: " + api_name, true, Value()};
 }

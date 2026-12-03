@@ -3,6 +3,7 @@
 #include <string>
 
 #include "chatgpt.hpp"
+#include "composer.hpp"
 #include "http.hpp"
 #include "instructions.hpp"
 #include "json.hpp"
@@ -10,11 +11,14 @@
 #include "process.hpp"
 #include "provider.hpp"
 #include "mcp.hpp"
+#include "mcp_catalog.hpp"
 #include "rpc.hpp"
 #include "tools.hpp"
+#include "undo.hpp"
 #include <cstdlib>
 #include "stream.hpp"
 #include "feedback.hpp"
+#include "fold.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -99,11 +103,11 @@ static void test_sse_and_stream() {
 }
 
 static void test_mcp_config() {
-  setenv("AX_TEST_TOKEN", "abc", 1);
+  setenv("GX_TEST_TOKEN", "abc", 1);
   std::string err;
   auto servers = parse_mcp_config(R"({"mcpServers": {
-    "a": {"command": "npx", "args": ["-y", "pkg"], "env": {"K": "${AX_TEST_TOKEN}", "D": "${AX_MISSING:-dflt}"}},
-    "b": {"type": "http", "url": "https://x/mcp", "headers": {"Authorization": "Bearer ${AX_TEST_TOKEN}"}},
+    "a": {"command": "npx", "args": ["-y", "pkg"], "env": {"K": "${GX_TEST_TOKEN}", "D": "${GX_MISSING:-dflt}"}},
+    "b": {"type": "http", "url": "https://x/mcp", "headers": {"Authorization": "Bearer ${GX_TEST_TOKEN}"}},
     "c": {"command": "x", "disabled": true}
   }})", "test", err);
   CHECK(err.empty());
@@ -113,6 +117,75 @@ static void test_mcp_config() {
   CHECK(servers[1].type == "http" && servers[1].headers[0].second == "Bearer abc");
   auto vscode = parse_mcp_config(R"({"servers": {"v": {"command": "y"}}})", "test", err);
   CHECK(vscode.size() == 1 && vscode[0].command == "y");
+}
+
+static void test_mcp_catalog() {
+  for (auto [name, id] : std::vector<std::pair<const char*, const char*>>{
+           {"github", "github"}, {"a__b", "a_b"}, {"_a_", "a"}, {"a b.c", "a_b_c"}, {"a-b", "a-b"}})
+    CHECK(mcp_server_id(name) == id);
+  for (std::string name : {std::string(""), std::string("___"), std::string("日本"), std::string(200, 'x')}) {
+    const std::string id = mcp_server_id(name);
+    CHECK(!id.empty() && id.size() <= 40 && id.find("__") == std::string::npos && id.front() != '_' && id.back() != '_');
+  }
+
+  auto tool = [](const std::string& name, const std::string& description, json::Value schema = json::Value(json::Object{{"type", "object"}})) {
+    McpTool t;
+    t.api_name = "mcp__s__" + name;
+    t.description = description;
+    t.input_schema = std::move(schema);
+    return t;
+  };
+  std::vector<McpTool> tools = {tool("createIssue", "Files a bug. More."), tool("list_issues", "Shows every bug"),
+                                tool("merge", "Merges a pull request"), tool("other", "")};
+  for (int i = 0; i < 50; ++i) tools.push_back(tool("get_thing_" + std::to_string(i), "Gets a thing"));
+  std::vector<McpServerView> servers(3);
+  servers[0] = {McpServerView::Ready, "s", "S", &tools};
+  servers[1] = {McpServerView::Connecting, "slow", "slow", nullptr};
+  servers[2] = {McpServerView::Failed, "bad", "bad", nullptr};
+  auto first = [&](const char* query) {
+    const McpText r = mcp_search(servers, query, "");
+    const size_t at = r.text.find("{\"tool\":\"mcp__s__");
+    return at == std::string::npos ? std::string() : r.text.substr(at + 17, r.text.find('"', at + 17) - at - 17);
+  };
+  CHECK(first("create issue") == "createIssue" && first("ISSUES list") == "list_issues" && first("pull request") == "merge");
+  CHECK(first("get the merge thing") == "merge");  // common words count for less
+  CHECK(first("zzz").empty() && first("!?").empty());
+  McpText r = mcp_search(servers, "thing", "S");  // by name or id
+  CHECK(r.defined.size() == 2 && r.text.find("more\n") != std::string::npos);
+  CHECK(mcp_search(servers, "x", "slow").text.find("still connecting") != std::string::npos);
+
+  // It never goes over its budget, and says more the larger that is.
+  size_t last = 0;
+  for (size_t budget : {200, 1500, 3500, 20000}) {
+    r = mcp_catalog(servers, budget);
+    CHECK(r.text.size() <= budget + 400 && r.text.size() > last && r.text.find("slow: still connecting") != std::string::npos);
+    CHECK(r.defined.size() == (budget == 20000 ? tools.size() : 0));
+    last = r.text.size();
+  }
+  CHECK(mcp_catalog(servers, 3500).text.find("createIssue: Files a bug\n") != std::string::npos);
+  CHECK(mcp_catalog({}, 100).text.find("none now") != std::string::npos);
+
+  json::Value schema;
+  CHECK(json::try_parse(R"({"type":"object","properties":{"a":{},"b":{}},"required":["a"],"additionalProperties":false})", schema));
+  const McpTool strict = tool("x", "", schema);
+  CHECK(mcp_input_problem(strict, json::Value(json::Object{{"a", 1}})).empty());
+  CHECK(mcp_input_problem(strict, json::Value(json::Object{{"b", 1}})).find("\"a\"") != std::string::npos);
+  CHECK(mcp_input_problem(strict, json::Value(json::Object{{"a", 1}, {"c", 1}})).find("\"c\"") != std::string::npos);
+  CHECK(mcp_input_problem(tools[0], json::Value(json::Object{{"anything", 1}})).empty());
+
+  std::string name;
+  json::Value input;
+  auto wrapped = [&](const char* text) {
+    json::Value v;
+    return json::try_parse(text, v) && unwrap_mcp("mcp", v, name, input);
+  };
+  CHECK(wrapped(R"({"action":"call","tool":"mcp__a__b","input":{"x":1}})") && name == "mcp__a__b" && input["x"].as_num() == 1);
+  for (const char* no : {R"({"action":"call","tool":"bash","input":{}})", R"({"action":"call","tool":"mcp","input":{}})",
+                         R"({"action":"search","tool":"mcp__a__b","input":{}})", R"({"action":"call","tool":"mcp__a__b","input":[]})",
+                         R"({"action":"call","tool":"mcp__a__b","input":"x"})", R"({"tool":"mcp__a__b"})", "[]", "1"})
+    CHECK(!wrapped(no));
+  CHECK(!unwrap_mcp("bash", input, name, input));
+  CHECK(mcp_tool_definition().dump().size() < 1400 && !is_builtin_tool("mcp"));
 }
 
 static void test_bash_rules() {
@@ -127,7 +200,7 @@ static void test_bash_rules() {
     if (is_read_only_command(bad)) { std::fprintf(stderr, "should need approval: %s\n", bad); ++failures; }
   auto cmd = [](const char* c) { return json::Value(json::Object{{"command", c}}); };
   CHECK(always_key("bash", cmd("git commit -m 'x y'"), "") == "bash:git commit");
-  CHECK(always_key("bash", cmd("git commit -m x && git push"), "").empty());  // chained: never remembered
+  CHECK(always_key("bash", cmd("git commit -m x && git push"), "") == "bash=git commit -m x && git push");  // only exactly
   CHECK(always_key("bash", cmd(" "), "").empty() && !always_covers("", "bash", cmd(" "), ""));
   CHECK(always_covers("bash:git commit", "bash", cmd("git commit --amend"), ""));
   CHECK(!always_covers("bash:git commit", "bash", cmd("git commit -m x; rm -rf /"), ""));
@@ -188,6 +261,35 @@ static void test_compaction_stream() {
                               R"({"type":"message","input_tokens":5,"output_tokens":2}]}})");
   CHECK(acc.usage.input == 5 && acc.usage.output == 2);
   CHECK(acc.compaction_usage.input == 100 && acc.compaction_usage.output == 30 && acc.compaction_usage.cache_read == 40);
+
+  // The context window, as each provider words it when a request is too long.
+  CHECK(stated_context_limit("prompt is too long: 210000 tokens > 200000 maximum") == 200000);
+  CHECK(stated_context_limit("This model's maximum context length is 128000 tokens. However, you asked for 130000") == 128000);
+  CHECK(stated_context_limit("This model's maximum prompt length is 131072 but the request contains 140000 tokens.") == 131072);
+  CHECK(stated_context_limit("Your input exceeds the context window of 400,000 tokens") == 400000);
+  CHECK(stated_context_limit("Your input exceeds the context window of this model") == 0);
+  CHECK(stated_context_limit("context_length_exceeded: too big") == 0);
+  CHECK(stated_context_limit("tokens > 12 maximum") == 0);  // not a window
+
+  // The model catalog.
+  ModelInfo m = model_info("anthropic", "claude-opus-5-5");
+  CHECK(m.cache.style == CacheInfo::Style::Anthropic && m.cache.short_ttl == 300 && m.cache.input_price == 4 &&
+        m.cache.read == 0.05 && m.effort_updates && m.context_window == 1000000);
+  CHECK(model_info("anthropic", "claude-opus-5-5-20261101").cache.input_price == 4);  // a dated id
+  CHECK(model_info("anthropic", "claude-opus-5").cache.input_price == 5);           // not Opus 5.5
+  CHECK(!model_info("anthropic", "claude-opus-4-8").effort_updates);
+  CHECK(model_info("anthropic", "claude-haiku-4-5").context_window == 200000);
+  CHECK(model_info("anthropic", "someone-else").cache.input_price == 0);  // unknown: no warming
+  m = model_info("openai", "gpt-6.2-sol");
+  CHECK(m.cache.style == CacheInfo::Style::OpenAIOptions && std::string(m.cache.long_value) == "12h" && m.effort_updates);
+  CHECK(std::string(model_info("openai", "gpt-5.2").cache.long_value) == "24h");
+  m = model_info("chatgpt", "gpt-6.2-sol");
+  CHECK(m.cache.style == CacheInfo::Style::OpenAIKey && !*m.cache.long_value && !m.effort_updates);
+  m = model_info("vercel", "anthropic/claude-opus-5.5");
+  CHECK(m.cache.style == CacheInfo::Style::Vercel && std::string(m.cache.long_value) == "1h" && m.context_window == 1000000);
+  CHECK(!*model_info("vercel", "openai/gpt-6.2-sol").cache.long_value);
+  CHECK(model_info("xai", "grok-4.7").cache.style == CacheInfo::Style::OpenAIKey);
+  CHECK(model_info("opencode-go", "grok-4.7").cache.style == CacheInfo::Style::OpenCode);
 }
 
 static void write_text(const std::string& p, const std::string& s) { std::ofstream(p, std::ios::binary) << s; }
@@ -232,13 +334,13 @@ static void test_feedback() {
   fb.before("bash", c);
   r = run_tool("bash", c, ToolContext{dir, nullptr});
   fb.after("bash", c, r, nullptr);
-  CHECK(r.text.find("[ax]") == std::string::npos);
+  CHECK(r.text.find("[gx]") == std::string::npos);
 
   json::Value w = json::Value(json::Object{{"path", "data.json"}, {"content", "{\"a\": 1,}"}});
   fb.before("write_file", w);
   r = run_tool("write_file", w, ToolContext{dir, nullptr});
   fb.after("write_file", w, r, nullptr);
-  CHECK(r.text.find("[ax check] invalid JSON") != std::string::npos);
+  CHECK(r.text.find("[gx check] invalid JSON") != std::string::npos);
 
   // External change to a file the model read -> stale note on the next result.
   fb.before("read_file", path("new.txt"));
@@ -254,7 +356,7 @@ static void test_feedback() {
 
   // Syntax checks.
   write_text(dir + "/ok.json", "{\"a\": [1, 2]}");
-  CHECK(check_file(dir + "/ok.json", dir, nullptr) == "[ax check] valid JSON");
+  CHECK(check_file(dir + "/ok.json", dir, nullptr) == "[gx check] valid JSON");
   write_text(dir + "/bad.py", "def f(:\n  pass\n");
   std::string py = check_file(dir + "/bad.py", dir, nullptr);
   CHECK(py.empty() || py.find("bad.py:1") != std::string::npos);  // empty if python3 is missing
@@ -273,7 +375,7 @@ static void test_feedback() {
   std::string cc = check_file(dir + "/m.cpp", dir, nullptr);
   CHECK(cc.empty() || (cc.find("1 error") != std::string::npos && cc.find("undefined_name") != std::string::npos));
   std::string hdr = check_file(dir + "/inc/lib.h", dir, nullptr);
-  CHECK(hdr.empty() || (hdr.find("[ax check] syntax ok") == 0 && hdr.find("flags borrowed from m.cpp") != std::string::npos));
+  CHECK(hdr.empty() || (hdr.find("[gx check] syntax ok") == 0 && hdr.find("flags borrowed from m.cpp") != std::string::npos));
   if (!cc.empty()) std::printf("  c++ check: %s\n", cc.substr(0, cc.find('\n')).c_str());
 
   fs::remove_all(dir);
@@ -405,6 +507,78 @@ static void test_read_only_options() {
     if (!is_read_only_command(ok)) { std::fprintf(stderr, "should be read-only: %s\n", ok); ++failures; }
 }
 
+// Each part of a chained command is checked by itself.
+static void test_read_only_chains() {
+  for (const char* ok :
+       {"nl -ba src/main.rs | sed -n '895,975p;1248,1266p'; nl -ba src/wake.rs | head -150; grep -nE 'fn.*(stop|cancel)|impl Drop' src/a.rs",
+        "nl -ba src/shell.rs | sed -n '565,633p'; grep -nE 'zerowidth\\(' src/terminal.rs", "pwd && ls -la", "ls\ncat a.txt\n",
+        "ls;", "git status --short; git diff --stat && git log --oneline -5", "grep -rn foo src || true", "ls missing 2>/dev/null || echo none",
+        "rg foo 2> /dev/null | head", "ls src 2>&1 | tail -5", "ls >/dev/null 2>&1", "ls &>/dev/null; echo x >&2", "cat a >>/dev/null",
+        "# look around; rm x > y `id` $(id) 'it\nls # don't\npwd", "grep -n \"a\\|b\" src/x.cpp", "rg \"\\bfoo\\(\" src", "ls src/*.cpp; git status",
+        "cd src && ls", "sed -n 1,5p f", "sed -n '$p' f", "sed -n '/foo bar/,/^}/p' f", "sed -n '/x/,+5p; 9q' f g", "sed -ne 3p f",
+        "sed -n -e '3p' f", "sed 20q f", "sed '1,3d' f", "echo '2'>/dev/null", "echo 'a # b'; echo a#b"})
+    if (!is_read_only_command(ok)) { std::fprintf(stderr, "should be read-only: %s\n", ok); ++failures; }
+
+  for (const char* bad :
+       {"ls; rm x", "ls && rm x", "ls || rm x", "ls\nrm x", "ls | rm x", "ls &", "ls & rm x", "ls & ls", "ls |& rm x", "cd src; rm x",
+        "; ", "", "\n", "# only a comment", "ls\r\nrm x", "ls; (rm x)", "if true; then rm x; fi", "ls; { rm x; }",
+        // comments and quotes must end where bash ends them
+        "ls # '\nrm x #'", "ls #\\\nrm x", "ls 'a\nrm x'", "ls \"a\nrm x\"", "echo a#\nrm x", "ls;# x\nrm x", "echo ''# '\nrm x #'",
+        "echo \"\\\"; rm x #\"", "echo \"a\\\\\"; rm x; echo \"\"", "echo \"\\$(id)\"", "echo \"\\`id\\`\"", "echo \"a\\|$(id)\"", "ls \\; rm x",
+        // redirections
+        "ls > f", "ls >> f", "ls 2> f", "ls >| f", "ls &> f", "ls >& f", "ls 2>&1f", "ls >/dev/nullx", "ls >/dev/null/../../tmp/f",
+        "ls >'/dev/null'x", "ls >/dev/null> f", "ls 2>&1> f", "ls 2>&3", "ls 3>/dev/null", "ls >&-", "cat < f", "cat <<EOF\nx\nEOF",
+        "cat <(id)", "ls >/dev/tty", "ls {x}>/dev/null", "uniq in 2>/dev/null out", "ls >$X", "ls 2>/dev/null; rm x",
+        // sed can write, run programs and edit in place
+        "sed -i 1d f", "sed -n 1p -i f", "sed -n 1p f -i", "sed -n 1p f --in-place", "sed -n 1p f -e 'w x'", "sed -n '1w x' f", "sed -n '1p;w x' f",
+        "sed -n '1e id' f", "sed 's/a/b/e' f", "sed 's/a/b/w x' f", "sed -n '/[/]/w x' f", "sed -n '/a\\/w x;/p' f", "sed -n '/[/p;w x' f",
+        "sed -f x f", "sed -n -f x", "sed -n '1p\nw x' f", "sed -n '1{w x' f", "sed -n 1r f", "sed -n '' f", "sed", "sed -n", "sed -n -- 1p f",
+        "sed -n /a*/p f", "sed -n 1p -s f", "./sed -n 1p f", "sed -n '1pw x' f", "sed -n '1,p' f", "sed -n '1,+p' f",
+        "cd", "cd -", "cd -P x", "cd a b", "cd a*", "cd \"$X\"", "ls;*x", "ls|~root*x;rm x"})
+    if (is_read_only_command(bad)) { std::fprintf(stderr, "should need approval: %s\n", bad); ++failures; }
+  CHECK(!is_read_only_command(std::string("ls # \0 x\nrm x", 13)));
+}
+
+// The gx app's tools are all behind one MCP tool, but they aren't all alike.
+static void test_gx_tools() {
+  const std::string use = "mcp__gx-browser__gx_use_tool";
+  auto in = [](const char* text) {
+    json::Value v;
+    CHECK(json::try_parse(text, v));
+    return v;
+  };
+  auto call = [&](const std::string& tool) { return in(("{\"name\":\"" + tool + "\",\"arguments\":{\"x\":1}}").c_str()); };
+  for (const char* t : {"browser_read", "browser_find", "browser_console", "browser_network", "browser_screenshot", "terminal_list"})
+    CHECK(gx_tool_only_reads(use, call(t)) && gx_tool(use, call(t)) == t);
+  for (const char* t : {"browser_open", "browser_click", "browser_type", "browser_eval", "terminal_run", "terminal_read",
+                        "terminal_write", "run_app", "run_configure", "desktop_click", "new_tool", "", "Browser_read", "browser_read "})
+    CHECK(!gx_tool_only_reads(use, call(t)));
+  CHECK(gx_tool_only_reads("mcp__gx-browser__gx_search_tools", in("{}")));
+  // Other servers, and calls the app could read differently.
+  CHECK(!gx_tool_only_reads("mcp__other__gx_use_tool", call("browser_read")) && !gx_tool_only_reads("bash", call("browser_read")));
+  for (const char* bad : {"{}", "[]", R"({"name":["browser_read"]})", R"({"name":"browser_read","name":"terminal_run"})",
+                          R"({"name":"browser_read","name":"browser_read"})", R"({"name":"terminal_run","n\u0061me":"browser_read"})"})
+    CHECK(gx_tool(use, in(bad)).empty() && !gx_tool_only_reads(use, in(bad)) && always_key(use, in(bad), "").empty());
+
+  // "Always" for using the browser must never cover running commands, whichever server it is.
+  for (const std::string name : {use, std::string("mcp__other__gx_use_tool")}) {
+    const std::string browser = always_key(name, call("browser_click"), "");
+    for (const char* t : {"browser_open", "browser_navigate", "browser_type", "browser_press"})
+      CHECK(always_covers(browser, name, call(t), ""));
+    for (const char* t : {"browser_eval", "terminal_run", "terminal_write", "terminal_read", "run_app", "run_configure", "desktop_click", "new_tool"})
+      CHECK(!always_covers(browser, name, call(t), ""));
+    CHECK(always_covers(always_key(name, call("browser_eval"), ""), name, in(R"({"name":"browser_eval","arguments":{}})"), ""));
+    CHECK(always_key(name, call("terminal_write"), "").empty() && always_label(name, call("terminal_write"), "").empty());
+    for (const char* t : {"terminal_run", "run_configure", "run_app", "new_tool"}) {
+      const std::string key = always_key(name, call(t), "");
+      CHECK(always_covers(key, name, call(t), ""));
+      CHECK(!always_covers(key, name, in((std::string("{\"name\":\"") + t + "\",\"arguments\":{\"x\":2}}").c_str()), ""));
+      CHECK(always_label(name, call(t), "") == std::string("this exact ") + t + " call");
+    }
+  }
+  CHECK(always_key("mcp__s__send", in("{}"), "") == "mcp__s__send");
+}
+
 // Reading secrets or files outside the workspace always asks.
 static void test_sensitive_reads() {
   namespace fs = std::filesystem;
@@ -445,6 +619,39 @@ static void test_sensitive_reads() {
                         std::string("find . -name '*.pem'"), std::string("ps aux"), std::string("jq .a a.txt"),
                         std::string("git log main..dev --format='%h %s'")})
     if (!can_auto_run(c, dir)) { std::fprintf(stderr, "should not ask: %s\n", c.c_str()); ++failures; }
+
+  // Every part of a chain is checked, and cd can't change what later paths mean.
+  for (std::string c : {std::string("ls; cat .env"), std::string("ls && cat ../out/secret.txt"), std::string("ls\ncat link.txt"),
+                        std::string("ls 2>/dev/null || cat .env"), std::string("sed -n 1p .env"), std::string("sed -n 1p ../out/secret.txt"),
+                        std::string("cd .. && cat out/secret.txt"), std::string("cd deep && ls"), "cd " + root + " && ls",
+                        std::string("cd src && ls"), std::string("cd / ; ls"), "cd " + dir + "/deep/.. && cat secret.txt"})
+    if (can_auto_run(c, dir)) { std::fprintf(stderr, "should ask: %s\n", c.c_str()); ++failures; }
+  for (std::string c : {"cd " + dir + " && ls src", std::string("cat a.txt; sed -n '1,5p' src/a.cpp 2>/dev/null"),
+                        std::string("ls && git log --oneline -3")})
+    if (!can_auto_run(c, dir)) { std::fprintf(stderr, "should not ask: %s\n", c.c_str()); ++failures; }
+
+  // Downloaded source can be read, but nothing else in the home folder.
+  const std::string old_home = std::getenv("HOME") ? std::getenv("HOME") : "", home = root + "/home", src = home + "/.cargo/registry/src";
+  for (const char* d : {"/idx/term-0.26/src", "/idx/term-0.26/.ssh"}) fs::create_directories(src + d);
+  fs::create_directories(home + "/.cargo/registry/src-other");
+  fs::create_directories(dir + "/~");
+  for (const std::string& f : {src + "/idx/term-0.26/src/lib.rs", src + "/idx/term-0.26/.env", src + "/idx/term-0.26/.ssh/x",
+                               home + "/.cargo/config.toml", home + "/.cargo/registry/src-other/x", home + "/notes.txt"})
+    write_text(f, "x\n");
+  fs::create_symlink(home + "/notes.txt", src + "/idx/link");
+  fs::create_symlink(root + "/out/secret.txt", dir + "/~/secret");
+  setenv("HOME", home.c_str(), 1);
+  for (const char* c : {"cat ~/.cargo/registry/src/idx/term-0.26/src/lib.rs", "grep -n x a.txt ~/.cargo/registry/src/*/term-0.26/src/lib.rs"})
+    if (!can_auto_run(c, dir)) { std::fprintf(stderr, "should not ask: %s\n", c); ++failures; }
+  for (const char* c : {"cat ~/notes.txt", "cat ~/*.txt", "cat ~/.cargo/config.toml", "cat ~/.cargo/registry/src-other/x", "ls ~/.cargo/registry",
+                        "cat ~/.cargo/registry/src/idx/term-0.26/.env", "cat ~/.cargo/registry/src/idx/term-0.26/.ssh/x",
+                        "cat ~/.cargo/registry/src/idx/link", "cat ~/.cargo/registry/src/*/link", "cat ~/.cargo/registry/src/../../config.toml",
+                        "cat '~/secret'", "cat ~*"})
+    if (can_auto_run(c, dir)) { std::fprintf(stderr, "should ask: %s\n", c); ++failures; }
+  CHECK(!asks(src + "/idx/term-0.26/src/lib.rs") && asks(home + "/notes.txt") && asks(src + "/idx/link"));
+  CHECK(sensitive_file(src + "/idx/term-0.26/src/lib.rs", dir));  // project instructions still can't come from there
+  if (old_home.empty()) unsetenv("HOME");
+  else setenv("HOME", old_home.c_str(), 1);
   fs::remove_all(root);
 }
 
@@ -453,7 +660,7 @@ static void test_always_writes() {
   namespace fs = std::filesystem;
   char tmpl[] = "/tmp/ax_always_XXXXXX";
   const std::string root = fs::canonical(mkdtemp(tmpl)).string(), dir = root + "/ws";
-  for (const char* d : {"/ws/src", "/ws/.git/hooks", "/ws-other", "/out", "/home/proj", "/ws/.ax"})
+  for (const char* d : {"/ws/src", "/ws/.git/hooks", "/ws-other", "/out", "/home/proj", "/ws/.gx-cli"})
     fs::create_directories(root + d);
   for (const char* f : {"/ws/a.txt", "/ws/src/a.cpp", "/out/x", "/out/shared"}) write_text(root + f, "x\n");
   fs::create_symlink(root + "/out/x", dir + "/link.txt");
@@ -483,7 +690,7 @@ static void test_always_writes() {
           std::string("outdir/x"), std::string("outdir/missing"), std::string("loop"), std::string("hard.txt"),
           std::string("fifo"), std::string(".git/hooks/pre-commit"), std::string(".GIT/config"),
           std::string("gitdir/hooks/post-merge"), std::string("sub/.git/config"), std::string(".mcp.json"),
-          std::string(".ax/new.json"), std::string(".vscode/tasks.json"), std::string(".env"), std::string("new.pem"),
+          std::string(".gx-cli/new.json"), std::string(".vscode/tasks.json"), std::string(".env"), std::string("new.pem"),
           std::string("id_rsa")}) {
       if (always_covers(key, tool, in(p), dir)) { std::fprintf(stderr, "always must not cover: %s\n", p.c_str()); ++failures; }
       CHECK(always_key(tool, in(p), dir).empty() && always_label(tool, in(p), dir).empty());  // so it isn't offered
@@ -502,7 +709,7 @@ static void test_always_writes() {
     CHECK(always_key(tool, in("a.txt"), root + "/home").empty());  // the home folder itself
     CHECK(always_key(tool, in("ws/a.txt"), root).empty());         // and folders that contain it
     CHECK(always_key(tool, in("pre-push"), dir + "/.git/hooks").empty());
-    CHECK(always_key(tool, in("mcp.json"), dir + "/.ax").empty());
+    CHECK(always_key(tool, in("mcp.json"), dir + "/.gx-cli").empty());
   }
   if (old_home) setenv("HOME", saved.c_str(), 1);
   else unsetenv("HOME");
@@ -582,8 +789,10 @@ static void test_partial_reads() {
   run("read_file", {{"path", "f.txt"}, {"limit", 1}});
   CHECK(refusal().find("only read lines 1-1 of f.txt, which has 5000") != std::string::npos);
   run("read_file", {{"path", "f.txt"}, {"offset", 4000}});
+  CHECK(refusal().find("lines 1-1, 4000-4599 of") != std::string::npos);  // 600 lines unless it says otherwise
+  run("read_file", {{"path", "f.txt"}, {"offset", 4600}, {"limit", 1000}});
   CHECK(refusal().find("lines 1-1, 4000-5000 of") != std::string::npos);
-  run("read_file", {{"path", "f.txt"}, {"offset", 2}});
+  run("read_file", {{"path", "f.txt"}, {"offset", 2}, {"limit", 2000}});
   CHECK(refusal().find("lines 1-2001, 4000-5000 of") != std::string::npos);
   run("read_file", {{"path", "f.txt"}, {"offset", 2002}, {"limit", 1998}});
   CHECK(refusal().empty());
@@ -601,14 +810,36 @@ static void test_partial_reads() {
   // Long output stops between lines, and only what is shown counts.
   fill(200, 1500);
   ToolResult r = run("read_file", {{"path", "f.txt"}});
-  CHECK(r.text.size() <= 121000 && r.last_line > 0 && r.last_line < 200 && r.text.find("truncated") == std::string::npos);
+  CHECK(r.text.size() <= 41000 && r.last_line > 0 && r.last_line < 200 && r.text.find("truncated") == std::string::npos);
   CHECK(r.text.find("[200 lines total; showing 1-" + std::to_string(r.last_line) + ".") != std::string::npos);
   CHECK(!refusal().empty());
-  for (int i = 0; i < 5 && r.last_line < 200; ++i) r = run("read_file", {{"path", "f.txt"}, {"offset", r.last_line + 1}});
+  for (int i = 0; i < 12 && r.last_line < 200; ++i) r = run("read_file", {{"path", "f.txt"}, {"offset", r.last_line + 1}});
   CHECK(refusal().empty());
   fill(2, 3000);
   run("read_file", {{"path", "f.txt"}});
   CHECK(refusal().find("line 1 of f.txt is too long") != std::string::npos);
+
+  // With notes, lines already read from an unchanged file aren't shown again, unless asked twice in a row.
+  {
+    auto has = [](const std::string& t, const char* s) { return t.find(s) != std::string::npos; };
+    auto read = [&](json::Object args) {
+      json::Value v(std::move(args));
+      fb.before("read_file", v);
+      ToolResult res = run_tool("read_file", v, ToolContext{dir, nullptr});
+      fb.after("read_file", v, res, nullptr, true);
+      return res.text;
+    };
+    fill(50, 5);
+    const json::Object whole{{"path", "f.txt"}}, part{{"path", "f.txt"}, {"offset", 10}, {"limit", 5}};
+    CHECK(read(whole).find("xxxxx") != std::string::npos);
+    CHECK(has(read(part), "Not shown again: lines 10-14 of f.txt"));
+    CHECK(has(read(part), "    10\txxxxx"));  // the same call again shows them
+    CHECK(has(read(whole), "Not shown again: lines 1-50"));
+    fill(50, 6);  // changed: shown again
+    CHECK(has(read(whole), "xxxxxx"));
+    fb.forget_content();  // compacted: the model can't see them any more
+    CHECK(has(read(part), "    10\txxxxxx"));
+  }
 
   write_text(dir + "/f.txt", "1\n2\n3\n");
   r = run("read_file", {{"path", "f.txt"}, {"offset", 4}});
@@ -713,7 +944,7 @@ static void test_output_and_snapshots() {
                           ToolContext{dir, nullptr});
   CHECK(r.is_error && r.text.rfind("FIRST", 0) == 0 && r.text.find("LAST\n\n[full output: ") != std::string::npos &&
         r.text.find("\n[exit code: 3]") != std::string::npos);
-  CHECK(r.text.find("[" + std::to_string(9000000 + 11 - 30000) + " characters truncated]") != std::string::npos);
+  CHECK(r.text.find("[" + std::to_string(9000000 + 11 - 10000) + " characters truncated]") != std::string::npos);
   p = run_process({"/bin/bash", "-c", "head -c 3000000 /dev/zero | tr '\\0' x"}, dir, 20000);
   CHECK(p.output.size() == 3000000 && p.dropped == 0);  // under the limit: complete
   // A sink can stop a process that would never end.
@@ -734,7 +965,7 @@ static void test_output_and_snapshots() {
   snap = take_snapshot(dir);
   CHECK(!snap.ok && snap.problem.find("more than 100000 files") != std::string::npos);
   Feedback fb(dir);
-  json::Value c(json::Object{{"command", "true && true"}});
+  json::Value c(json::Object{{"command", ": && :"}});
   for (bool first : {true, false}) {
     fb.before("bash", c);
     ToolResult t = run_tool("bash", c, ToolContext{dir, nullptr});
@@ -774,14 +1005,14 @@ static void test_snapshot_reuse() {
   write_text(dir + "/gap", "x");
   t = bash("true; rm a", true);
   CHECK(has(t, kReused) && has(t, "2 files changed") && has(t, "new gap") && has(t, "deleted a"));
-  CHECK(!has(bash("true; true", true), "[ax]"));
+  CHECK(!has(bash(":; :", true), "[gx]"));
 
   // Not reused unless the caller says so, or once anything else ran: the gap isn't this command's.
   for (int i = 0; i < 5; ++i) {
-    bash("true; true", false);
+    bash(":; :", false);
     if (i == 1) run("read_file", {{"path", "read.txt"}}, true);
     if (i == 2) bash("ls", true);  // read-only: no snapshot
-    if (i == 3) bash("true; true", true, false);  // notes off: no snapshot
+    if (i == 3) bash(":; :", true, false);  // notes off: no snapshot
     if (i == 4) fb.clear();
     std::string gap = "gap" + std::to_string(i);
     write_text(dir + "/" + gap, "x");
@@ -791,7 +1022,7 @@ static void test_snapshot_reuse() {
 
   // A file the model read that changed in the gap is reported as changed outside its tools, once.
   run("read_file", {{"path", "read.txt"}}, false);
-  bash("true; true", false);
+  bash(":; :", false);
   write_text(dir + "/read.txt", "changed by the user\n");
   t = bash("true; echo x >> b", true);
   CHECK(has(t, kFresh) && has(t, "1 file changed") && has(t, "Changed outside your tools since you last read them: read.txt"));
@@ -802,15 +1033,15 @@ static void test_snapshot_reuse() {
   CHECK(has(t, "still running") && !has(t, "changed while"));
   write_text(dir + "/go", "x");
   for (int i = 0; i < 1000 && !fs::exists(dir + "/made"); ++i) usleep(10000);
-  t = bash("true; true", true);
+  t = bash(":; :", true);
   CHECK(has(t, kReused) && has(t, "2 files changed") && has(t, "new go") && has(t, "new made"));
-  CHECK(!has(bash("true; true", true), "[ax]"));  // reported once
+  CHECK(!has(bash(":; :", true), "[gx]"));  // reported once
   procs.stop_all();
 
   // A failed snapshot isn't reused.
   sh(dir, "git init -q && b=$(echo x | git hash-object -w --stdin) && for i in {1..100001}; do "
           "echo \"100644 $b\t$i\"; done | sed $'s/\\\\t/\\t/' | git update-index --index-info");
-  CHECK(has(bash("true; true", false), "were not tracked"));
+  CHECK(has(bash(":; :", false), "were not tracked"));
   fs::remove(dir + "/.git/index");
   t = bash("true; echo > c", true);
   CHECK(has(t, kFresh) && has(t, "1 file changed") && has(t, "new c"));
@@ -927,19 +1158,19 @@ static void test_login_env() {
   CHECK(!parse_env_dump("MARKA=1" + z, "MARK", vars) && !parse_env_dump("MARKA=1MARK", "MARK", vars));
   CHECK(!parse_env_dump("", "MARK", vars) && !parse_env_dump("MARKMARK", "MARK", vars));
 
-  for (const char* name : {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "AX_T_NEW"}) unsetenv(name);
-  setenv("AX_T_SET", "editor", 1);
-  const EnvList login = {{"AX_T_SET", "shell"}, {"AX_T_NEW", "1"}, {"SHLVL", "9"}, {"ANTHROPIC_BASE_URL", "http://other"}};
+  for (const char* name : {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "GX_T_NEW"}) unsetenv(name);
+  setenv("GX_T_SET", "editor", 1);
+  const EnvList login = {{"GX_T_SET", "shell"}, {"GX_T_NEW", "1"}, {"SHLVL", "9"}, {"ANTHROPIC_BASE_URL", "http://other"}};
   auto has = [&](const char* name) {
     for (const auto& [k, v] : login_env_changes(login))
       if (k == name) return true;
     return false;
   };
-  CHECK(has("AX_T_NEW") && has("ANTHROPIC_BASE_URL") && !has("AX_T_SET") && !has("PWD"));
+  CHECK(has("GX_T_NEW") && has("ANTHROPIC_BASE_URL") && !has("GX_T_SET") && !has("PWD"));
   setenv("ANTHROPIC_API_KEY", "", 1);  // set but empty still counts
-  CHECK(has("AX_T_NEW") && !has("ANTHROPIC_BASE_URL"));
+  CHECK(has("GX_T_NEW") && !has("ANTHROPIC_BASE_URL"));
   unsetenv("ANTHROPIC_API_KEY");
-  unsetenv("AX_T_SET");
+  unsetenv("GX_T_SET");
 
   // A new session has no controlling terminal, and a timeout still kills it.
   ProcResult r = run_process({"/bin/sh", "-c", "(: < /dev/tty) 2>/dev/null && echo tty || echo none"}, "/", 5000, nullptr, {}, {}, true);
@@ -957,9 +1188,9 @@ static void test_withheld_keys() {
     if (const char* v = std::getenv(k.c_str())) saved[k] = v;
     setenv(k.c_str(), ("secret-" + k).c_str(), 1);
   }
-  const char* pass = std::getenv("AX_PASS_KEYS");
+  const char* pass = std::getenv("GX_PASS_KEYS");
   const std::string saved_pass = pass ? pass : "";
-  unsetenv("AX_PASS_KEYS");
+  unsetenv("GX_PASS_KEYS");
   setenv("OPENAI_API_KEY_FILE", "kept", 1);  // only whole names match
 
   auto child = [](const EnvList& env = {}) { return run_process({"/usr/bin/env"}, "/", 5000, nullptr, env).output; };
@@ -968,22 +1199,84 @@ static void test_withheld_keys() {
   CHECK(out.find("PATH=") != std::string::npos);
   CHECK(child({{"OPENAI_API_KEY", "given"}}).find("OPENAI_API_KEY=given\n") != std::string::npos);
 
-  setenv("AX_PASS_KEYS", " OPENAI_API_KEY,XAI_API_KEY\tNOT_A_KEY,", 1);
+  setenv("GX_PASS_KEYS", " OPENAI_API_KEY,XAI_API_KEY\tNOT_A_KEY,", 1);
   out = child();
   CHECK(out.find("secret-OPENAI_API_KEY\n") != std::string::npos && out.find("secret-XAI_API_KEY\n") != std::string::npos);
   CHECK(out.find("secret-ANTHROPIC") == std::string::npos && out.find("secret-OPENCODE") == std::string::npos);
   for (const char* none : {"", " , ", "1", "*", "openai_api_key"}) {
-    setenv("AX_PASS_KEYS", none, 1);
+    setenv("GX_PASS_KEYS", none, 1);
     CHECK(child().find("secret-") == std::string::npos);
   }
 
-  if (pass) setenv("AX_PASS_KEYS", saved_pass.c_str(), 1);
-  else unsetenv("AX_PASS_KEYS");
+  if (pass) setenv("GX_PASS_KEYS", saved_pass.c_str(), 1);
+  else unsetenv("GX_PASS_KEYS");
   unsetenv("OPENAI_API_KEY_FILE");
   for (const std::string& k : keys) {
     if (saved.count(k)) setenv(k.c_str(), saved[k].c_str(), 1);
     else unsetenv(k.c_str());
   }
+}
+
+// What keys do in the message box.
+static void test_draft_editor() {
+  using Key = DraftEditor::Key;
+  DraftEditor e;
+  auto type = [&](std::string_view s) {
+    Key last = Key::None;
+    for (char c : s) last = e.feed(c);
+    return last;
+  };
+  CHECK(type("h\xc3\xa9\xe6\xbc\xa2") == Key::None && e.draft == "h\xc3\xa9\xe6\xbc\xa2");
+  type("\x7f\x7f");  // whole characters
+  CHECK(e.draft == "h");
+  type(" one two  \x17");
+  CHECK(e.draft == "h one ");
+  type("\x15");
+  CHECK(e.draft.empty() && type("\x7f\x17") == Key::None);
+  CHECK(type("\r") == Key::Enter && type("\n") == Key::Enter && type("\x13") == Key::SendNow);
+  CHECK(type("\x03") == Key::Interrupt && type("\x1a") == Key::Suspend);
+  CHECK(type("\x1b[A") == Key::TakeBack && type("\x1bOA") == Key::TakeBack);
+  CHECK(type("\x1b[13;5u") == Key::SendNow && type("\x1b[27;5;13~") == Key::SendNow && type("\x1b[13u") == Key::None);
+  // Other keys do nothing, and leave nothing behind.
+  CHECK(type("\x1b[D\x1b[1;5C\x1b[3~\x1bOP\x1b" "b\x01\x04") == Key::None && e.draft.empty() && !e.in_escape());
+  type("\x1b");
+  CHECK(e.in_escape());
+  e.escape_timeout();
+  type("[A");
+  CHECK(e.draft == "[A");
+  // Pasted text can't press keys.
+  e.draft.clear();
+  CHECK(type("\x1b[200~a\rb\x13\x03\x1b[A\x1b[13;5u\tc") == Key::None && e.draft == "a\nb\tc");
+  CHECK(type("\x1b[201~") == Key::None && type("\r") == Key::Enter && e.draft == "a\nb\tc");
+}
+
+// Where the saves for undo can be cut.
+static void test_undo_cuts() {
+  // Each save is a letter for its turn, '.' for one outside a turn, or '-' or '+' and a letter for an undo or redo.
+  auto cuts = [](const std::string& saves) {
+    std::vector<Undo::Point> points;
+    for (size_t i = 0; i < saves.size(); ++i) {
+      Undo::Point p;
+      p.kind = saves[i] == '.' ? "outside" : saves[i] == '-' ? "undo" : saves[i] == '+' ? "redo" : "step";
+      if (p.kind == "undo" || p.kind == "redo") p.of = saves[++i];
+      else if (p.kind == "step") p.turn = saves[i];
+      points.push_back(p);
+    }
+    std::string out;
+    for (size_t i : Undo::cuts(points)) out += (out.empty() ? "" : " ") + std::to_string(i);
+    return out;
+  };
+  CHECK(cuts("").empty() && cuts(".").empty() && cuts(".abcd").empty());
+  CHECK(cuts(".abcde").empty());         // the first is what the oldest kept turn is compared with
+  CHECK(cuts(".abcdef") == "1");
+  CHECK(cuts(".aaabcdef") == "3");       // never inside a turn
+  CHECK(cuts(".aa.aabcdef") == "5");     // even if something else happened during it
+  CHECK(cuts(".abababcdefg") == "6");    // or two overlap
+  CHECK(cuts(".ab-bcdefg") == "1 3");    // or between a turn and its undo
+  CHECK(cuts(".ab-b+bcdefg") == "1 4");
+  CHECK(cuts(".abcdefgh-a").empty());    // an old turn that was just undone
+  CHECK(cuts("........") == "1 2");      // saves outside turns count too, so they can't grow without limit
+  CHECK(cuts(".abc.....") == "1 2 3");
 }
 
 static void test_line_endings() {
@@ -1032,11 +1325,11 @@ static void test_instructions() {
   const char* old_home = std::getenv("HOME");
   const std::string saved = old_home ? old_home : "";
   setenv("HOME", (base + "/home").c_str(), 1);
-  for (const char* d : {"/home/.ax", "/repo/.git", "/repo/app/src/deep", "/repo/lib", "/repo/both", "/repo/pipe",
+  for (const char* d : {"/home/.gx-cli", "/repo/.git", "/repo/app/src/deep", "/repo/lib", "/repo/both", "/repo/pipe",
                         "/repo/out", "/repo/secret", "/repo/linked", "/repo/big"})
     fs::create_directories(base + d);
   write_text(base + "/AGENTS.md", "ABOVE");
-  write_text(base + "/home/.ax/AGENTS.md", "USER");
+  write_text(base + "/home/.gx-cli/AGENTS.md", "USER");
   write_text(repo + "/AGENTS.md", "ROOT");
   write_text(repo + "/app/CLAUDE.md", "APP");
   write_text(repo + "/app/src/AGENTS.md", "SRC");
@@ -1184,8 +1477,9 @@ static void test_processes() {
     int id = id_of(r);
     CHECK(!r.is_error && r.text.rfind("one\n", 0) == 0 && has(r.text, "still running; full output: "));
     CHECK(procs.list().size() == 1);
-    CHECK(has(control(id).text, "(no new output)"));
-    r = control(id, {{"wait_ms", 5000}});
+    CHECK(has(control(id, {{"wait_ms", 0}}).text, "(no new output)"));
+    r = control(id);  // by default, checking waits for it to end, rather than having the model ask again
+
     CHECK(r.is_error && r.text.rfind("two\n", 0) == 0 && has(r.text, "ended with exit code 4"));
     CHECK(procs.news().empty() && procs.list().empty());
     r = control(id);
@@ -1219,6 +1513,20 @@ static void test_processes() {
     std::string expect;
     for (int i = 1; i <= 20000; ++i) expect += std::to_string(i) + "\n";
     CHECK(read(path) == expect);
+
+    // Color codes and progress redraws go; \r\n line endings and the text stay.
+    r = bash("printf '\\033[31mred\\033[0m\\n10%%\\r50%%\\r100%%\\nx\\r\\ny\\r\\n'");
+    CHECK(r.text.rfind("red\n100%\nx\r\ny\r\n", 0) == 0);
+    // Runs of identical lines are counted.
+    r = bash("echo start; for i in $(seq 50); do echo same; done; echo; echo; echo; echo end");
+    CHECK(r.text.rfind("start\nsame\n... [the line above repeats 49 more times] ...\n\n\n\nend\n", 0) == 0);
+    // Lines that mention errors survive a truncated middle, once each.
+    r = bash("seq 1 5000; echo 'src/a.c:7: error: boom'; echo 'src/a.c:7: error: boom'; seq 1 5000");
+    CHECK(has(r.text, "characters truncated") && has(r.text, "mention errors or warnings:] ...\nsrc/a.c:7: error: boom\n... [the end") &&
+          r.text.find("error: boom") == r.text.rfind("error: boom") && has(r.text, "\n4999\n5000\n"));
+    // The end that is kept starts at a line.
+    CHECK(has(r.text, "[the end of the output:] ...\n\n") &&
+          r.text.substr(r.text.find("[the end of the output:] ...\n\n") + 30, 1).find_first_not_of("0123456789") == std::string::npos);
     r = bash("echo FIRST; head -c 30000000 /dev/zero | tr '\\0' x; echo LAST");
     CHECK(has(r.text, "[start of the output: ") && has(r.text, "-recent.log") && has(r.text, "bytes between them"));
     uintmax_t used = 0, largest = 0;
@@ -1270,9 +1578,8 @@ static void test_processes() {
     std::string lines;
     for (int i = 0; i < 40; ++i) lines += std::string(200, 'b') + "\n";  // more than the terminal holds at once
     r = type(id, lines);
-    size_t got = 0;
-    for (size_t at = 0; (at = r.text.find("len=200\n", at)) != std::string::npos; ++at) ++got;
-    CHECK(!r.is_error && got == 40);
+    // All 40 arrive; being identical, they come back as one line and a count.
+    CHECK(!r.is_error && has(r.text, "len=200\n... [the line above repeats 39 more times] ...\n"));
     type(id, "\x04");
     procs.news();
 
@@ -1377,12 +1684,45 @@ static void test_process_approvals() {
   fs::remove_all(base);
 }
 
+static void test_folding() {
+  std::string body = "$ make\nbuilding\n";
+  for (int i = 0; i < 200; ++i) body += "compiling unit " + std::to_string(i) + "\n";
+  body += "src/a.c:3: error: boom\n";
+  for (int i = 0; i < 200; ++i) body += "linking part " + std::to_string(i) + "\n";
+  body += "12 passed, 1 failed\ndone\n";
+  const std::string f = fold_text(body, "[H]");
+  CHECK(f == "[H]\n$ make\nbuilding\n… 200 lines left out …\nsrc/a.c:3: error: boom\n… 199 lines left out …\n"
+             "linking part 199\n12 passed, 1 failed\ndone");
+  CHECK(fold_text("a\nb\nc\n", "[H]").empty());                 // too short to fold
+  std::string dense;
+  for (int i = 0; i < 20; ++i) dense += "error " + std::to_string(i) + "\n";
+  CHECK(fold_text(dense, "[H]").empty());                           // all of it matters: not halved
+  CHECK(notable_line("Traceback (most recent call last):") && notable_line("WARNING: x") && !notable_line("ok"));
+
+  FoldCosts c;
+  c.savings = 3000;
+  c.cache_cold = true;
+  CHECK(fold_pays(c));
+  c.savings = 2000;
+  CHECK(!fold_pays(c));  // too little
+  c = FoldCosts{};
+  c.savings = 30000, c.suffix = 20000, c.candidates = 20, c.requests = 60, c.since_last = 30;
+  CHECK(fold_pays(c));   // warm, but 0.1 * 30000 * 20 > 1.6 * 1.15 * 20000
+  c.suffix = 400000;
+  CHECK(!fold_pays(c));  // rewriting a long rest of the conversation costs more
+  c.suffix = 20000, c.since_last = 5;
+  CHECK(!fold_pays(c));  // folded just now
+}
+
 int main() {
+  test_folding();
   test_tty_cleaner();
   test_processes();
   test_process_approvals();
   test_login_env();
   test_withheld_keys();
+  test_draft_editor();
+  test_undo_cuts();
   test_line_endings();
   test_instructions();
   test_sensitive_reads();
@@ -1395,9 +1735,12 @@ int main() {
   test_process_exit();
   test_approval_details();
   test_read_only_options();
+  test_read_only_chains();
+  test_gx_tools();
   test_feedback_safety();
   test_feedback();
   test_mcp_config();
+  test_mcp_catalog();
   test_bash_rules();
   test_compaction_stream();
   test_hashes();

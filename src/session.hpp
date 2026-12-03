@@ -1,10 +1,11 @@
-// Saved conversations: one append-only file of JSON lines each, in ~/.ax/sessions.
+// Saved conversations: one append-only file of JSON lines each, in ~/.gx-cli/sessions.
 //
 //   session  (line 1) what `ax -r` lists: version, cwd, provider, title, ...
 //   setup    (line 2) the system prompt and tools, which must be the same after resuming
 //   splice   a change to the history: at `at`, remove `remove` messages and insert `add`. With kind
 //            "prompt" it starts a turn (`attached` names the chats that go with it); with "undo"
-//            it removes the latest one
+//            it removes the latest one. "message" is one the user sent during a turn, and
+//            "unsent" removes the latest of those
 //   call     a tool call is about to run
 //   result   its result, or why it didn't run
 //   results  the results since the last reply become one message
@@ -31,6 +32,7 @@ struct SavedSession {
   json::Value system, tools;
   json::Array messages;
   std::string undone;  // see Agent
+  std::string base_effort;  // what the history's requests are sent with; see Agent
   int64_t context_tokens = 0;
   int last_process = 0;
   // Part of the conversation is missing from the file, and the model hasn't been told.
@@ -52,8 +54,8 @@ struct SessionInfo {
 // summarized since, but not the ones that were undone.
 struct Chat {
   struct Item {
-    enum Kind { Reply, Call, Summary } kind = Reply;
-    std::string text;    // of the reply, or the tool and a summary of its input
+    enum Kind { Reply, Call, Summary, Message } kind = Reply;
+    std::string text;    // of the reply or message, or the tool and a summary of its input
     std::string id;      // of the call
     std::string output;  // the start of its result
     bool done = false, failed = false;
