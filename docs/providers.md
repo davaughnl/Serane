@@ -79,11 +79,12 @@ The built-in DeepSeek and Groq definitions use `DEEPSEEK_API_KEY` and `GROQ_API_
 | `models` | Nonempty array of model objects; required for a new provider |
 | `defaultModel` | Configured model ID to select when neither `-m` nor `GX_MODEL` is supplied |
 | `headers` | Extra HTTP headers, with literal values or exact `$VARIABLE` references |
-| `compat` | Chat Completions compatibility settings below |
+| `compat` | Compatibility settings for `openai-completions` or `anthropic-messages`, below |
 
 Model objects accept `id`, `contextWindow`, `maxTokens`, `reasoning`, and `images`. Token limits are positive
 integers. `contextWindow` controls automatic compaction; `GX_CONTEXT_WINDOW` takes precedence. `maxTokens`
-caps the request's output limit. Chat Completions models default to text input and no `reasoning_effort` field;
+caps the request's output limit; without it, a model with a `contextWindow` is asked for at most a quarter of that
+window, so small local models are not asked for more output than they can hold. Chat Completions models default to text input and no `reasoning_effort` field;
 set `images: true` for image-capable models and `reasoning: true` for models accepting reasoning effort.
 An image sent to a text-only model produces a clear error before any request is made.
 
@@ -108,6 +109,19 @@ Reasoning deltas in `reasoning_content` or `reasoning` are normalized into the e
 Parallel tool-call fragments are accumulated and validated before tools can execute. Output limits, refusals,
 malformed arguments, and interrupted streams use the existing agent error and retry handling. Cached input tokens
 are accounted for separately from uncached input. Without provider usage data, token totals remain unknown.
+
+## Anthropic Messages compatibility
+
+Other services that speak `anthropic-messages` (gateways, or other vendors' Anthropic-compatible endpoints) may
+not accept every field Anthropic's own API takes. Server-side refusal fallbacks, per-message effort and cache warming
+are only used with the built-in `anthropic` provider. The rest can be turned off per provider:
+
+| `compat` field | Default | Meaning |
+|---|---|---|
+| `cacheControl` | true | Send top-level `cache_control` for automatic prompt caching |
+| `thinking` | true | Send `thinking: {"type": "adaptive"}` |
+| `effort` | true | Send `output_config.effort` |
+| `fallbacks` | false | Send `fallbacks` and its beta header (true for the built-in `anthropic` provider) |
 
 ## Override a built-in definition
 

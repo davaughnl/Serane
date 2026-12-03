@@ -35,6 +35,7 @@ struct Config {
   std::string provider = "anthropic";  // see provider.hpp
   Api api = Api::AnthropicMessages;
   CompletionsOptions completions;
+  MessagesOptions messages;
   std::vector<std::string> provider_headers;
   std::string models_url;              // "" for the usual one
   // Gives a current bearer token, for sign-ins that expire: token, error, and the token that was just rejected ("" if none).

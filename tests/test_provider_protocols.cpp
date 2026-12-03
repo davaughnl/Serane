@@ -40,6 +40,11 @@ static void test_conversion() {
   CHECK(body["tools"].at(0)["function"]["parameters"]["type"].as_str() == "object");
   CHECK(!body.find("store") && !body.find("include") && !body.find("prompt_cache_key") && !body.find("reasoning"));
 
+  // Separate text blocks, such as gx's notes before the user's words, stay separate.
+  const Array notes = json::parse(R"([{"role":"user","content":[{"type":"text","text":"<ax-note>n</ax-note>"},
+    {"type":"text","text":"Fix it"}]}])").items();
+  CHECK(completions_body(req, "SYSTEM", tools, notes, 1)["messages"].at(1)["content"].as_str() == "<ax-note>n</ax-note>\n\nFix it");
+
   req.model = "other";
   req.compat.max_tokens_field = "max_completion_tokens";
   req.compat.system_role = "developer";
@@ -178,6 +183,19 @@ static void test_configuration() {
     CHECK(!merge_provider_config(list, json::parse(raw), error));
     CHECK(!error.empty() && list.size() == before.size() && list[0].base_url == before[0].base_url);
   }
+  // anthropic-messages providers take their own compat fields, which default to what Anthropic's API takes,
+  // except refusal fallbacks, which only Anthropic offers.
+  std::vector<Provider> messages_list;
+  CHECK(merge_provider_config(messages_list, json::parse(R"({"providers":{"proxy":{"api":"anthropic-messages",
+    "baseUrl":"https://proxy.example","apiKeyEnv":"PROXY_KEY","models":[{"id":"kimi"}],
+    "compat":{"cacheControl":false,"thinking":false}}}})"), error));
+  CHECK(!messages_list[0].messages.cache_control && !messages_list[0].messages.thinking);
+  CHECK(messages_list[0].messages.effort && !messages_list[0].messages.fallbacks);
+  CHECK(!merge_provider_config(messages_list, json::parse(R"({"providers":{"proxy":{"compat":{"streamUsage":false}}}})"), error));
+  CHECK(!merge_provider_config(messages_list, json::parse(R"({"providers":{"r":{"api":"openai-responses",
+    "baseUrl":"https://r.example","requiresKey":false,"models":[{"id":"m"}],"compat":{"thinking":false}}}})"), error));
+  const Provider* anthropic = find_provider("anthropic");
+  CHECK(anthropic && anthropic->messages.fallbacks && anthropic->messages.cache_control);
   Api api;
   CHECK(parse_api("openai-completions", api) && request_path(api) == "/chat/completions");
   CHECK(!parse_api("garbage", api));

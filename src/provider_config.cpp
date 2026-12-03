@@ -94,8 +94,19 @@ bool read_models(Provider& p, const Value& value, const std::string& where, std:
   return true;
 }
 
+bool read_messages_compat(Provider& p, const Value& value, const std::string& where, std::string& error) {
+  if (!fields(value, {"cacheControl", "thinking", "effort", "fallbacks"}, where, error)) return false;
+  auto& m = p.messages;
+  return flag(value, "cacheControl", m.cache_control, where, error) && flag(value, "thinking", m.thinking, where, error) &&
+         flag(value, "effort", m.effort, where, error) && flag(value, "fallbacks", m.fallbacks, where, error);
+}
+
 bool read_compat(Provider& p, const Value& value, const std::string& where, std::string& error) {
-  if (p.api != Api::OpenAICompletions) { error = where + " is only supported for openai-completions"; return false; }
+  if (p.api == Api::AnthropicMessages) return read_messages_compat(p, value, where, error);
+  if (p.api != Api::OpenAICompletions) {
+    error = where + " is only supported for openai-completions and anthropic-messages";
+    return false;
+  }
   if (!fields(value, {"maxTokensField", "systemRole", "streamUsage", "reasoningEffort", "reasoningReplay"}, where, error)) return false;
   auto& c = p.completions;
   if (!text(value, "maxTokensField", c.max_tokens_field, where, error) ||

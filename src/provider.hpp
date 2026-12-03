@@ -31,6 +31,7 @@ struct Provider {
   std::vector<ProviderModel> models;  // suggestions, the default first
   bool requires_key = true;
   CompletionsOptions completions;
+  MessagesOptions messages;
   std::map<std::string, std::string> headers;  // literal values or $ENV references
 };
 
@@ -39,6 +40,10 @@ const std::vector<Provider>& providers();
 const Provider* find_provider(const std::string& id);
 const ProviderModel* find_provider_model(const std::string& provider, const std::string& model);
 ModelInfo configured_model_info(const std::string& provider, const std::string& model);
+// The output limit to request: `requested`, capped by the configured model's maxTokens, or, without one, by a
+// quarter of its contextWindow, so that a small local model is never asked for more than it can hold.
+// 0 if the model has neither, so the request should keep the API's own default where that is allowed.
+int configured_output_limit(const std::string& provider, const std::string& model, int requested);
 // Startup only, before agent threads: ACP may import GX_MODELS_FILE from the login shell.
 void reload_providers();
 

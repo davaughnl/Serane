@@ -40,4 +40,13 @@ struct CompletionsOptions {
   bool reasoning_replay = false;  // replay reasoning_content alongside tool calls, as DeepSeek requires
 };
 
+// What an anthropic-messages request may carry. Anthropic's own API takes all of it; other services that
+// speak the protocol may reject or ignore some of it, so a configured provider can turn each part off.
+struct MessagesOptions {
+  bool cache_control = true;  // top-level automatic prompt caching
+  bool thinking = true;       // thinking: adaptive
+  bool effort = true;         // output_config.effort
+  bool fallbacks = false;     // server-side refusal fallbacks, a beta only Anthropic's API offers
+};
+
 }  // namespace ax

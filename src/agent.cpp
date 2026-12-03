@@ -1026,14 +1026,13 @@ void Agent::append_messages(std::string& s, size_t count) const {
 std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
   const CacheInfo& cache = info_.cache;
   const std::string kept = retention();
-  const ProviderModel* configured = find_provider_model(cfg_.provider, cfg_.model);
-  const int output_limit = configured && configured->max_tokens ? std::min(cfg_.max_tokens, configured->max_tokens) : cfg_.max_tokens;
+  const int configured_limit = configured_output_limit(cfg_.provider, cfg_.model, cfg_.max_tokens);
+  const int output_limit = configured_limit ? configured_limit : cfg_.max_tokens;
   if (cfg_.api == Api::OpenAICompletions) {
-    CompletionsRequest req{cfg_.model, request_effort(), cfg_.max_tokens, false, false, compact_now, cfg_.completions};
+    CompletionsRequest req{cfg_.model, request_effort(), output_limit, false, false, compact_now, cfg_.completions};
     if (const ProviderModel* model = find_provider_model(cfg_.provider, cfg_.model)) {
       req.reasoning = model->reasoning;
       req.images = model->images;
-      if (model->max_tokens) req.max_tokens = std::min(req.max_tokens, model->max_tokens);
     }
     return completions_body(req, system_.at(0)["text"].as_str(), tools_, messages_, count).dump();
   }
@@ -1059,7 +1058,7 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
     }
     const std::string& instructions = system_.at(0)["text"].as_str();
     Value body = responses_body(req, instructions, tools_);
-    if (configured && configured->max_tokens) body.set("max_output_tokens", output_limit);
+    if (configured_limit) body.set("max_output_tokens", output_limit);
     Array input;
     if (instructions_in_input(cfg_.model)) input.push_back(developer_item(instructions));
     for (size_t i = 0; i < count; ++i) {
@@ -1078,13 +1077,14 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
       {"stream", !warm},
   };
   // Automatic prompt caching: the whole prefix is reused across turns.
-  if (kept != "none") {
+  if (kept != "none" && cfg_.messages.cache_control) {
     Object cc{{"type", "ephemeral"}};
     if (kept == "long") cc.emplace_back("ttl", cache.long_value);
     body.emplace_back("cache_control", Value(std::move(cc)));
   }
-  body.emplace_back("thinking", Value(Object{{"type", "adaptive"}, {"display", cfg_.show_thinking ? "summarized" : "omitted"}}));
-  body.emplace_back("output_config", Value(Object{{"effort", request_effort()}}));
+  if (cfg_.messages.thinking)
+    body.emplace_back("thinking", Value(Object{{"type", "adaptive"}, {"display", cfg_.show_thinking ? "summarized" : "omitted"}}));
+  if (cfg_.messages.effort) body.emplace_back("output_config", Value(Object{{"effort", request_effort()}}));
   body.emplace_back("system", system_);
   body.emplace_back("tools", tools_);
   if (fallbacks()) body.emplace_back("fallbacks", "default");
@@ -1439,7 +1439,9 @@ bool Agent::send(StreamAccumulator& acc, bool compact_now, Rejected& rejected) {
 }
 
 // Haiku has no server-side refusal fallback.
-bool Agent::fallbacks() const { return cfg_.fallbacks && cfg_.model.find("haiku") == std::string::npos; }
+bool Agent::fallbacks() const {
+  return cfg_.fallbacks && cfg_.messages.fallbacks && cfg_.model.find("haiku") == std::string::npos;
+}
 
 bool Agent::needs_approval(const std::string& name, const json::Value& input) const {
   if (cfg_.yolo || name == "mcp") return false;  // calls to MCP tools don't get here as `mcp`

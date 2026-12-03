@@ -236,6 +236,25 @@ def test_configuration_and_models(stack):
     code, out = f.run()
     check(code == 1 and "set MISSING_CUSTOM_KEY" in out and len(f.paths) == count, "custom API keys are required when configured", out)
 
+    f = Fixture(stack)
+    f.configure(models=[{"id": "coder", "contextWindow": 32768}])
+    code, out = f.run()
+    check(code == 0 and f.bodies[0]["max_tokens"] == 8192,
+          "without maxTokens, the output limit stays well inside a small context window", out + str(f.bodies[:1])[:200])
+
+    f = Fixture(stack)
+    f.configure(api="anthropic-messages", baseUrl=f.url, models=[{"id": "kimi"}])
+    code, out = f.run()
+    body, headers = f.bodies[0], f.headers[0]
+    check(code == 0 and "fallbacks" not in body and "anthropic-beta" not in headers and "cache_control" in body,
+          "other anthropic-messages services get no Anthropic-only betas", out + str(body)[:200])
+    f.configure(api="anthropic-messages", baseUrl=f.url, models=[{"id": "kimi"}],
+                compat={"cacheControl": False, "thinking": False, "effort": False})
+    code, out = f.run()
+    body = f.bodies[-1]
+    check(code == 0 and not {"cache_control", "thinking", "output_config"} & set(body),
+          "anthropic-messages compat turns off caching, thinking and effort", out + str(body)[:200])
+
 
 def test_resume_compaction_and_acp(stack):
     f = Fixture(stack, [{"text": "first", "reasoning": "private planning"}, "second", "third"])

@@ -53,6 +53,8 @@ struct Registry {
     builtin_keys.push_back("ANTHROPIC_AUTH_TOKEN");
     for (const auto& p : list)
       if (!p.key_env.empty()) builtin_keys.push_back(p.key_env);
+    for (auto& p : list)
+      if (p.id == "anthropic") p.messages.fallbacks = true;  // only Anthropic's own API offers them
     load_provider_config(list, error);
   }
 };
@@ -89,10 +91,26 @@ ModelInfo configured_model_info(const std::string& provider, const std::string& 
       const auto window = info.context_window;
       info = ModelInfo{};  // Responses-only effort and caching fields never leak into another protocol
       info.context_window = window;
-    } else if (p->api == Api::AnthropicMessages) info = model_info("anthropic", model);
+    } else if (p->api == Api::AnthropicMessages) {
+      info = model_info("anthropic", model);
+      if (p->id != "anthropic") {
+        // Per-message effort is an Anthropic beta, and so is a warming request with no output.
+        info.effort_updates = false;
+        info.cache.input_price = 0;
+      }
+      if (!p->messages.cache_control) info.cache.short_ttl = info.cache.long_ttl = 0;
+    }
   }
   if (const auto* m = find_provider_model(provider, model); m && m->context_window) info.context_window = m->context_window;
   return info;
+}
+
+int configured_output_limit(const std::string& provider, const std::string& model, int requested) {
+  const ProviderModel* m = find_provider_model(provider, model);
+  if (!m) return 0;
+  if (m->max_tokens) return std::min(requested, m->max_tokens);
+  if (m->context_window) return static_cast<int>(std::min<int64_t>(requested, std::max<int64_t>(1, m->context_window / 4)));
+  return 0;
 }
 
 std::vector<std::string> provider_keys() {
@@ -150,6 +168,7 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
   cfg.provider = p->id;
   cfg.api = p->api;
   cfg.completions = p->completions;
+  cfg.messages = p->messages;
   cfg.provider_headers.clear();
   for (const auto& [name, value] : p->headers) {
     const char* from_env = !value.empty() && value[0] == '$' ? env(value.substr(1)) : nullptr;

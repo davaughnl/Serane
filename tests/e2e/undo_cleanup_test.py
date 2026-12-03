@@ -71,10 +71,23 @@ def ax(*args, cwd=None, code=0, env=None):
     return out
 
 
-def ids():
-    """The saves that `ax restore` lists, the newest first, as (id, rest of the line)."""
-    lines = [l.split("  ", 1) for l in ax("restore").splitlines()]
-    return [(l[0], l[1]) for l in lines if len(l) == 2 and len(l[0]) == 8]
+def store():
+    return next(f"{home}/.gx-cli/undo/{s}" for s in os.listdir(f"{home}/.gx-cli/undo") if s.startswith("my_project-"))
+
+
+def saves(path=None):
+    """Every save's id, the oldest first."""
+    return git("--git-dir", path or store(), "log", "--reverse", "--format=%H", "refs/ax/timeline").split()
+
+
+def disk(path):
+    return sum(os.lstat(os.path.join(d, f)).st_blocks * 512 for d, _, files in os.walk(path) for f in files)
+
+
+def sound(path=None):
+    """Every object that any save needs is there, and intact."""
+    p = subprocess.run(["git", "--git-dir", path or store(), "fsck", "--strict", "--full"], capture_output=True, text=True)
+    return p.returncode == 0 and not any(w in p.stdout + p.stderr for w in ("missing", "error", "broken", "Could not")), p.stdout + p.stderr
 
 
 def put(path, data="", mode=None):

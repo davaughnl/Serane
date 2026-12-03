@@ -27,6 +27,7 @@ Value user_content(Array parts) {
   std::string text;
   for (const auto& p : parts) {
     images = images || p["type"].as_str() != "text";
+    if (!text.empty()) text += "\n\n";  // gx's notes and instructions are separate blocks before the user's text
     text += p["text"].as_str();
   }
   return images ? Value(std::move(parts)) : Value(text);
