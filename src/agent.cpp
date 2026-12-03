@@ -348,6 +348,10 @@ bool Agent::headers(bool compact_now, const std::string& rejected_token, std::ve
   if (cfg_.get_token && !cfg_.get_token(token, error, rejected_token)) return false;
   if (cfg_.responses) {
     out.push_back("authorization: Bearer " + (cfg_.get_token ? token : cfg_.api_key));
+    if (cfg_.provider == "chatgpt" && retention() != "none") {
+      out.push_back("session-id: " + session_);
+      out.push_back("x-client-request-id: " + session_);
+    }
     if (cfg_.provider.rfind("opencode", 0) == 0) out.push_back("x-opencode-session: " + session_);
     return true;
   }
