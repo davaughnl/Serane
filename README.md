@@ -30,12 +30,19 @@ There are two ways to use a model:
 | `vercel` | `AI_GATEWAY_API_KEY` | `openai/gpt-6.2-sol` |
 | `xai` (or `grok`) | `XAI_API_KEY` | `grok-4.7` |
 | `opencode`, `opencode-go` | `OPENCODE_API_KEY` | `gpt-6.2-sol`, `grok-4.7` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` |
+| `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 
 Without `-p`, gx uses Anthropic if it has a key, else the only other one you have set up. If there are several, it
 asks you to choose rather than guess who gets your code. `gx models -p <provider>` lists models, and `-m` picks one.
 Some OpenCode models use another API, which OpenCode says it translates. Its free models only work in OpenCode itself.
 Each address can be changed with `<PREFIX>_BASE_URL` (such as `OPENAI_BASE_URL`), for servers with a Responses API.
 Use `-e default` for models without reasoning settings.
+
+Add compatible services and local servers in `~/.gx-cli/models.json`, or override its path with `GX_MODELS_FILE`.
+Provider definitions select Anthropic Messages, OpenAI Responses, or OpenAI Chat Completions independently of the
+service. They can declare authentication variables, model limits and compatibility options without rebuilding gx.
+See [configuring providers](docs/providers.md) and the [example configuration](examples/models.json).
 
 **Another agent does the work** (`-a`), with its own tools and sign-in, so no API key is needed:
 `gx -a grok`, `gx -a opencode`, `gx -a codex` or `gx -a claude`.
@@ -202,7 +209,8 @@ Files that lead outside the project or to secrets are skipped. `--no-instruction
   `~/.cargo/registry/src`, `~/.rustup/toolchains` and `~/go/pkg/mod` doesn't, except for such files. Commands aren't sandboxed:
   a recursive search can still show a secret file it wasn't given by name.
 - Commands, MCP servers and syntax checks don't get the providers' API keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
-  `OPENAI_API_KEY`, `AI_GATEWAY_API_KEY`, `XAI_API_KEY`, `OPENCODE_API_KEY`). To pass some on, for example for tests that
+  `OPENAI_API_KEY`, `AI_GATEWAY_API_KEY`, `XAI_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, and
+  credential variables named by custom providers). To pass some on, for example for tests that
   need one, name them before starting gx: `GX_PASS_KEYS=OPENAI_API_KEY,XAI_API_KEY`. To give one to a single MCP server,
   set it in that server's `env`. Agents run with `gx -a` still get them all. This prevents accidental leaks, but doesn't
   stop a command that looks for keys: it can read files and the environment gx started with (`ps eww` on macOS).

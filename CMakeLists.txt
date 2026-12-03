@@ -37,7 +37,10 @@ add_library(axcore STATIC
   src/login_env.cpp
   src/process.cpp
   src/responses.cpp
+  src/completions.cpp
+  src/completions_stream.cpp
   src/provider.cpp
+  src/provider_config.cpp
   src/chatgpt.cpp
   src/session.cpp
   src/history.cpp
@@ -66,6 +69,9 @@ enable_testing()
 add_executable(ax_tests tests/test_core.cpp)
 target_link_libraries(ax_tests PRIVATE axcore)
 add_test(NAME core COMMAND ax_tests)
+add_executable(provider_protocol_tests tests/test_provider_protocols.cpp)
+target_link_libraries(provider_protocol_tests PRIVATE axcore)
+add_test(NAME provider_protocols COMMAND provider_protocol_tests)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/cli_test.py $<TARGET_FILE:gx>)
@@ -81,11 +87,13 @@ if(Python3_FOUND)
   set_tests_properties(calls PROPERTIES TIMEOUT 200)
   add_test(NAME providers COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/provider_test.py $<TARGET_FILE:gx>)
   set_tests_properties(providers PROPERTIES TIMEOUT 180)
+  add_test(NAME completions COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/completions_test.py $<TARGET_FILE:gx>)
+  set_tests_properties(completions PROPERTIES TIMEOUT 180)
 endif()
 
 option(GX_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
 if(GX_SANITIZE)
-  foreach(t axcore gx ax_tests)
+  foreach(t axcore gx ax_tests provider_protocol_tests)
     target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(${t} PRIVATE -fsanitize=address,undefined)
   endforeach()

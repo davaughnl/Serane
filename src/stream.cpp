@@ -41,10 +41,18 @@ json::Value* StreamAccumulator::block(size_t i) {
 
 void StreamAccumulator::handle(std::string_view event, std::string_view data) {
   if (event == "ping" || data.empty()) return;
+  if (api_ == Api::OpenAICompletions && data == "[DONE]") return finish_completions();
   json::Value ev;
-  if (!json::try_parse(data, ev)) return;
+  if (!json::try_parse(data, ev)) {
+    if (api_ == Api::OpenAICompletions) {
+      error_type = "invalid_response";
+      error_message = "Chat Completions sent malformed JSON";
+    }
+    return;
+  }
   const std::string& type = ev["type"].as_str();
-  if (responses_) return handle_responses(type, ev);
+  if (api_ == Api::OpenAIResponses) return handle_responses(type, ev);
+  if (api_ == Api::OpenAICompletions) return handle_completions(ev);
 
   if (type == "message_start") {
     read_usage(ev["message"]["usage"], usage);

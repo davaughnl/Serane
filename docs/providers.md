@@ -1,0 +1,136 @@
+# Configuring model providers
+
+gx has nine built-in provider options: `anthropic`, `chatgpt`, `openai`, `vercel`, `xai`, `opencode`,
+`opencode-go`, `deepseek`, and `groq`. Provider definitions describe a service; API adapters handle its wire protocol.
+All three adapters use the same agent, tools, approvals, saved conversations, and compaction.
+
+| API value | Request path, appended to `baseUrl` |
+|---|---|
+| `anthropic-messages` | `/v1/messages` |
+| `openai-responses` | `/responses` |
+| `openai-completions` | `/chat/completions` |
+
+OpenAI-compatible Chat Completions servers need `openai-completions`; a base URL override alone does not change
+the protocol. Gemini, Bedrock and other distinct protocols need additional adapters.
+
+## Add a local server
+
+Create `~/.gx-cli/models.json` with the model ID actually exposed by your server:
+
+```json
+{
+  "providers": {
+    "local": {
+      "name": "Local server",
+      "api": "openai-completions",
+      "baseUrl": "http://127.0.0.1:1234/v1",
+      "requiresKey": false,
+      "models": [
+        { "id": "your-loaded-model-id", "contextWindow": 32768, "maxTokens": 8192 }
+      ]
+    }
+  }
+}
+```
+
+Run `gx -p local "Explain this project"`. No dummy key is needed. `gx models -p local` fetches the server's model
+list. Only configure models that support tool calling. An unauthenticated endpoint is selected explicitly with
+`-p` or `GX_PROVIDER`, rather than being chosen automatically whenever it appears in the file.
+
+## Add a hosted service
+
+Use `apiKeyEnv` to name an environment variable, then export its value before starting gx:
+
+```json
+{
+  "providers": {
+    "my-service": {
+      "api": "openai-completions",
+      "baseUrl": "https://api.example.com/v1",
+      "apiKeyEnv": "MY_SERVICE_API_KEY",
+      "models": [
+        { "id": "coder", "contextWindow": 131072, "maxTokens": 16384 }
+      ]
+    }
+  }
+}
+```
+
+Then run `gx -p my-service -m coder "Explain this project"`. A configured provider with an API key participates
+in automatic selection, just like built-in providers. If several are configured, choose one explicitly.
+
+The built-in DeepSeek and Groq definitions use `DEEPSEEK_API_KEY` and `GROQ_API_KEY`, with address overrides
+`DEEPSEEK_BASE_URL` and `GROQ_BASE_URL`. DeepSeek defaults to `deepseek-flash`; Groq defaults to
+`openai/gpt-oss-120b`. Model IDs and limits are based on the providers' December 2026 documentation:
+[DeepSeek models](https://api-docs.deepseek.com/quick_start/pricing/) and
+[Groq GPT-OSS](https://console.groq.com/docs/model/openai/gpt-oss-120b).
+
+## Provider fields
+
+| Field | Meaning |
+|---|---|
+| `name` | Display name; defaults to the provider ID |
+| `api` | One of the three API values above; required for a new provider |
+| `baseUrl` | Absolute HTTP(S) base URL; required for a new provider |
+| `apiKeyEnv` | Environment variable holding an API key; required unless `requiresKey` is false |
+| `requiresKey` | Defaults to true; false permits unauthenticated servers |
+| `baseUrlEnv` | Optional environment variable that overrides `baseUrl` |
+| `modelsUrl` | Optional absolute address for model discovery; otherwise gx uses the API's `/models` path |
+| `models` | Nonempty array of model objects; required for a new provider |
+| `defaultModel` | Configured model ID to select when neither `-m` nor `GX_MODEL` is supplied |
+| `headers` | Extra HTTP headers, with literal values or exact `$VARIABLE` references |
+| `compat` | Chat Completions compatibility settings below |
+
+Model objects accept `id`, `contextWindow`, `maxTokens`, `reasoning`, and `images`. Token limits are positive
+integers. `contextWindow` controls automatic compaction; `GX_CONTEXT_WINDOW` takes precedence. `maxTokens`
+caps the request's output limit. Chat Completions models default to text input and no `reasoning_effort` field;
+set `images: true` for image-capable models and `reasoning: true` for models accepting reasoning effort.
+An image sent to a text-only model produces a clear error before any request is made.
+
+`headers` are sent on model requests and discovery. For example, `"X-Gateway-Key": "$GATEWAY_TOKEN"` reads that
+variable. Missing variables and invalid header values fail with an error. Authentication and transport headers
+such as `Authorization`, `x-api-key`, `Host`, `Content-Type`, and `Content-Length` are reserved.
+Custom credential variables, including those referenced by headers, are withheld from commands and MCP servers,
+alongside all built-in provider keys. `GX_PASS_KEYS` explicitly allows named variables to child processes.
+No shell commands or executable configuration values are evaluated.
+
+## Chat Completions compatibility
+
+| `compat` field | Default | Meaning |
+|---|---|---|
+| `maxTokensField` | `max_tokens` | Either `max_tokens` or `max_completion_tokens` |
+| `systemRole` | `system` | Either `system` or `developer` |
+| `streamUsage` | true | Request a trailing usage chunk with `stream_options.include_usage` |
+| `reasoningEffort` | false | Send `reasoning_effort` when the model also has `reasoning: true` and effort is not `default` |
+| `reasoningReplay` | false | Replay the same model's reasoning as `reasoning_content`; enabled for DeepSeek |
+
+Reasoning deltas in `reasoning_content` or `reasoning` are normalized into the existing thinking blocks.
+Parallel tool-call fragments are accumulated and validated before tools can execute. Output limits, refusals,
+malformed arguments, and interrupted streams use the existing agent error and retry handling. Cached input tokens
+are accounted for separately from uncached input. Without provider usage data, token totals remain unknown.
+
+## Override a built-in definition
+
+Entries with a built-in ID update only the fields supplied. Models are added or updated by ID; omitted model
+metadata and other existing models remain available. For example:
+
+```json
+{
+  "providers": {
+    "groq": {
+      "models": [{ "id": "openai/gpt-oss-120b", "maxTokens": 8192 }]
+    }
+  }
+}
+```
+
+The `chatgpt` sign-in provider and its `codex` alias cannot be redefined. `grok` is reserved as the `xai` alias.
+Existing sessions retain their provider ID; changing that provider's configuration changes where subsequent
+requests go, so use a new provider ID when two services should remain distinct.
+
+The configuration is loaded once per process at startup. Restart gx after editing it. `GX_MODELS_FILE` selects
+another file instead of `~/.gx-cli/models.json`; a missing explicit file is an error. Configuration is read only
+from this user-selected location. Project-local `models.json` files do not affect authentication or routing.
+Malformed JSON, unknown fields, invalid API names and invalid limits fail before requests are sent.
+
+See [examples/models.json](../examples/models.json) for a combined local and hosted configuration.

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "catalog.hpp"
+#include "api.hpp"
 #include "feedback.hpp"
 #include "http.hpp"
 #include "instructions.hpp"
@@ -32,7 +33,9 @@ extern std::atomic<bool> g_cancel;  // set by SIGINT in terminal modes
 
 struct Config {
   std::string provider = "anthropic";  // see provider.hpp
-  bool responses = false;              // use the Responses API instead of the Messages API
+  Api api = Api::AnthropicMessages;
+  CompletionsOptions completions;
+  std::vector<std::string> provider_headers;
   std::string models_url;              // "" for the usual one
   // Gives a current bearer token, for sign-ins that expire: token, error, and the token that was just rejected ("" if none).
   std::function<bool(std::string&, std::string&, const std::string&)> get_token;
