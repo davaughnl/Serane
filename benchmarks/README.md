@@ -1,0 +1,28 @@
+# Feedback evaluation
+
+`feedback.py` runs paired fresh workspaces with feedback on and off, alternating their order using a fixed seed.
+Fixtures and independent verifier commands are in a JSON manifest. The included three tasks are smoke examples;
+use 10–20 representative tasks and several repetitions to assess repair quality.
+
+Inspect the plan without making requests or running verifiers:
+
+```sh
+python3 benchmarks/feedback.py benchmarks/feedback-tasks.json --runs 3
+```
+
+After choosing the provider, model, task set, and spending limit, execute it explicitly:
+
+```sh
+python3 benchmarks/feedback.py benchmarks/feedback-tasks.json --runs 3 \
+  --gx /absolute/path/to/gx --provider openai --model MODEL --execute \
+  --max-turns 12 --timeout 180 --output feedback-results.jsonl
+```
+
+Each row records independently checked success, elapsed time, requests, tool calls, input/output/cache tokens,
+and cumulative feedback time and checker counts. Compare paired success and elapsed time before interpreting
+token savings. Retries can exceed the model-loop request limit; that limit is not a monetary spending cap.
+Configure any financial cap with your provider. Prices are not guessed; compute cost from your account's rates.
+
+Execution runs generated code and the manifest's verifier commands locally. Use disposable fixtures you trust;
+the workspace copies isolate files, but they are not an operating-system sandbox. Runs inherit provider sign-in
+and use the harness's normal key filtering for commands. No live benchmark is part of the automated test suite.

@@ -1,0 +1,20 @@
+[
+  {
+    "id": "json-repair",
+    "files": {"config.json": "{\"enabled\": true,}\n"},
+    "prompt": "Fix the JSON syntax in config.json while keeping enabled true.",
+    "verify": [["python3", "-I", "-c", "import json; assert json.load(open('config.json')) == {'enabled': True}"]]
+  },
+  {
+    "id": "python-boundary",
+    "files": {"numbers.py": "def positive(values):\n    return [value for value in values if value >= 0]\n"},
+    "prompt": "Fix positive() in numbers.py so it returns only numbers strictly greater than zero. Keep its existing order.",
+    "verify": [["python3", "-c", "from numbers import positive; assert positive([-1, 0, 2, 1]) == [2, 1]; assert positive([]) == []"]]
+  },
+  {
+    "id": "shell-syntax",
+    "files": {"greet.sh": "if [ -n \"$1\" ]\n  printf 'Hello %s\\n' \"$1\"\nfi\n"},
+    "prompt": "Repair greet.sh so bash greet.sh Ada prints Hello Ada followed by a newline, and no argument prints nothing.",
+    "verify": [["bash", "-n", "greet.sh"], ["python3", "-I", "-c", "import subprocess; assert subprocess.check_output(['bash','greet.sh','Ada']) == b'Hello Ada\\n'; assert subprocess.check_output(['bash','greet.sh']) == b''"]]
+  }
+]
