@@ -10,6 +10,7 @@
 #include <ctime>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include "mcp.hpp"
 #include "process.hpp"
 #include "session.hpp"
+#include "team_cli.hpp"
 #include "term_ui.hpp"
 #include "undo.hpp"
 
@@ -47,6 +49,7 @@ void usage() {
       "  gx sessions [--all]        list the conversations saved in this folder, or in all of them\n"
       "  gx sessions <chat>         show one\n"
       "  gx agents                  list ACP agents gx can drive\n"
+      "  gx team                    list team-mode roles and the model that fills each\n"
       "  gx mcp                     connect to configured MCP servers and list their tools\n\n"
       "options:\n"
       "  -c, --continue        continue the last conversation in this folder\n"
@@ -65,12 +68,19 @@ void usage() {
       "  -e, --effort <level>  low | medium | high | xhigh | max (default high), or default to let the\n"
       "                        model choose (for models without reasoning; not for Claude)\n"
       "  -y, --yolo            run tools without asking for approval\n"
+      "      --team, --no-team team mode: the model can run tasks in parallel child agents, in roles\n"
+      "                        set in team.json (or $GX_TEAM=on|off; default off)\n"
       "      --max-turns <n>   stop after n model requests per prompt\n"
       "      --no-thinking     do not show the model's thinking summaries\n"
       "      --no-fallback     disable server-side refusal fallbacks\n"
       "      --no-mcp          do not start MCP servers\n"
       "      --no-compact      disable automatic context compaction\n"
+      "      --compact-at <n>  compact at this share of the context window, such as 60%, or this many\n"
+      "                        tokens, such as 200000 (or $GX_COMPACT_AT; default 50%)\n"
       "      --no-feedback     no syntax checks, change reports or stale-file notes\n"
+      "      --no-watch        find changed files with full workspace listings, not a file watcher\n"
+      "      --no-wake         don't let the model be woken by processes, files or timers while you're idle\n"
+      "      --max-wakes <n>   woken turns in a row without a message from you (default 5)\n"
       "      --no-instructions do not load AGENTS.md or CLAUDE.md files\n"
       "      --no-color        plain output\n"
       "  -h, --help            show this help\n"
@@ -79,6 +89,9 @@ void usage() {
       "  ~/.gx-cli/models.json           custom providers, API formats, model limits and compatibility\n"
       "  ~/.gx-cli/mcp.json, ./.mcp.json  MCP servers ({\"mcpServers\": {...}}; project files need trust)\n"
       "  AGENTS.md (or CLAUDE.md)         project instructions; ~/.gx-cli/AGENTS.md applies to all projects\n"
+      "  ~/.gx-cli/team.json, ./.gx-cli/team.json\n"
+      "                                   team-mode roles ({\"enabled\", \"roles\": {name: {provider, model,\n"
+      "                                   ...}}}; project files need trust)\n"
       "  ~/.gx-cli/agents.json            extra ACP agents ({\"agents\": {id: {command, args, env}}});\n"
       "                                   ~/.gx/agents.json is read too\n\n"
       "exit status for a single prompt: 0 finished, 130 interrupted, 1 anything else (an API\n"
@@ -100,14 +113,18 @@ void usage() {
       "                                   cache before it expires when that pays for itself; off\n"
       "  GX_FOLD_RESULTS                  auto (default): older tool results shrink to their first, last and\n"
       "                                   error lines when the prompt cache has expired or it pays; off\n"
-      "  GX_CONTEXT_WINDOW                the model's context window in tokens; compaction starts at 85% of\n"
-      "                                   it, or at 150000 if that is less (default: learned from errors)\n"
+      "  GX_CONTEXT_WINDOW                the model's context window in tokens (default: from the catalog or\n"
+      "                                   models.json, else learned from errors)\n"
+      "  GX_COMPACT_AT                    when automatic compaction starts: a share of the context window,\n"
+      "                                   such as 60%, or a number of tokens (default 50%; 150000 if the\n"
+      "                                   window isn't known)\n"
       "  GX_PASS_KEYS                     the API keys above that commands and MCP servers may have, such\n"
       "                                   as OPENAI_API_KEY,XAI_API_KEY (default: none)\n\n"
       "while gx works: Enter queues a message, which the model gets after its current tool calls, or as\n"
       "the next prompt. Ctrl-S sends it now: a reply is interrupted, and a command keeps running in the\n"
       "background. Up takes queued messages back. Ctrl-C stops, and sends nothing.\n\n"
       "interactive commands: /compact  /clear  /usage  /mcp  /ps  /stop <id>  /exit   (end a line with \\ to continue it)\n"
+      "  /team [on|off]    list team-mode roles, or turn team mode on or off for new conversations\n"
       "  /history [all]    list saved conversations, numbered; <chat> below can be one of these numbers\n"
       "  /show [<chat>]    show this conversation, or another one, with its turns numbered\n"
       "  /resume [<chat>]  switch to another conversation from this folder\n"
@@ -127,7 +144,7 @@ constexpr size_t kListed = 20;  // conversations shown at once in an interactive
 // Commands for ax itself, which wait until the turn ends if they are queued.
 bool is_command(const std::string& text) {
   static const std::vector<std::string> names = {"/exit", "/quit", "/clear", "/compact", "/ps", "/stop", "/mcp", "/usage",
-                                                 "/history", "/show", "/resume", "/fork", "/attach", "/detach", "/undo", "/redo", "/restore"};
+                                                 "/history", "/show", "/resume", "/fork", "/attach", "/detach", "/undo", "/redo", "/restore", "/team"};
   return std::find(names.begin(), names.end(), text.substr(0, text.find_first_of(" \t\n"))) != names.end();
 }
 
@@ -212,6 +229,7 @@ bool attach(ax::Agent& agent, const ax::Reference& ref, ax::Term& term, std::str
 void print_start(ax::Term& term, const ax::Config& cfg) {
   term.styled(ax::ansi::bold, "gx");
   term.styled(ax::ansi::dim, " · " + cfg.provider + " · " + cfg.model + " · " + cfg.cwd + "\n");
+  if (cfg.team) term.styled(ax::ansi::dim, "team mode: the model can delegate to roles in team.json (/team lists them)\n");
   if (cfg.provider == "chatgpt")
     term.styled(ax::ansi::dim, "Using ChatGPT plan · manage usage: https://chatgpt.com/settings/usage\n");
 }
@@ -270,7 +288,9 @@ int main(int argc, char** argv) {
   std::string prompt, agent_id, command, provider, model;
   Open what;
   std::vector<std::string> attach_args;
-  bool use_mcp = true, effort_set = false, all = false, at_set = false, resume_last = false, resume_pick = false, resume_id = false, no_save = false;
+  bool use_mcp = true, effort_set = false, all = false, at_set = false, compact_at_set = false, resume_last = false, resume_pick = false, resume_id = false, no_save = false;
+  bool no_wake = false;
+  std::optional<bool> team_flag;
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -311,6 +331,16 @@ int main(int argc, char** argv) {
     else if (a == "--no-save") no_save = true;
     else if (a == "--no-undo") cfg.undo = false;
     else if (a == "-y" || a == "--yolo") cfg.yolo = true;
+    else if (a == "--no-wake") no_wake = true;
+    else if (a == "--team" || a == "--no-team") team_flag = a == "--team";
+    else if (a == "--max-wakes") {
+      const std::string v = next("--max-wakes");
+      auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.max_wakes);
+      if (err != std::errc() || end != v.data() + v.size() || cfg.max_wakes < 1) {
+        std::fprintf(stderr, "gx: --max-wakes needs a positive number\n");
+        return 2;
+      }
+    }
     else if (a == "--max-turns") {
       const std::string v = next("--max-turns");
       auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.max_turns);
@@ -323,7 +353,15 @@ int main(int argc, char** argv) {
     else if (a == "--no-fallback") cfg.fallbacks = false;
     else if (a == "--no-mcp") use_mcp = false;
     else if (a == "--no-compact") cfg.auto_compact = false;
+    else if (a == "--compact-at") {
+      if (!cfg.compact_at.parse(next("--compact-at"))) {
+        std::fprintf(stderr, "gx: --compact-at needs a share such as 60%% (1-95%%) or a number of tokens such as 200000\n");
+        return 2;
+      }
+      compact_at_set = true;
+    }
     else if (a == "--no-feedback") cfg.feedback = false;
+    else if (a == "--no-watch") cfg.watch = false;
     else if (a == "--no-instructions") cfg.instructions = false;
     else if (a == "--no-color") cfg.color = false;
     else if (a == "--") {
@@ -332,7 +370,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "gx: unknown option %s (try --help)\n", a.c_str());
       return 2;
     } else if (prompt.empty() && command.empty() && (a == "acp" || a == "agents" || a == "mcp" || a == "login" || a == "logout" || a == "models" ||
-               a == "undo" || a == "redo" || a == "restore" || a == "undo-cleanup" ||
+               a == "undo" || a == "redo" || a == "restore" || a == "undo-cleanup" || a == "team" ||
                                                         a == "sessions")) {
       command = a;
     } else {
@@ -396,7 +434,12 @@ int main(int argc, char** argv) {
     mkdir(home.c_str(), 0700);
     cfg.usage_log = home + "/usage.jsonl";
   }
-  // The model's context window, for providers that don't say. Automatic compaction starts at 85% of it, or 150K.
+  // The flag wins over the variable.
+  if (const char* v = std::getenv("GX_COMPACT_AT"); v && *v && !compact_at_set && !cfg.compact_at.parse(v)) {
+    std::fprintf(stderr, "gx: GX_COMPACT_AT must be a share such as 60%% (1-95%%) or a number of tokens such as 200000\n");
+    return 2;
+  }
+  // The model's context window, for providers that don't say.
   if (const char* v = std::getenv("GX_CONTEXT_WINDOW"); v && *v) {
     char* end = nullptr;
     const long long n = std::strtoll(v, &end, 10);
@@ -559,6 +602,21 @@ int main(int argc, char** argv) {
   if (total > ax::kMaxReferences)
     return fail("that's too much to attach to one message; choose fewer turns, such as <id>:2-5");
 
+  // Team mode: the files are only read when the flag or GX_TEAM hasn't turned it off.
+  ax::TeamConfig team = ax::builtin_team();
+  const char* team_env = env("GX_TEAM");
+  const bool team_off = team_flag ? !*team_flag : team_env && std::string(team_env) == "off";
+  if ((!team_off || command == "team") && !ax::load_team_files(cfg.cwd, term, tty_in, team)) return 1;
+  bool team_on = false;
+  if (std::string why; !ax::team_enabled(team_flag, team, team_on, why)) return fail(why);
+  if (team_on && !resuming) ax::orchestrator_choice(team, provider, model, cfg.effort, effort_set);
+  if (command == "team") {
+    if (!prompt.empty()) return fail("gx team doesn't take anything else");
+    if (std::string why; !ax::set_provider(cfg, provider, model, why, false)) term.styled(ax::ansi::yellow, ax::visible(why) + "\n");
+    ax::print_team(term, team, cfg, team_on);
+    return 0;
+  }
+
   std::unique_ptr<ax::SessionLog> log;
   ax::SavedSession saved;
   std::string error;
@@ -577,11 +635,13 @@ int main(int argc, char** argv) {
   } else if (!ax::set_provider(cfg, provider, model, error)) {
     return fail(error);
   }
+  if (!ax::apply_team(cfg, team, team_flag, term)) return 1;
 
   ax::stop_processes_on({SIGTERM, SIGHUP});
   ax::McpManager mcp;
   if (use_mcp) mcp.start(mcp_servers(cfg.cwd, term, tty_in), cfg.cwd);  // connects while you type
   ax::TerminalFrontend fe(term, cfg.show_thinking);
+  cfg.wakes = prompt.empty() && !no_wake;  // interactive sessions only: someone sees and approves woken turns
   auto agent = std::make_unique<ax::Agent>(cfg, &fe, &mcp, &ax::g_cancel);
   const std::string title = saved.title;
   if (resuming) agent->resume(std::move(log), std::move(saved), what.fork);
@@ -715,6 +775,14 @@ int main(int argc, char** argv) {
       return true;
     };
     for (;;) {
+      // Looked up each time: /resume and /fork replace the agent, and its rules with it.
+      ax::WakeHub* hub = agent->wakes();
+      ax::IdleWait idle;
+      if (hub) {
+        idle.fd = hub->fd();
+        idle.timeout = [hub] { return hub->timeout_ms(); };
+        idle.ready = [hub] { return hub->has_fired() && (hub->may_wake() || hub->just_paused()); };
+      }
       std::string input;
       ax::ReadResult r = ax::ReadResult::Line;
       if (composer.next(input) || composer.finish_draft(input, r)) {
@@ -722,7 +790,26 @@ int main(int argc, char** argv) {
       } else {
         term.styled(ax::ansi::bold, "›");
         term.out(" ");
-        r = ax::read_prompt(input, term);
+        r = ax::read_prompt(input, term, hub ? &idle : nullptr);
+      }
+      if (r == ax::ReadResult::Woken) {
+        term.out("\n");
+        if (!hub->may_wake()) {
+          term.styled(ax::ansi::yellow, "wake rules fired, but " + std::to_string(cfg.max_wakes) +
+                                            " woken turns ran in a row: they wait for your next message\n");
+          continue;
+        }
+        const std::string note = hub->take_fired();
+        if (note.empty()) continue;
+        term.styled(ax::ansi::dim, "↻ woken: " + ax::visible(note.substr(2, note.find('\n') - 2)) +
+                                       (note.find('\n') == std::string::npos ? "" : " (and more)") + "\n");
+        hub->woke();
+        composer.open();
+        const std::string stop = agent->run_woken_turn(note);
+        composer.close();
+        if (stop != "end_turn") composer.stopped();
+        term.out("\n");
+        continue;
       }
       if (r == ax::ReadResult::Eof) {
         term.out("\n");
@@ -734,12 +821,24 @@ int main(int argc, char** argv) {
       }
       if (input.find_first_not_of(" \t\r\n") == std::string::npos) continue;
       if (input == "/exit" || input == "/quit") break;
+      if (input == "/wakes" || input == "/wakes off") {
+        if (!hub) term.out("wakes are off (--no-wake)\n");
+        else if (input == "/wakes off") term.out("cancelled " + std::to_string(hub->cancel_all()) + " wake rules\n");
+        else {
+          const auto lines = hub->list();
+          if (lines.empty()) term.out("no wake rules\n");
+          for (const auto& l : lines) term.out(l + "\n");
+        }
+        continue;
+      }
       if (input == "/clear") {
+        if (hub) hub->cancel_all();
         agent->clear();
         term.out("conversation cleared\n");
         continue;
       }
       if (history_command(input)) continue;
+      if (ax::team_command(input, *agent, term)) continue;
       const std::string word = input.substr(0, input.find_first_of(" \t"));
       if (word == "/undo" || word == "/redo" || word == "/restore") {
         std::string arg = input.substr(word.size()), note;
@@ -781,6 +880,8 @@ int main(int argc, char** argv) {
       term.out("\n");
     }
     for (std::string unsent; composer.next(unsent);) warn("not sent: " + unsent);
+    if (ax::WakeHub* hub = agent->wakes(); hub && !hub->empty())
+      warn("wake rules end with this session: " + std::to_string(hub->list().size()) + " cancelled");
     fe.set_composer(nullptr);
     if (const std::string id = agent->session_id(); !id.empty())
       term.styled(ax::ansi::dim, "To continue this conversation: gx --session " + id + "\n");

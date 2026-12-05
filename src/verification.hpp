@@ -9,11 +9,19 @@
 
 namespace ax {
 
+struct VerificationEvent {
+  std::string command, note;
+  int exit_code = -1;
+  bool findings = false, no_tests = false;
+};
+
 class VerificationOutput {
  public:
   void feed(std::string_view chunk);
   void finish();
   bool has_diagnostics() const { return !findings_.empty() || !tests_.empty(); }
+  bool has_findings() const { return !findings_.empty(); }
+  bool no_tests() const { return tests_ == "No tests were found!!!"; }
 
  private:
   friend class VerificationHistory;

@@ -22,7 +22,6 @@ std::string chatgpt_base_url();
 bool chatgpt_token(std::string& token, std::string& error, const std::string& rejected);
 
 // For tests.
-std::string sha256(std::string_view data);  // raw bytes
 std::string base64url(std::string_view data);
 bool base64url_decode(std::string_view text, std::string& out);
 // Checks an ID token's RS256 signature against a JWKS and its claims, and returns them.

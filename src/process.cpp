@@ -378,6 +378,7 @@ struct Processes::Proc {
   pid_t pid = -1;
   int wake[2] = {-1, -1};  // closing wake[1] makes the reader give up on the output
   std::shared_ptr<Logs> logs;
+  std::shared_ptr<const Processes::Listener> listener;
   Clock::time_point started = Clock::now();
   std::thread reader;
 
@@ -569,13 +570,17 @@ void Processes::read_output(std::shared_ptr<Proc> p) {
       text.clear();
       p->cleaner.feed(data, text);
       p->add(text);
+      if (p->listener && p->listener->output && !text.empty()) p->listener->output(p->id, text);
     }
     if (now_exited) {
       exited = true;
-      std::lock_guard<std::mutex> g(p->mu);
-      p->exited = true;
-      p->code = code;
-      p->cv.notify_all();
+      {
+        std::lock_guard<std::mutex> g(p->mu);
+        p->exited = true;
+        p->code = code;
+        p->cv.notify_all();
+      }
+      if (p->listener && p->listener->exited) p->listener->exited(p->id, code, p->command);
     }
   }
   if (exit_fd >= 0) close(exit_fd);
@@ -708,6 +713,25 @@ std::string Processes::keep(const std::string& text, bool counted) {
   return path;
 }
 
+void Processes::set_listener(Listener listener) {
+  std::lock_guard<std::mutex> g(mu_);
+  listener_ = std::make_shared<const Listener>(std::move(listener));
+}
+
+bool Processes::running(int id) const {
+  auto p = find(id);
+  if (!p) return false;
+  std::lock_guard<std::mutex> g(p->mu);
+  return !p->exited;
+}
+
+bool Processes::told_exit(int id) const {
+  auto p = find(id);
+  if (!p) return true;  // retired: it was reported before it went
+  std::lock_guard<std::mutex> g(p->mu);
+  return p->told_exit;
+}
+
 std::shared_ptr<Processes::Proc> Processes::find(int id) const {
   std::lock_guard<std::mutex> g(mu_);
   for (const auto& p : procs_)
@@ -745,7 +769,19 @@ std::string Processes::verification(Proc& p, bool* recognized) {
   checks->finish();
   if (recognized) *recognized = checks->has_diagnostics();
   std::lock_guard<std::mutex> g(verification_mu_);
-  return verification_history_.report(p.command, p.code, *checks);
+  std::string note = verification_history_.report(p.command, p.code, *checks);
+  if (!note.empty()) {
+    if (verification_events_.size() == 32) verification_events_.erase(verification_events_.begin());
+    verification_events_.push_back({p.command, note, p.code, checks->has_findings(), checks->no_tests()});
+  }
+  return note;
+}
+
+std::vector<VerificationEvent> Processes::take_verification() {
+  std::lock_guard<std::mutex> g(verification_mu_);
+  std::vector<VerificationEvent> events;
+  events.swap(verification_events_);
+  return events;
 }
 
 ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
@@ -817,6 +853,7 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
     if (p->pid < 0) return err(error.empty() ? "spawn failed" : error);
     fcntl(p->fd, F_SETFL, fcntl(p->fd, F_GETFL) | O_NONBLOCK);
     p->id = next_id_++;
+    p->listener = listener_;
     p->last_output = Clock::now();
     try {
       p->reader = std::thread(read_output, p);
@@ -1104,6 +1141,7 @@ size_t Processes::stop_all() {
   {
     std::lock_guard<std::mutex> checks(verification_mu_);
     verification_history_.clear();
+    verification_events_.clear();
   }
   logs_->remove();
   return running;

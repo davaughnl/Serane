@@ -195,6 +195,9 @@ bool apply(const Value& r, SavedSession& s) {
     s.messages.push_back(Value(Object{{"role", "user"}, {"content", Value(std::move(s.results))}}));
     s.results.clear();
     s.started.clear();
+  } else if (type == "feedback") {
+    if (!r["state"].is_array() || r["state"].size() > 32) return false;
+    s.feedback = r["state"];
   } else if (type == "resume") {
     s.model = r["model"].as_str();
     s.effort = r["effort"].as_str();

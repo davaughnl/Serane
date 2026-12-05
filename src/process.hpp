@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -57,8 +58,18 @@ class Processes {
 
   // What the model hasn't been told, such as a process that ended ("" if nothing).
   std::string news();
+  std::vector<VerificationEvent> take_verification();
   // The model has lost track of its processes (after compaction): list them in the next news().
   void forget();
+
+  // Told about every process's output (as plain text) and exit, from its reader thread. For wakes.
+  struct Listener {
+    std::function<void(int id, std::string_view text)> output;
+    std::function<void(int id, int code, const std::string& command)> exited;
+  };
+  void set_listener(Listener listener);  // for processes started from now on
+  bool running(int id) const;    // a background process the model knows by number, not ended yet
+  bool told_exit(int id) const;  // the model has been told this process exited
 
   std::vector<std::string> list() const;  // running processes, for the user
   bool stop(int id);                      // false if there is no such process
@@ -83,11 +94,13 @@ class Processes {
   std::string verification(Proc& p, bool* recognized = nullptr);  // with p.mu held; report once
   std::mutex verification_mu_;
   VerificationHistory verification_history_;
+  std::vector<VerificationEvent> verification_events_;
   void retire(const std::shared_ptr<Proc>& p);  // after it has ended
   static void read_output(std::shared_ptr<Proc> p);
   static void stop_procs(const std::vector<std::shared_ptr<Proc>>& procs, int grace_ms);
 
   mutable std::mutex mu_;
+  std::shared_ptr<const Listener> listener_;
   std::shared_ptr<Logs> logs_;
   std::vector<std::shared_ptr<Proc>> procs_;
   std::deque<Ended> ended_;  // the most recent ones; their logs are kept

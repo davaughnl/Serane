@@ -1,6 +1,8 @@
 // Terminal output and input: the Frontend used by the REPL and one-shot mode.
 #pragma once
 
+#include <functional>
+
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -22,12 +24,19 @@ constexpr const char* yellow = "\x1b[33m";
 constexpr const char* green = "\x1b[32m";
 }  // namespace ansi
 
-enum class ReadResult { Line, Eof, Interrupted };
+enum class ReadResult { Line, Eof, Interrupted, Woken };
+// Lets something other than the user end the wait for a prompt (wake rules, see wakes.hpp).
+struct IdleWait {
+  int fd = -1;                    // readable when there may be something to do
+  std::function<long()> timeout;  // milliseconds until something is due, or -1
+  std::function<bool()> ready;    // whether to stop waiting: read_prompt then returns Woken
+};
 // Reads one line from stdin; a SIGINT returns Interrupted (and clears g_cancel).
-ReadResult read_line(std::string& out);
+// With `wait`, a line not started yet can be cut short: returns Woken when wait->ready() says so.
+ReadResult read_line(std::string& out, const IdleWait* wait = nullptr);
 // Reads a prompt: trailing-backslash continuation, and on a terminal, lines that
 // arrive together (a multi-line paste) stay one prompt.
-ReadResult read_prompt(std::string& out, class Term& term);
+ReadResult read_prompt(std::string& out, class Term& term, const IdleWait* wait = nullptr);
 // Approval prompts read only what the user types after the question: drop any
 // typed-ahead or pasted input first.
 void discard_pending_input();

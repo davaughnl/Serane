@@ -1,6 +1,8 @@
 #include "tools.hpp"
 
 #include "process.hpp"
+#include "digest.hpp"
+#include "workspace.hpp"
 #include "rpc.hpp"
 
 #include <fcntl.h>
@@ -148,9 +150,11 @@ bool copy_metadata(int from, int to, const struct stat& st) {
 
 // For files that can't be replaced by a rename. Nothing is cut off until all of
 // the new content is written, and the old content is put back if that fails.
-bool write_in_place(const fs::path& p, const std::string& data, bool regular, std::string& error) {
+bool write_in_place(const fs::path& p, const std::string& data, bool regular, std::string& error,
+                    const std::function<std::string()>& before_replace) {
   std::string old;
   if (regular && !read_all(p, old, error)) return false;  // couldn't be put back
+  if (before_replace && !(error = before_replace()).empty()) return false;
   const int fd = open(p.c_str(), O_WRONLY | O_CLOEXEC);
   if (fd < 0) { error = "cannot write " + p.string() + ": " + std::strerror(errno); return false; }
   bool ok = write_fd_all(fd, data) && (!regular || (ftruncate(fd, static_cast<off_t>(data.size())) == 0 && sync_fd(fd)));
@@ -185,7 +189,8 @@ static bool follow_links(fs::path& p) {
   return true;
 }
 
-bool write_all(const std::string& path, const std::string& data, std::string& error) {
+bool write_all(const std::string& path, const std::string& data, std::string& error,
+               const std::function<std::string()>& before_replace) {
   // Write to the file a symlink leads to, and keep the link.
   fs::path p = path;
   std::error_code ec;
@@ -200,8 +205,8 @@ bool write_all(const std::string& path, const std::string& data, std::string& er
   if (exists && S_ISDIR(st.st_mode)) { errno = EISDIR; return fail("cannot write"); }
   // A rename only needs access to the folder, so check the file itself.
   if (exists && access(p.c_str(), W_OK) != 0) return fail("cannot write");
-  if (exists && !S_ISREG(st.st_mode)) return write_in_place(p, data, false, error);
-  if (exists && st.st_nlink > 1) return write_in_place(p, data, true, error);  // keep its other names in step
+  if (exists && !S_ISREG(st.st_mode)) return write_in_place(p, data, false, error, before_replace);
+  if (exists && st.st_nlink > 1) return write_in_place(p, data, true, error, before_replace);  // keep its other names in step
   if (!exists && p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
 
   // Write a new file next to it, then swap it in: a failure leaves the old one untouched.
@@ -213,7 +218,7 @@ bool write_all(const std::string& path, const std::string& data, std::string& er
     fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, exists ? 0600 : 0666);
     if (fd < 0 && errno != EEXIST) break;
   }
-  if (fd < 0) return exists && (errno == EACCES || errno == EPERM) ? write_in_place(p, data, true, error) : fail("cannot write");
+  if (fd < 0) return exists && (errno == EACCES || errno == EPERM) ? write_in_place(p, data, true, error, before_replace) : fail("cannot write");
   if (exists) {
     const int from = open(p.c_str(), O_RDONLY | O_CLOEXEC);
     const bool copied = from >= 0 && copy_metadata(from, fd, st);
@@ -221,7 +226,7 @@ bool write_all(const std::string& path, const std::string& data, std::string& er
     if (!copied) {
       close(fd);
       unlink(tmp.c_str());
-      return write_in_place(p, data, true, error);
+      return write_in_place(p, data, true, error, before_replace);
     }
   }
   bool ok = write_fd_all(fd, data) && sync_fd(fd);
@@ -229,6 +234,10 @@ bool write_all(const std::string& path, const std::string& data, std::string& er
   if (close(fd) != 0 && ok) {
     ok = false;
     why = errno;
+  }
+  if (ok && before_replace && !(error = before_replace()).empty()) {
+    unlink(tmp.c_str());
+    return false;
   }
   if (ok && rename(tmp.c_str(), p.c_str()) != 0) {
     ok = false;
@@ -383,6 +392,7 @@ ToolResult read_file(const Value& in, const ToolContext& ctx) {
   if (data.empty()) return {"(empty file)", false};
 
   ToolResult res;
+  res.file_digest = sha256(data);
   std::string& out = res.text;
   long lineno = 0, shown = 0;
   bool full = false;
@@ -428,8 +438,10 @@ ToolResult write_file(const Value& in, const ToolContext& ctx) {
   std::string path, content;
   if (!get_str(in, "path", path, e) || !get_str(in, "content", content, e)) return e;
   std::string error;
-  if (!write_all(resolve(ctx, path), content, error)) return err(error);
-  return {"Wrote " + std::to_string(content.size()) + " bytes to " + path, false};
+  if (!write_all(resolve(ctx, path), content, error, ctx.before_replace)) return err(error);
+  ToolResult result{"Wrote " + std::to_string(content.size()) + " bytes to " + path, false};
+  result.file_digest = sha256(content);
+  return result;
 }
 
 // Turns \r\n into \n. A lone \r is kept.
@@ -534,10 +546,19 @@ ToolResult edit_file(const Value& in, const ToolContext& ctx) {
   out.append(data, last, std::string::npos);
   if (out == data)
     return err("no change: only the line endings differ, and edit_file keeps the file's. Use bash to convert them.");
-  if (!write_all(p, out, error)) return err(error);
-  return {"Edited " + path + " (" + std::to_string(all ? count : 1) + " replacement" +
+  const auto original = sha256(data);
+  const auto version = stamp_of(p);
+  auto guard = [&]() -> std::string {
+    if (stamp_of(p) != version || file_digest(p) != original)
+      return "Not edited: " + path + " changed while the edit was prepared. Re-read it and retry.";
+    return "";
+  };
+  if (!write_all(p, out, error, guard)) return err(error);
+  ToolResult result{"Edited " + path + " (" + std::to_string(all ? count : 1) + " replacement" +
               ((all ? count : 1) == 1 ? "" : "s") + ")",
           false};
+  result.file_digest = sha256(out);
+  return result;
 }
 
 std::string first_line(const std::string& s, size_t max = 100) {
@@ -1431,6 +1452,11 @@ std::string tool_summary(const std::string& name, const json::Value& in) {
     for (const char* key : {"tool", "server", "query"})
       if (!in[key].as_str().empty()) s += " " + in[key].as_str();
     return first_line(s, 120);
+  }
+  if (name == "task") {
+    std::string s = in["title"].as_str();
+    for (const Value& t : in["tasks"].items()) s += (s.empty() ? "" : " · ") + t["id"].as_str() + " (" + t["role"].as_str() + ")";
+    return first_line(visible(s), 160);
   }
   return first_line(in.dump(), 120);
 }

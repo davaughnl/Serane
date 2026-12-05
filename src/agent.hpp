@@ -13,9 +13,11 @@
 #include <vector>
 #include <vector>
 
+#include "compaction.hpp"
 #include "catalog.hpp"
 #include "api.hpp"
 #include "feedback.hpp"
+#include "wakes.hpp"
 #include "http.hpp"
 #include "instructions.hpp"
 #include "json.hpp"
@@ -28,6 +30,8 @@
 namespace ax {
 
 class McpManager;
+struct TeamConfig;
+struct ToolPolicy;
 
 extern std::atomic<bool> g_cancel;  // set by SIGINT in terminal modes
 
@@ -48,8 +52,12 @@ struct Config {
   bool show_thinking = true;   // request summarized thinking
   bool fallbacks = true;       // server-side refusal fallbacks
   bool auto_compact = true;    // summarize earlier messages when the context gets large
+  CompactionPolicy compact_at;  // when: a share of the context window (50%), or a fixed number of tokens
   bool tool_previews = false;  // smaller previews for recognized large tool outputs
   bool feedback = true;        // syntax checks, change reports and stale-file notes on tool results
+  bool watch = true;           // bring change reports up to date from a native file watcher (macOS)
+  bool wakes = false;          // offer the wake tool and let events start turns (interactive terminal only)
+  int max_wakes = 5;           // woken turns in a row without a message from the user
   bool instructions = true;    // load AGENTS.md files
   bool save = false;           // save conversations, so they can be resumed
   bool undo = true;            // save the project's files around changes, so they can be undone
@@ -65,6 +73,11 @@ struct Config {
   std::string cache_retention = "short";
   bool cache_warming = true;  // while idle, refresh Anthropic's cache before it expires when that pays for itself
   bool fold_results = true;   // shrink older tool results once the prompt cache makes that pay (see fold.hpp)
+  // Team mode (see roles.hpp): offers the `task` tool to new conversations. Null when it is off.
+  std::shared_ptr<const TeamConfig> team;
+  // A child agent's limits (see task_group.hpp). Null for the main session.
+  std::shared_ptr<const ToolPolicy> policy;
+  std::string role;  // a child's role, for usage records ("" for the main session)
 };
 
 struct TurnStats {
@@ -130,7 +143,12 @@ class Agent {
   // reason from the API, such as model_context_window_exceeded. Only end_turn is success.
   std::string run_turn(const std::string& text);
   std::string run_turn(json::Array user_content);
+  // A turn started by wake rules that fired, not by the user (see wakes.hpp). note: what fired.
+  std::string run_woken_turn(const std::string& note);
+  WakeHub* wakes() { return wakes_.get(); }  // null unless cfg.wakes
   void clear();  // also stops its processes
+  // Whether this conversation has begun, so its tools are fixed until clear().
+  bool started() const { return tools_ready_ || resumed_ || !messages_.empty(); }
   // Summarizes the conversation now (on-demand compaction). Returns false on failure.
   bool compact();
 
@@ -208,7 +226,19 @@ class Agent {
   size_t unaccepted() const;  // index of the first message the API hasn't replied to
   bool needs_approval(const std::string& name, const json::Value& input) const;
   bool fallbacks() const;
+  std::string process_news(bool flush_checks = false);
+  // Where notes reach the model: after a tool result (the last of a response also gets the syntax checks),
+  // at the start of a turn, and after compaction. Step 3 of the reactive roadmap adds waking an idle agent.
+  enum class Boundary { ToolResult, LastToolResult, TurnStart, Compaction };
+  // The notes due at this boundary, tagged, in the order the model should read them.
+  std::vector<std::string> deliver(Boundary at);
+  void save_feedback();
+  void append_feedback_state();
+  bool feedback_pending_ = false;
+  std::string saved_feedback_;
+  int64_t tool_attempts_ = 0, tool_executions_ = 0;
   ToolResult execute(const std::string& name, const json::Value& input, bool back_to_back);
+  ToolResult run_tasks(const json::Value& input);  // the `task` tool; see agent_team.cpp
   std::string refuse(const std::string& name, const json::Value& input) const;  // why it can't run, or ""
   std::string report(const Instructions::Loaded& loaded);  // tells the user; returns the text, tagged
   // Only ax can write these tags: they hold a random code, so a file or a command's output can't
@@ -261,7 +291,7 @@ class Agent {
   void check_settings();  // warns if a change to the model or effort will make the next request miss the cache
   int64_t compact_at_ = 0;  // next automatic compaction, in tokens
   int64_t window_ = 0;      // the model's context window, if known
-  // Where automatic compaction starts: 150K tokens, or less if the model's window is smaller than that leaves room for.
+  // Where automatic compaction starts: see CompactionPolicy.
   int64_t compact_threshold() const;
   void learn_window(const std::string& error);  // from a "too long" error that states the limit
   bool long_cache_ = true;  // the long cache lifetime, if asked for; off once the API refuses it
@@ -309,6 +339,9 @@ class Agent {
   std::string undo_problem_;  // why files can't be saved, as last told to the user
   std::string turn_id_, turn_title_;  // for undo_
   std::set<std::string> changed_;  // files changed in this turn
+  // Before feedback_ and processes_: their threads call into it, so it must outlive them.
+  std::unique_ptr<WakeHub> wakes_;
+  bool woken_ = false;  // the current turn was started by wake rules
   Feedback feedback_;
   Instructions instructions_;
   Processes processes_;

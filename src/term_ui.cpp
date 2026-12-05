@@ -5,14 +5,43 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 
 #include "composer.hpp"
 
 namespace ax {
 
-ReadResult read_line(std::string& line) {
+namespace {
+// Waits for stdin, or for wait->ready(). Returns Line when stdin can be read.
+ReadResult wait_idle(const IdleWait& wait) {
+  for (;;) {
+    if (wait.ready()) return ReadResult::Woken;
+    pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {wait.fd, POLLIN, 0}};
+    const long timeout = wait.timeout ? wait.timeout() : -1;
+    if (wait.ready()) return ReadResult::Woken;  // the timeout may have made something due
+    const int n = poll(fds, 2, timeout > INT32_MAX ? -1 : static_cast<int>(timeout));
+    if (n < 0 && errno == EINTR) {
+      if (g_cancel.exchange(false)) return ReadResult::Interrupted;
+      continue;
+    }
+    if (fds[1].revents & POLLIN) {  // a signal: look again, and don't spin on it
+      char buf[64];
+      while (::read(wait.fd, buf, sizeof buf) > 0) {}
+    }
+    if (n > 0 && fds[0].revents) return ReadResult::Line;
+  }
+}
+}  // namespace
+
+ReadResult read_line(std::string& line, const IdleWait* wait) {
   line.clear();
+  if (wait && wait->fd >= 0) {
+    // The terminal is line-buffered: until Enter, typing isn't readable, so a wake can come in while the user
+    // types. What they typed stays in the terminal's buffer, and the message box picks it up.
+    const ReadResult r = wait_idle(*wait);
+    if (r != ReadResult::Line) return r;
+  }
   char c;
   for (;;) {
     ssize_t r = ::read(STDIN_FILENO, &c, 1);
@@ -38,12 +67,13 @@ void discard_pending_input() {
   if (isatty(STDIN_FILENO)) tcflush(STDIN_FILENO, TCIFLUSH);
 }
 
-ReadResult read_prompt(std::string& input, Term& term) {
+ReadResult read_prompt(std::string& input, Term& term, const IdleWait* wait) {
   input.clear();
   std::string line;
   ReadResult r;
-  for (;;) {
-    r = read_line(line);
+  for (bool first = true;; first = false) {
+    r = read_line(line, first ? wait : nullptr);
+    if (r == ReadResult::Woken) return r;
     if (r != ReadResult::Line) break;
     bool more = false;
     if (!line.empty() && line.back() == '\\') {

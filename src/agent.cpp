@@ -22,6 +22,7 @@
 #include "responses.hpp"
 #include "completions.hpp"
 #include "provider.hpp"
+#include "task_group.hpp"
 #include "term_ui.hpp"
 
 namespace ax {
@@ -34,7 +35,6 @@ using json::Array;
 using json::Object;
 using json::Value;
 
-constexpr int64_t kCompactAt = 150000;        // tokens
 constexpr size_t kMaxListed = 40;             // tool calls named after a turn is removed
 constexpr int kMcpWaitMs = 1000;       // how long a first request waits for servers
 constexpr int kMcpSearchMs = 15000;    // and a search of all of them
@@ -44,7 +44,6 @@ constexpr size_t kMaxTextBlocks = 100; // in a result; each one adds some JSON t
 constexpr size_t kJsonPreviewBytes = 2800;
 constexpr size_t kMaxPreviewJson = 1 << 20;
 constexpr int64_t kCompactRetryStep = 50000;  // how much more to wait for after it fails
-constexpr int64_t kWindowShare = 85;          // percent of a known context window to fill before compacting
 
 // Copy selected rows from the original text. Reserializing parsed JSON can round large numeric IDs.
 std::string json_row_preview(std::string_view text) {
@@ -111,7 +110,7 @@ int64_t estimate_tokens(const Value& v) {
 
 // Whether a tool call could have changed something.
 bool may_change_things(const std::string& name, const Value& input, const McpManager* mcp) {
-  if (name == "read_file" || name == "mcp" || gx_tool_only_reads(name, input)) return false;
+  if (name == "read_file" || name == "mcp" || name == "wake" || gx_tool_only_reads(name, input)) return false;
   if (name == "bash") return !is_read_only_command(input["command"].as_str());
   if (name == "process") return input["stop"].as_bool() || !input["input"].as_str().empty();
   const McpTool* t = mcp ? mcp->find(name) : nullptr;
@@ -144,7 +143,7 @@ bool same(const Value& a, const Value& b) {
   return a.type() == b.type() && a.dump() == b.dump();
 }
 
-std::string system_prompt(const std::string& cwd, const std::string& code) {
+std::string system_prompt(const std::string& cwd, const std::string& code, bool wakes) {
   // Suggest only what ax's shell can run; an alias or shell function there doesn't count.
   std::string search;
   for (const char* prog : {"rg", "fd", "grep", "find", "ls"})
@@ -164,7 +163,11 @@ std::string system_prompt(const std::string& cwd, const std::string& code) {
              "anything left unverified.\n"
              "- A command still running when bash stops waiting becomes a process. Use the process tool to check, "
              "wait for, type into or stop it, instead of &, nohup or sleep loops. Processes stop when gx exits; "
-             "stop ones you no longer need.\n"
+             "stop ones you no longer need.\n" +
+             (wakes ? "- Instead of waiting for something slow (a build, a deploy, a file the user is editing), "
+                      "you can end your turn and be woken by it with the wake tool. A message that starts with a "
+                      "\"Woken by\" note from gx was started by those rules, not by the user: do what your note "
+                      "says, and stop if there is nothing to do.\n" : "") +
              "- Commands have no input unless you set tty. Never type passwords or other secrets; ask the user to "
              "run that command themselves.\n"
              "- Commands and MCP servers don't get model providers' API keys (such as ANTHROPIC_API_KEY) unless the user "
@@ -265,7 +268,16 @@ Agent::Agent(Config cfg, Frontend* frontend, McpManager* mcp, std::atomic<bool>*
     : cfg_(std::move(cfg)), fe_(frontend), mcp_(mcp), cancel_(cancel), undo_("") {
   if (cfg_.cwd.empty()) cfg_.cwd = std::filesystem::current_path().string();
   undo_ = Undo(cfg_.cwd);
-  feedback_ = Feedback(cfg_.cwd);
+  feedback_.reset(cfg_.cwd);
+  feedback_.set_watch(cfg_.feedback && cfg_.watch);
+  if (cfg_.wakes) {
+    wakes_ = std::make_unique<WakeHub>();
+    wakes_->set_max_chain(cfg_.max_wakes);
+    WakeHub* hub = wakes_.get();
+    processes_.set_listener({[hub](int id, std::string_view text) { hub->process_output(id, text); },
+                             [hub](int id, int code, const std::string& command) { hub->process_exited(id, code, command); }});
+    feedback_.set_path_listener([hub](const std::string& rel) { hub->path_touched(rel); });
+  }
   instructions_ = Instructions(cfg_.cwd);
   info_ = configured_model_info(cfg_.provider, cfg_.model);
   info_model_ = cfg_.model;
@@ -273,7 +285,7 @@ Agent::Agent(Config cfg, Frontend* frontend, McpManager* mcp, std::atomic<bool>*
   compact_at_ = compact_threshold();
   code_ = random_code();
   session_ = random_code();
-  system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_.cwd, code_)}})});
+  system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_.cwd, code_, cfg_.wakes)}})});
 }
 
 Agent::~Agent() { stop_warming(); }
@@ -287,6 +299,8 @@ void Agent::resume(std::unique_ptr<SessionLog> log, SavedSession saved, bool for
   session_ = saved.cache_id;
   system_ = saved.system;
   tools_ = saved.tools;
+  feedback_.restore(saved.feedback);
+  feedback_pending_ = true;
   undone_ = saved.undone;
   context_tokens_ = saved.context_tokens;
   processes_.number_after(saved.last_process);
@@ -410,10 +424,14 @@ void Agent::clear() {
     broken_.clear();
     tools_ready_ = false;
     code_ = random_code();
-    system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_.cwd, code_)}})});
+    system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_.cwd, code_, cfg_.wakes)}})});
   }
+  tools_ready_ = false;  // a new conversation gets the tools as they are now, such as `task` after /team
   messages_.clear();
   feedback_.clear();
+  saved_feedback_.clear();
+  tool_attempts_ = tool_executions_ = 0;
+  feedback_pending_ = false;
   instructions_.reset();
   known_mcp_ = {};
   if (const size_t n = processes_.stop_all())
@@ -460,6 +478,7 @@ void Agent::forget_context() {
   instructions_.reset();
   processes_.forget();
   feedback_.forget_content();
+  feedback_pending_ = true;
 }
 
 bool Agent::summarized(const StreamAccumulator& acc) {
@@ -498,7 +517,7 @@ void Agent::learn_window(const std::string& error) {
 }
 
 int64_t Agent::compact_threshold() const {
-  return window_ > 0 ? std::min(kCompactAt, window_ * kWindowShare / 100) : kCompactAt;
+  return cfg_.compact_at.threshold(window_);
 }
 
 void Agent::compact_if_needed() {
@@ -626,6 +645,7 @@ void Agent::fold_old_results() {
   for (auto& [i, message] : changed) change(i, 1, {std::move(message)});
   context_tokens_ = std::max<int64_t>(0, context_tokens_ - costs.savings);
   fold_requests_ = requests_;
+  feedback_pending_ = true;
   fe_->notice(Frontend::Level::Info, "folded " + std::to_string(folds.size()) + " older tool result" +
                                          (folds.size() == 1 ? "" : "s") + ", about " + fmt_tokens(costs.savings) +
                                          " fewer tokens in each request" +
@@ -680,10 +700,8 @@ bool Agent::compact_earlier() {
       }
     const bool results = !content.empty() && content[0]["type"].as_str() == "tool_result";
     size_t at = results ? content.size() : 0;
-    for (const std::string& text : {cfg_.instructions ? report(instructions_.start()) : std::string(), mcp_news(),
-                                    tagged("ax-note", processes_.news())})
-      if (!text.empty())
-        content.insert(content.begin() + static_cast<std::ptrdiff_t>(at++), Value(Object{{"type", "text"}, {"text", text}}));
+    for (const std::string& text : deliver(Boundary::Compaction))
+      content.insert(content.begin() + static_cast<std::ptrdiff_t>(at++), Value(Object{{"type", "text"}, {"text", text}}));
     if (content.size() != before || renoted) change(messages_.size() - 1, 1, {std::move(message)});
   }
   return true;
@@ -726,7 +744,12 @@ bool Agent::prepare_tools() {
     if (!mcp_on_demand_) check_saved_tools(mcp_tools);
   } else {
     Array defs = tool_definitions().items();
+    if (cfg_.policy)  // a child agent: only what its role allows
+      defs.erase(std::remove_if(defs.begin(), defs.end(), [&](const Value& t) { return !cfg_.policy->tools.count(t["name"].as_str()); }),
+                 defs.end());
     if (mcp_on_demand_) defs.push_back(mcp_tool_definition());
+    if (wakes_) defs.push_back(WakeHub::tool_definition());
+    if (cfg_.team && !cfg_.policy) defs.push_back(task_tool_definition(*cfg_.team));
     tools_ = Value(std::move(defs));
   }
   tools_ready_ = true;
@@ -1294,11 +1317,25 @@ void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, si
                     {"elapsed_ms", elapsed_ms},
                     {"cache_retention", retention()},
                     {"tool_previews", cfg_.tool_previews},
+                    {"feedback", cfg_.feedback},
+                    {"woken", woken_},
+                    {"feedback_ms", feedback_.metrics().elapsed_ms + feedback_.metrics().observation_ms},
+                    {"feedback_check_ms", feedback_.metrics().elapsed_ms},
+                    {"feedback_checks", feedback_.metrics().checks},
+                    {"feedback_skipped", feedback_.metrics().skipped},
+                    {"feedback_timed_out", feedback_.metrics().timed_out},
+                    {"watch", cfg_.feedback && cfg_.watch},
+                    {"full_snapshots", feedback_.metrics().full_snapshots},
+                    {"incremental_snapshots", feedback_.metrics().incremental_snapshots},
+                    {"watch_fallbacks", feedback_.metrics().watch_fallbacks},
+                    {"tool_attempts", tool_attempts_},
+                    {"tool_executions", tool_executions_},
                     {"input", u.input},
                     {"cache_read", u.cache_read},
                     {"cache_write", u.cache_write},
                     {"output", u.output}});
   if (!ok && status) line.set("status", static_cast<double>(status));
+  if (!cfg_.role.empty()) line.set("role", cfg_.role);
   std::string text = line.dump();
   text += '\n';
   const int fd = open(cfg_.usage_log.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
@@ -1444,7 +1481,8 @@ bool Agent::fallbacks() const {
 }
 
 bool Agent::needs_approval(const std::string& name, const json::Value& input) const {
-  if (cfg_.yolo || name == "mcp") return false;  // calls to MCP tools don't get here as `mcp`
+  // Calls to MCP tools don't get here as `mcp`. Children ask for their own calls in a task.
+  if (cfg_.yolo || name == "mcp" || name == "wake" || name == "task") return false;
   for (const auto& key : always_allow_)
     if (always_covers(key, name, input, cfg_.cwd)) return false;
   if (is_builtin_tool(name)) return tool_needs_approval(name, input, cfg_.cwd, processes_.log_dir());
@@ -1456,57 +1494,9 @@ bool Agent::needs_approval(const std::string& name, const json::Value& input) co
 
 std::string Agent::refuse(const std::string& name, const json::Value& input) const {
   if (const auto it = broken_.find(name); it != broken_.end()) return it->second;
+  if (cfg_.policy)
+    if (std::string no = cfg_.policy->refuse(name, input, cfg_.cwd); !no.empty()) return no;
   return name == "process" ? processes_.refuse(input) : feedback_.refuse_write(name, input);
-}
-
-ToolResult Agent::execute(const std::string& name, const json::Value& input, bool back_to_back) {
-  if (is_builtin_tool(name)) {
-    if (std::string no = refuse(name, input); !no.empty()) return {no, true, Value()};
-    ToolContext ctx{cfg_.cwd, cancel_, &processes_, fe_->send_now(), {}, cfg_.feedback, cfg_.tool_previews};
-    if (name == "bash" && mcp_on_demand_ && mcp_ && !mcp_->empty())
-      ctx.on_call = [this](const Value& call) { return call_from_command(call); };
-    // Logs grow all the time, so don't report them as files that changed.
-    const std::string logs = processes_.log_dir();
-    if (name == "read_file" && !logs.empty() && tool_path(ctx, name, input).rfind(logs + "/", 0) == 0)
-    {
-      ToolResult res = run_tool(name, input, ctx);
-      hide_code(res.text);
-      return res;
-    }
-    feedback_.before(name, input, cfg_.feedback, back_to_back);
-    ToolResult res = run_tool(name, input, ctx);
-    ToolResult notes = res;  // kept apart, so they can be told from the tool's own output
-    notes.text.clear();
-    notes.content = Value();
-    feedback_.after(name, input, notes, cancel_, cfg_.feedback);
-    // Lines the model already has: send only gx's word for that, not the lines as well.
-    if (feedback_.repeated()) res.text.clear();
-    hide_code(res.text);
-    const size_t start = notes.text.find_first_not_of('\n');
-    if (start != std::string::npos) {
-      std::string note = tagged("ax-note", notes.text.substr(start));
-      if (res.text.empty() && !res.content.is_array()) res.text = std::move(note);
-      else append_note(res, note);
-    }
-    if (cfg_.instructions && !res.is_error)
-      if (std::string text = report(instructions_.for_tool(name, input)); !text.empty()) append_note(res, text);
-    return res;
-  }
-  if (name == "mcp") {
-    ToolResult res = find_mcp(input);
-    hide_code(res.text);
-    return res;
-  }
-  if (mcp_ && mcp_->has_tool(name)) {
-    ToolResult res = mcp_->call(name, input, *cancel_);
-    hide_code(res.text);
-    if (res.content.is_array())
-      for (Value& b : res.content.items_mut())
-        if (Value* text = b.find("text"); text && text->is_string()) hide_code(text->str_mut());
-    shorten(res);
-    return res;
-  }
-  return {"unknown tool: " + name, true, Value()};
 }
 
 std::string Agent::report(const Instructions::Loaded& loaded) {
@@ -1521,7 +1511,38 @@ std::string Agent::run_turn(const std::string& text) {
   return run_turn(Array{Value(Object{{"type", "text"}, {"text", text}})});
 }
 
+std::string Agent::run_woken_turn(const std::string& note) {
+  woken_ = true;
+  feedback_.events().publish({EventKind::Wake, "", note});
+  const std::string text = "Woken by your wake rules, not by a message from the user:\n" + note;
+  const std::string stop = run_turn(Array{Value(Object{{"type", "text"}, {"text", tagged("ax-note", text)}})});
+  woken_ = false;
+  return stop;
+}
+
 std::string Agent::run_turn(json::Array user_content) {
+  // While a turn runs, events are its own doing or are reported in it; afterwards gx is idle again.
+  struct IdleAgain {
+    WakeHub* hub;
+    Processes* processes;
+    Feedback* feedback;
+    ~IdleAgain() {
+      if (!hub) return;
+      // The turn's own file changes must arrive while it still counts as busy, or they would wake it.
+      if (hub->has_file_rules()) feedback->sync_watcher();
+      hub->set_idle(true, [this](int id) { return processes->told_exit(id); });
+    }
+  } idle_again{wakes_.get(), &processes_, &feedback_};
+  if (wakes_) {
+    wakes_->set_idle(false);
+    if (!woken_) {
+      wakes_->user_spoke();
+      // Rules that fired while wakes were paused, or just as the user wrote: this turn gets them.
+      if (std::string fired = wakes_->take_fired(); !fired.empty())
+        add_note("These wake rules fired before the user's message:\n" + fired);
+    }
+    if (std::string notices = wakes_->take_notices(); !notices.empty()) add_note(notices);
+  }
   // First, so the conversation can be saved before any of it is sent.
   cancel_->store(false);
   if (!prepare_tools()) {
@@ -1543,13 +1564,8 @@ std::string Agent::run_turn(json::Array user_content) {
   save_files("", cancel_);  // what the user has changed since
   size_t listed = 0;
   std::string did;  // what tools may have changed, in case this turn has to be undone
-  std::string news = processes_.news();
-  if (!undone_.empty())
-    news = "An earlier turn was removed from this conversation, but these tool calls had already run, so their effects remain. "
-           "Check the current state before relying on it:" + undone_ + (news.empty() ? "" : "\n\n") + news;
-  undone_.clear();
-  if (!resume_note_.empty()) news = resume_note_ + (news.empty() ? "" : "\n\n") + news;
-  resume_note_.clear();
+  feedback_.begin_batch();
+  const std::vector<std::string> notes = deliver(Boundary::TurnStart);
   // These are only sent once, even if the prompt is undone: they may be why.
   Array attached;
   for (size_t i = attachments_.size(); i-- > 0;) {
@@ -1557,13 +1573,8 @@ std::string Agent::run_turn(json::Array user_content) {
     attached.insert(attached.begin(), attachments_[i].label);
   }
   attachments_.clear();
-  if (!news.empty())
-    user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", tagged("ax-note", news)}}));
-  if (std::string text = mcp_news(); !text.empty())
-    user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", text}}));
-  if (cfg_.instructions)
-    if (std::string text = report(instructions_.start()); !text.empty())
-      user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", text}}));
+  for (size_t i = notes.size(); i-- > 0;)
+    user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", notes[i]}}));
   const bool had_attachments = !attached.empty();
   Object more{{"kind", "prompt"}};
   if (had_attachments) more.emplace_back("attached", Value(std::move(attached)));
@@ -1572,6 +1583,7 @@ std::string Agent::run_turn(json::Array user_content) {
   mark_effort(prompt);
   change(messages_.size(), 0, {std::move(prompt)}, std::move(more));
 
+  append_feedback_state();
   auto t0 = std::chrono::steady_clock::now();
   const Usage used_before = totals_;
   const int requests_before = requests_;
@@ -1591,6 +1603,7 @@ std::string Agent::run_turn(json::Array user_content) {
     }
     fold_old_results();
     compact_if_needed();
+    append_feedback_state();
     if (cancel_->load()) {
       stats.stop_reason = "cancelled";
       break;
@@ -1661,10 +1674,12 @@ std::string Agent::run_turn(json::Array user_content) {
     }
 
     Array results;
+    feedback_.begin_batch();
     bool stop = false;
     bool after_bash = false;  // the previous call in this response ran bash
     bool after_save = false;  // and the files were saved after it
     for (size_t i : tool_idx) {
+      ++tool_attempts_;
       const Value& b = acc.blocks[i];
       const std::string& id = b["id"].as_str();
       std::string mcp_name;
@@ -1725,6 +1740,7 @@ std::string Agent::run_turn(json::Array user_content) {
           command_calls_ = {};
           command_calls_.id = id;
           command_calls_.command = name == "bash" ? tool_summary(name, input) : "";
+          ++tool_executions_;
           res = execute(name, input, back_to_back);
           if (std::string calls = report_calls(); !calls.empty()) append_note(res, calls);
           if (command_calls_.declined) stop = true;  // as for one the model makes itself
@@ -1743,8 +1759,8 @@ std::string Agent::run_turn(json::Array user_content) {
           if (cancel_->load()) stop = true;
         }
       }
-      if (std::string news = processes_.news(); !news.empty()) append_note(res, tagged("ax-note", news));
-      if (std::string news = mcp_news(); !news.empty()) append_note(res, news);
+      for (const std::string& note : deliver(i == tool_idx.back() ? Boundary::LastToolResult : Boundary::ToolResult))
+        append_note(res, note);
       ToolResult shown = res;
       shown.text = untagged(std::move(shown.text));
       fe_->tool_end(id, name, input, shown);

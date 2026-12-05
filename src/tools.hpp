@@ -19,6 +19,7 @@ struct ToolResult {
   // read_file: the lines it shows, how many the file has, and the first one that was too long to show in full.
   long first_line = 0, last_line = 0, total_lines = 0, cut_line = 0;
   std::string verification;  // command feedback, separate from untrusted raw output
+  std::string file_digest;   // exact bytes read or written, before rendering/truncation
 };
 
 class Processes;
@@ -33,6 +34,7 @@ struct ToolContext {
   std::function<json::Value(const json::Value& call)> on_call;
   bool verification = false;
   bool tool_previews = false;
+  std::function<std::string()> before_replace;  // last check before replacing a file; empty means allowed
 };
 
 // Runs argv (no shell) with stdin from /dev/null and stdout+stderr captured
@@ -111,7 +113,8 @@ std::vector<DiffLine> line_diff(const std::string& before, const std::string& af
 std::vector<DiffLine> approval_details(const std::string& name, const json::Value& input, const std::string& cwd);
 // Replaces or creates a file, and its parent folders. If this fails, the old content is still there,
 // except that `error` says so if a file that had to be overwritten in place couldn't be restored.
-bool write_all(const std::string& path, const std::string& data, std::string& error);
+bool write_all(const std::string& path, const std::string& data, std::string& error,
+               const std::function<std::string()>& before_replace = {});
 // The current content of a file, or false if it can't be read.
 bool current_text(const std::string& abs_path, std::string& out);
 // Makes control characters and invisible or direction-changing Unicode visible, so

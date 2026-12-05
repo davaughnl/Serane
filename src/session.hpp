@@ -31,6 +31,7 @@ struct SavedSession {
   std::string code, cache_id;  // see Agent
   json::Value system, tools;
   json::Array messages;
+  json::Value feedback;  // bounded verification ledger, independent of message compaction
   std::string undone;  // see Agent
   std::string base_effort;  // what the history's requests are sent with; see Agent
   int64_t context_tokens = 0;
