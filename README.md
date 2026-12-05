@@ -53,11 +53,23 @@ account. Requests count towards your plan's limits. gx never reads Codex's own s
 
 ### Feedback on tool results
 
-gx tells the model what happened instead of making it look: after an edit it runs a parse-only syntax
-check of that file (C/C++ with flags from `compile_commands.json`, Python, JSON, shell, JS, Go, Ruby, PHP);
-after a command it lists the tracked or unignored files that changed while it ran, or says once why it can't;
-and it warns when a file the model read changed outside its tools. Checks only parse, and unsafe compiler flags and git settings from the project are not used.
-`--no-feedback` turns this off. See "What makes gx different" in [SPEC.md](SPEC.md).
+gx tells the model what happened: edits, commands and mutating MCP calls report changed workspace files,
+and changed files receive parse-only checks (C/C++ with flags from `compile_commands.json`, Python, JSON,
+shell, JS, Go, Ruby, PHP). Process polling and completion notices also catch delayed file writes.
+Repeated edits in one model response share a check of their final content. Each batch checks at most four
+supported files with a ten-second checker budget; remaining files are reported as awaiting checks. Missing checkers,
+unsupported types, timeouts and stale results are explicit. Repeated skip explanations are suppressed.
+Sensitive and outside-workspace paths are excluded from automatic checking.
+
+Compiler, CMake and CTest output produces a separate verification note, including changes from the previous
+identical command. Notes share a 6 KB batch budget. A bounded ledger retains the latest 32 checks across
+compaction and saved-session resume; resumed evidence is marked stale. Changes invalidate related evidence,
+and a skipped check does not clear an earlier failure. Syntax success only covers parsing.
+
+File identity includes change time and inode, and replacement checks compare a SHA-256 fingerprint of the
+bytes the model read immediately before writing. Unsafe compiler flags and git settings are not used.
+`--no-feedback` disables checking and notes while retaining overwrite protection. See [SPEC.md](SPEC.md)
+and the [paired feedback benchmark](benchmarks/README.md).
 
 ### Long-running and interactive commands
 
@@ -240,9 +252,10 @@ Files that lead outside the project or to secrets are skipped. `--no-instruction
   that saves 2,500 tokens per request, or, with the cache warm, when the tokens saved over the next requests clearly
   outweigh rewriting the cache from the first folded result (12+ results, 10,000+ tokens, at most every 18
   requests). Folded results never change again, so they stay cached. `GX_FOLD_RESULTS=off` turns it off.
-- Automatic compaction starts at 150,000 tokens, or at 85% of the model's context window if that is less. The window
-  comes from `GX_CONTEXT_WINDOW`, else the catalog, else a "too long" error that states it, so gx compacts before
-  reaching it again.
+- Automatic compaction starts at 50% of the model's context window, or at 150,000 tokens if the window isn't known.
+  `--compact-at` or `GX_COMPACT_AT` changes it: a share such as `70%`, or a number of tokens such as `300000` (kept
+  under 95% of a known window). The window comes from `GX_CONTEXT_WINDOW`, else `models.json` or the catalog, else a
+  "too long" error that states it, so gx compacts before reaching it again.
 - Everything a tool shows the model is sent again with every later request, so results are kept short: `read_file`
   shows 600 lines (or 40,000 characters) unless asked for more, command output loses color codes and progress redraws,
   runs of identical lines become one line and a count, output over 10,000 characters keeps its start, its end and
@@ -296,6 +309,47 @@ action returns the full definition of a named tool, including definitions too la
 
 The same servers are passed to ACP agents in `gx -a` mode.
 
+### Team mode
+
+Off by default. With `--team` (or `GX_TEAM=on`, or `"enabled": true` in a `team.json`), the model becomes an
+orchestrator: it can split work into tasks and run them in parallel child agents, each in a role whose provider, model
+and tools you choose. `--no-team` and `GX_TEAM=off` win over the files.
+
+There are two built-in roles. `orchestrator` is the main session: it plans, delegates, reviews what the children did,
+runs builds and tests, and reports to you. `worker` implements one task, and by default uses the orchestrator's model.
+Add your own roles in `~/.gx-cli/team.json` (or `GX_TEAM_FILE`) and `./.gx-cli/team.json` (project, asks for trust once
+per folder, like `.mcp.json`). A project role replaces a user role of the same name as a whole.
+
+```json
+{
+  "enabled": true,
+  "maxParallel": 4,
+  "roles": {
+    "orchestrator": {"provider": "anthropic", "model": "claude-fable-5-2"},
+    "worker":       {"provider": "deepseek", "model": "deepseek-flash", "effort": "low"},
+    "reviewer": {"description": "Reviews a finished change for bugs. Use after workers finish.",
+                 "tools": ["read_file", "bash"], "instructionsFile": "roles/reviewer.md", "maxTurns": 12}
+  }
+}
+```
+
+The model IDs are examples. A role takes `description` (required for your own roles), `provider`, `model`, `effort`,
+`tools` (from `read_file`, `write_file`, `edit_file`, `bash`; default `read_file`), `instructions` or
+`instructionsFile`, and `maxTurns` (default 40). The orchestrator takes only `provider`, `model` and `effort`, and only
+when `-p` and `-m` aren't given. Every role's provider is checked at startup. `gx team` and `/team` list the roles and
+the model each one uses; `/team on` and `/team off` apply from the next conversation (`/clear` starts one).
+
+- A task that may change files lists them (or folders). Tasks in one group can't share files, and a child can't write
+  anything else, even with `-y`. Children's shell commands may only read: the orchestrator builds and tests afterwards.
+- Children start with a fresh context: the task's brief, the group's contract and their role's instructions. They
+  never get `task`, `process`, `wake` or MCP tools.
+- Their approvals are asked one at a time and name the task, role and model. Ctrl-C stops the whole group.
+- `task` waits for the whole group, then returns each child's report (at most 6000 bytes each). `/undo` undoes
+  everything the group changed, and the orchestrator gets the usual change notes.
+- Children's tokens count towards the turn and `/usage`; each line in `usage.jsonl` says which `role` made it.
+- Not yet: background groups that let you keep talking while they run, and team mode in `gx acp`. See
+  [the design](docs/subagents.md).
+
 ### ACP
 
 - **Agent** (`gx acp`): add it to the gx desktop app with `~/.gx/agents.json`:
@@ -331,6 +385,8 @@ The same servers are passed to ACP agents in `gx -a` mode.
 | `src/history.cpp` | Shows saved conversations, and turns them into reference for the model |
 | `src/chatgpt.cpp` | Sign in with ChatGPT: PKCE, ID token checks, saved session and refresh |
 | `src/agent.cpp` | Agent loop, retries with backoff, approvals, Ctrl-C handling, usage line |
+| `src/roles.cpp` | Team mode: built-in roles, `team.json`, and the configuration each child runs with |
+| `src/task_group.cpp` | The `task` tool: checks a group, runs child agents in parallel, enforces their limits |
 | `src/feedback.cpp` | Syntax checks after edits, workspace change reports, stale-read notes, the `write_file` guard |
 | `src/instructions.cpp` | Finds and loads `AGENTS.md` files |
 | `src/login_env.cpp` | Loads the login shell's environment for `gx acp` |

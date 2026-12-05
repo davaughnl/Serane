@@ -18,11 +18,17 @@ add_library(axcore STATIC
   src/stream.cpp
   src/tools.cpp
   src/agent.cpp
+  src/agent_feedback.cpp
+  src/agent_team.cpp
+  src/roles.cpp
+  src/task_group.cpp
+  src/team_cli.cpp
   src/rpc.cpp
   src/mcp.cpp
   src/mcp_catalog.cpp
   src/catalog.cpp
   src/fold.cpp
+  src/compaction.cpp
   src/calls.cpp
   src/term_ui.cpp
   src/composer.cpp
@@ -32,6 +38,16 @@ add_library(axcore STATIC
   src/acp_agent.cpp
   src/acp_client.cpp
   src/feedback.cpp
+  src/events.cpp
+  src/notes.cpp
+  src/read_ledger.cpp
+  src/change_observer.cpp
+  src/snapshot_update.cpp
+  src/wakes.cpp
+  src/workspace.cpp
+  src/digest.cpp
+  src/syntax_checks.cpp
+  src/feedback_state.cpp
   src/verification.cpp
   src/instructions.cpp
   src/login_env.cpp
@@ -46,6 +62,12 @@ add_library(axcore STATIC
   src/history.cpp
 )
 target_include_directories(axcore PUBLIC src)
+if(APPLE)
+  target_sources(axcore PRIVATE src/watcher_fsevents.cpp)
+  target_link_libraries(axcore PUBLIC "-framework CoreServices")
+else()
+  target_sources(axcore PRIVATE src/watcher_none.cpp)
+endif()
 target_link_libraries(axcore PUBLIC CURL::libcurl)
 target_compile_options(axcore PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
 target_compile_definitions(axcore PUBLIC GX_VERSION="${PROJECT_VERSION}")
@@ -72,8 +94,34 @@ add_test(NAME core COMMAND ax_tests)
 add_executable(provider_protocol_tests tests/test_provider_protocols.cpp)
 target_link_libraries(provider_protocol_tests PRIVATE axcore)
 add_test(NAME provider_protocols COMMAND provider_protocol_tests)
+add_executable(compaction_tests tests/test_compaction.cpp)
+target_link_libraries(compaction_tests PRIVATE axcore)
+add_test(NAME compaction COMMAND compaction_tests)
+add_executable(feedback_tests tests/test_feedback.cpp)
+target_link_libraries(feedback_tests PRIVATE axcore)
+add_test(NAME feedback COMMAND feedback_tests)
+add_executable(event_tests tests/test_events.cpp)
+target_link_libraries(event_tests PRIVATE axcore)
+add_test(NAME events COMMAND event_tests)
+add_executable(watch_tests tests/test_watch.cpp)
+target_link_libraries(watch_tests PRIVATE axcore)
+add_test(NAME watch COMMAND watch_tests)
+add_executable(wake_tests tests/test_wakes.cpp)
+target_link_libraries(wake_tests PRIVATE axcore)
+add_test(NAME wakes COMMAND wake_tests)
+add_executable(team_tests tests/test_team.cpp)
+target_link_libraries(team_tests PRIVATE axcore)
+add_test(NAME team COMMAND team_tests)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
+  add_test(NAME feedback_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/feedback_test.py $<TARGET_FILE:gx>)
+  set_tests_properties(feedback_integration PROPERTIES TIMEOUT 90)
+  # The same tests in a git repository, where change reports come from the file watcher, each checked
+  # against a full listing (GX_WATCH_VERIFY aborts gx on a mismatch).
+  add_test(NAME feedback_integration_watch COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/feedback_test.py $<TARGET_FILE:gx>)
+  set_tests_properties(feedback_integration_watch PROPERTIES TIMEOUT 90 ENVIRONMENT "GX_TEST_GIT=1;GX_WATCH_VERIFY=1")
+  add_test(NAME wake COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/wake_test.py $<TARGET_FILE:gx>)
+  set_tests_properties(wake PROPERTIES TIMEOUT 120)
   add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/cli_test.py $<TARGET_FILE:gx>)
   set_tests_properties(cli PROPERTIES TIMEOUT 400)
   add_test(NAME queue COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/queue_test.py $<TARGET_FILE:gx>)
@@ -89,11 +137,13 @@ if(Python3_FOUND)
   set_tests_properties(providers PROPERTIES TIMEOUT 180)
   add_test(NAME completions COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/completions_test.py $<TARGET_FILE:gx>)
   set_tests_properties(completions PROPERTIES TIMEOUT 180)
+  add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:gx>)
+  set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
 endif()
 
 option(GX_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
 if(GX_SANITIZE)
-  foreach(t axcore gx ax_tests provider_protocol_tests)
+  foreach(t axcore gx ax_tests provider_protocol_tests compaction_tests feedback_tests event_tests watch_tests wake_tests team_tests)
     target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(${t} PRIVATE -fsanitize=address,undefined)
   endforeach()
