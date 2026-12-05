@@ -277,6 +277,16 @@ def test_resume_compaction_and_acp(stack):
     (f.workspace / "a.txt").write_text("test")
     code, out = f.run()
     check(code == 0 and len(f.summaries) == 1, "configured context limits trigger automatic compaction", out)
+    f.script = [{"calls": [["read_file", {"path": "a.txt"}]]},
+                {"calls": [["read_file", {"path": "a.txt"}]], "usage": {"prompt_tokens": 90000, "completion_tokens": 8}}, "done"]
+    f.bodies.clear()
+    code, out = f.run(env={**f.env, "GX_COMPACT_AT": "95%"})
+    check(code == 0 and len(f.summaries) == 1 and len(f.bodies) == 3, "GX_COMPACT_AT moves where compaction starts", out)
+    f.bodies.clear()
+    code, out = f.run("--compact-at", "60000", env={**f.env, "GX_COMPACT_AT": "95%"})
+    check(code == 0 and len(f.summaries) == 2, "--compact-at takes a number of tokens and wins over the variable", out)
+    code, out = f.run(env={**f.env, "GX_COMPACT_AT": "120"})
+    check(code == 2 and "GX_COMPACT_AT" in out, "an invalid compaction setting is refused", out)
 
     f = Fixture(stack)
     f.configure(models=[{"id": "coder", "maxTokens": 4096}, {"id": "other", "maxTokens": 2048}])

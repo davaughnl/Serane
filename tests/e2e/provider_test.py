@@ -249,7 +249,7 @@ def test_loop():
     s = Server([[["write_file", {"path": "t.json", "content": "{"}]], "done"])
     ax(s, "-y")
     secret = re.search("<ax-note ([0-9a-f]{32})>", s.bodies[0]["instructions"]).group(1)
-    check(f"<ax-note {secret}>\n[gx check] invalid JSON" in outputs(s.bodies[1])[0]["output"], "notes are tagged")
+    check(f"<ax-note {secret}>\nt.json: [gx check] invalid JSON" in outputs(s.bodies[1])[0]["output"], "notes are tagged")
 
 
 def test_images():

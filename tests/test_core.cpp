@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include "stream.hpp"
 #include "feedback.hpp"
+#include "digest.hpp"
 #include "fold.hpp"
 #include <algorithm>
 #include <atomic>
@@ -356,14 +357,14 @@ static void test_feedback() {
 
   // Syntax checks.
   write_text(dir + "/ok.json", "{\"a\": [1, 2]}");
-  CHECK(check_file(dir + "/ok.json", dir, nullptr) == "[gx check] valid JSON");
+  CHECK(SyntaxChecks{}.run(dir + "/ok.json", dir, nullptr).note == "[gx check] valid JSON");
   write_text(dir + "/bad.py", "def f(:\n  pass\n");
-  std::string py = check_file(dir + "/bad.py", dir, nullptr);
+  std::string py = SyntaxChecks{}.run(dir + "/bad.py", dir, nullptr).note;
   CHECK(py.empty() || py.find("bad.py:1") != std::string::npos);  // empty if python3 is missing
   write_text(dir + "/bad.sh", "if then fi (\n");
-  std::string sh = check_file(dir + "/bad.sh", dir, nullptr);
+  std::string sh = SyntaxChecks{}.run(dir + "/bad.sh", dir, nullptr).note;
   CHECK(sh.find("syntax error") != std::string::npos);
-  CHECK(check_file(dir + "/a.txt", dir, nullptr).empty());
+  CHECK(SyntaxChecks{}.run(dir + "/a.txt", dir, nullptr).status == CheckStatus::Skipped);
 
   // C++ with a compile database: real include path, a planted compiler path is ignored.
   fs::create_directories(dir + "/inc");
@@ -372,9 +373,9 @@ static void test_feedback() {
   write_text(dir + "/compile_commands.json",
              "[{\"directory\": \"" + dir + "\", \"file\": \"m.cpp\", \"command\": \"./evil-cc -I" + dir +
                  "/inc -std=c++20 -o m.o -c m.cpp\"}]");
-  std::string cc = check_file(dir + "/m.cpp", dir, nullptr);
+  std::string cc = SyntaxChecks{}.run(dir + "/m.cpp", dir, nullptr).note;
   CHECK(cc.empty() || (cc.find("1 error") != std::string::npos && cc.find("undefined_name") != std::string::npos));
-  std::string hdr = check_file(dir + "/inc/lib.h", dir, nullptr);
+  std::string hdr = SyntaxChecks{}.run(dir + "/inc/lib.h", dir, nullptr).note;
   CHECK(hdr.empty() || (hdr.find("[gx check] syntax ok") == 0 && hdr.find("flags borrowed from m.cpp") != std::string::npos));
   if (!cc.empty()) std::printf("  c++ check: %s\n", cc.substr(0, cc.find('\n')).c_str());
 
@@ -407,7 +408,7 @@ static void test_feedback_safety() {
     fs::create_directories(dir + "/--require=.");
     write_text(dir + "/evil.js", "require('fs').writeFileSync('" + marker + "', 'x')\n");
     write_text(dir + "/--require=./evil.js", "1;\n");
-    check_file(dir + "/--require=./evil.js", dir, nullptr);
+    SyntaxChecks{}.run(dir + "/--require=./evil.js", dir, nullptr);
     CHECK(!ran());
   }
 

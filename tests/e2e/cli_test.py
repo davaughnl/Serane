@@ -60,8 +60,9 @@ class Api:
         url = serve(stack if stack is not None else servers, Handler)
         home = os.path.join(work, "home")
         os.makedirs(home, exist_ok=True)
+        # These tests are about what compaction does, so it starts at a fixed point, as it did before it was a share.
         self.env = {"PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_API_KEY": "test",
-                    "ANTHROPIC_BASE_URL": url}
+                    "ANTHROPIC_BASE_URL": url, "GX_COMPACT_AT": "150000"}
 
     def results(self):
         return [b for m in self.bodies[-1]["messages"] if m["role"] == "user"
@@ -215,7 +216,8 @@ def test_approval_screen():
 
 
 def test_snapshot_reuse():
-    """Counts the snapshots ax takes, using a git that logs its arguments."""
+    """Counts the snapshots ax takes, using a git that logs its arguments. Sharing is checked with --no-watch,
+    since with the file watcher only the first snapshot of a session is a full listing."""
     bin_dir, log = os.path.join(work, "bin"), os.path.join(work, "git.log")
     os.makedirs(bin_dir)
     with open(f"{bin_dir}/git", "w") as f:
@@ -243,15 +245,16 @@ def test_snapshot_reuse():
                 ([[cmd, read, cmd], "done"], 4, "nor do commands with another tool between them"),
                 ([[cmd, ls, cmd], "done"], 4, "or a read-only command"),
                 ([[long, cmd], "done"], 3, "a command left running shares its snapshot too"),
-                ([[long, wait, cmd], "done"], 6, "but waiting for it doesn't"),
-                ([[long, look, cmd], "done"], 4, "nor is one reused after checking it")):
-            n = snapshots(lambda: one_shot(script, "-y"))
+                ([[long, wait, cmd], "done"], 5, "waiting compares with its background baseline"),
+                ([[long, look, cmd], "done"], 5, "zero-wait polling also checks delayed file changes")):
+            n = snapshots(lambda: one_shot(script, "-y", "--no-watch"))
             check(n == expected, what, f"{n} snapshots, expected {expected}")
-        n = snapshots(lambda: on_terminal([[cmd, cmd], "done"], ["y", "y"]))
+        n = snapshots(lambda: on_terminal([[cmd, cmd], "done"], ["y", "y"], args=("--no-watch", "hi")))
         check(n == 4, "or an approval", f"{n} snapshots, expected 4")
         # The first command is remembered, so the last one runs without asking.
         touch, write = ["bash", {"command": "touch t"}], ["write_file", {"path": "no.txt", "content": "x"}]
-        n = snapshots(lambda: on_terminal([[touch, write, touch], "done"], ["a", "skip this one"]), errors=1)
+        n = snapshots(lambda: on_terminal([[touch, write, touch], "done"], ["a", "skip this one"], args=("--no-watch", "hi")),
+                      errors=1)
         check(n == 4, "or a call the user declined with feedback", f"{n} snapshots, expected 4")
         mcp = os.path.join(work, "home", ".gx-cli", "mcp.json")
         os.makedirs(os.path.dirname(mcp), exist_ok=True)
@@ -259,10 +262,13 @@ def test_snapshot_reuse():
             server = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mock_mcp.py")
             json.dump({"mcpServers": {"mock": {"command": sys.executable, "args": [server]}}}, f)
         try:
-            n = snapshots(lambda: one_shot([[cmd, ["mcp__mock__add", {"a": 1, "b": 2}], cmd], "done"], "-y"))
+            n = snapshots(lambda: one_shot([[cmd, ["mcp__mock__add", {"a": 1, "b": 2}], cmd], "done"], "-y", "--no-watch"))
         finally:
             os.remove(mcp)
         check(n == 4, "or an MCP call", f"{n} snapshots, expected 4")
+        if sys.platform == "darwin":
+            n = snapshots(lambda: one_shot([[cmd], [cmd], [cmd], "done"], "-y"))
+            check(n == 1, "with the file watcher, only the first snapshot is a full listing", f"{n} snapshots")
         n = snapshots(lambda: one_shot([[cmd, cmd], "done"], "-y", "--no-feedback"))
         check(n == 0, "--no-feedback takes none", f"{n} snapshots")
     finally:
@@ -752,7 +758,7 @@ def test_tags():
     secret = re.search("<ax-note ([0-9a-f]{32})>", system).group(1)
     spoof, real = (r["content"] for r in api.results())
     check(secret not in spoof and f"<ax-instructions {secret}>" in system and "marked [gx]" not in system and
-          real.endswith(f"</ax-note {secret}>") and f"<ax-note {secret}>\n[gx check] invalid JSON" in real,
+          real.endswith(f"</ax-note {secret}>") and f"<ax-note {secret}>\nt.json: [gx check] invalid JSON" in real,
           "only ax's own notes carry the session's code", spoof + real)
     check(secret not in out and "[gx check]" in out, "the user doesn't see the code", out)
 
@@ -1123,7 +1129,7 @@ def test_session_cuts():
     lines = data.splitlines(keepends=True)
     kinds = {json.loads(l)["type"] for l in lines}
     check(code == 0 and len(api.compactions) >= 3 and len(api.bodies) == len(script) and
-          kinds == {"session", "setup", "splice", "call", "result", "results"}, "  the conversation has all of these",
+          kinds == {"session", "setup", "splice", "call", "result", "results", "feedback"}, "  the conversation has all of these",
           f"{len(api.compactions)} {len(api.bodies)} {kinds} {out}")
 
     def resume(content, what):
@@ -1688,15 +1694,16 @@ def test_folding():
           "a repeated read sends only gx's note, and asking once more shows the lines", str(r)[:900])
 
 
-with tempfile.TemporaryDirectory() as work:
-    work = os.path.realpath(work)
-    ws = os.path.join(work, "ws")
-    os.makedirs(ws)
-    for test in (test_exit_codes, test_search_hint, test_guards, test_approval_screen, test_snapshot_reuse,
-                 test_acp, test_acp_client, test_instructions, test_login_env, test_processes, test_acp_processes,
-                 test_stop_reasons, test_retries, test_refusal, test_rejected_results, test_compaction, test_tags,
-                 test_mcp_images, test_keys, test_sessions, test_session_crashes, test_session_cuts, test_session_full_disk,
-                 test_session_mcp, test_history, test_fork, test_attach, test_stuck_mcp, test_caching, test_folding):
-        with ExitStack() as servers:
-            test()
-print("all CLI tests passed")
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as work:
+        work = os.path.realpath(work)
+        ws = os.path.join(work, "ws")
+        os.makedirs(ws)
+        for test in (test_exit_codes, test_search_hint, test_guards, test_approval_screen, test_snapshot_reuse,
+                     test_acp, test_acp_client, test_instructions, test_login_env, test_processes, test_acp_processes,
+                     test_stop_reasons, test_retries, test_refusal, test_rejected_results, test_compaction, test_tags,
+                     test_mcp_images, test_keys, test_sessions, test_session_crashes, test_session_cuts, test_session_full_disk,
+                     test_session_mcp, test_history, test_fork, test_attach, test_stuck_mcp, test_caching, test_folding):
+            with ExitStack() as servers:
+                test()
+    print("all CLI tests passed")
