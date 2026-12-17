@@ -12,6 +12,7 @@
 #include "axtui/node.hpp"
 #include "axtui/theme.hpp"
 #include "ui/backend.hpp"
+#include "ui/panel.hpp"
 #include "diff.hpp"
 #include "mentions.hpp"
 
@@ -63,6 +64,9 @@ class View : public axtui::App, public Screen {
   bool running() const { return running_; }
   bool approving() const { return !approval_.empty(); }
   std::string transcript();
+  // A side panel by its command, such as "/changes": whether it's open, and whether it has the keys.
+  bool panel_open(const std::string& command) const;
+  bool panel_focused(const std::string& command) const;
 
  private:
   struct Entry {
@@ -129,6 +133,14 @@ class View : public axtui::App, public Screen {
   void paint_conversation(axtui::Paint& p, double dt);
   std::string doing() const;
 
+  // Side panels. See view_panels.cpp.
+  Panel* panel(const std::string& command) const;
+  void toggle_panel(Panel& panel);
+  void place_panels();  // where each open one goes, and area_
+  bool paint_panels(axtui::Paint& p, double now);  // whether one moves
+  bool panel_key(const axtui::Event& e);    // whether a panel took it
+  bool panel_mouse(const axtui::Event& e);  // the same
+
   Backend& backend_;
   Options opt_;
   axtui::Theme t_;
@@ -152,6 +164,12 @@ class View : public axtui::App, public Screen {
   std::vector<std::function<void(Screen&)>> posted_;
   std::string pending_text_;
   double next_text_frame_ = 0;
+
+  std::vector<std::unique_ptr<Panel>> panels_;
+  std::vector<std::pair<Panel*, axtui::Rect>> placed_;  // the open ones that fit, and where
+  Panel* focus_ = nullptr;  // the panel that has the keys, or null for the prompt
+  axtui::Rect area_;  // the screen less the panels: the conversation and the prompt are centred in it
+  float laid_w_ = 0;  // the width entries were laid out for
 
   axtui::Rect view_;  // where the conversation is shown
   axtui::Rect jump_at_;

@@ -111,10 +111,15 @@ void workspace_changes(const std::string& root) {
   fs::create_directory_symlink(root + "/other", ws + "/link");
   const AutoPolicy ask = auto_policy(ApprovalMode::Ask), autop = auto_policy(ApprovalMode::Auto);
   auto runs = [&](const std::string& cmd, const AutoPolicy& p) { return can_auto_run(cmd, ws, "", p); };
+#ifdef __APPLE__
+  const std::string sed_i = "sed -i '' ";  // BSD sed: -i takes the backup suffix as the next word
+#else
+  const std::string sed_i = "sed -i ";  // GNU sed would read '' as the script
+#endif
   for (const std::string& c : std::initializer_list<std::string>{
            "rm src/b.py", "rm -rf build", "rm -f build/*.o", "rm link", "rmdir -p build/empty", "mv src/b.py src/c.py",
            "cp src/a.cpp src/copy.cpp", "cp -r src out", "chmod +x scripts/run.sh", "chmod 755 scripts/run.sh",
-           "sed -i '' 's/a/b/g' src/a.cpp", "sed -i '' -e 's|x|y|' -e '/^#/d' src/a.cpp",
+           sed_i + "'s/a/b/g' src/a.cpp", sed_i + "-e 's|x|y|' -e '/^#/d' src/a.cpp",
            "git add -A", "git commit -m 'fix the parser'", "git checkout -b feature", "git switch main", "git stash",
            "git stash pop", "git restore src/a.cpp", "git reset --hard HEAD~1", "git clean -fd", "git branch -D old",
            "make test 2>&1 | tail -50", "pytest -q > /tmp/out.txt 2>&1", "npm test 2>&1 | tee test.log",
@@ -127,7 +132,7 @@ void workspace_changes(const std::string& root) {
            "rm -rf ~", "rm -rf /", "rm -rf ..", "rm -rf .", "rm -rf ../other", "rm .env", "rm -rf .git", "rm -rf link/notes.txt",
            "rm -rf $HOME", "rm -rf src/../..", "mv src ../other/", "cp src/a.cpp ../other/", "cp ../other/notes.txt src/",
            "cp -L link src/x", "chmod u+s src/a.cpp", "chmod 4755 src/a.cpp", "chmod +x ../other/notes.txt",
-           "sed -i '' 's/a/b/w out' src/a.cpp", "sed -i '' '1e date' src/a.cpp", "sed -i '' 's/a/b/e' src/a.cpp",
+           sed_i + "'s/a/b/w out' src/a.cpp", sed_i + "'1e date' src/a.cpp", sed_i + "'s/a/b/e' src/a.cpp",
            "sed -i.bak/../../x 's/a/b/' src/a.cpp", "git push", "git pull", "git fetch", "git clone https://x/y",
            "git -c core.pager=x commit -m x", "git rebase -x 'rm -rf ~' main", "git rebase --exec=x main",
            "git merge -s evil main", "git clean -fdx", "git commit --template=../x", "git checkout ../other",

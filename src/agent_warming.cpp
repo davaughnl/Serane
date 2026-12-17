@@ -3,6 +3,7 @@
 #include "agent_internal.hpp"
 
 #include <cmath>
+#include <cstdlib>
 
 #include <fcntl.h>
 #include <sys/utsname.h>

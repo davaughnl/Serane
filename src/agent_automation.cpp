@@ -6,6 +6,7 @@
 #include "provider.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <set>
 

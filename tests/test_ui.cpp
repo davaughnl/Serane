@@ -2,6 +2,7 @@
 // PIKACHU_SHOTS=<folder> saves each scene as a PNG there.
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -41,8 +42,23 @@ class Fake : public Backend {
   void answer(Answer a, const std::string& f) override { answers.push_back(a), feedback = f; }
   void cancel() override { ++cancels; }
   std::shared_ptr<const std::vector<std::string>> files() override { return paths; }
+  std::shared_ptr<const Conversations> conversations() override { return chats; }
+  std::shared_ptr<const ax::GitChanges> changes() override { return git; }
+  std::shared_ptr<const ax::FileDiff> diff(const ax::ChangedFile& f) override {
+    asked_diff = f.path;
+    auto d = std::make_shared<ax::FileDiff>();
+    d->path = f.path;
+    d->lines = {{'~', "@@ -10,4 +10,5 @@"}, {' ', "void View::key(const Event& e) {"}, {'-', "  if (choices_) return;"},
+                {'+', "  if (choices_ && approval_.empty()) return;"}, {'+', "  if (panel_key(e)) return;"}, {' ', "}"}};
+    return d;
+  }
+  void reload() override { ++reloads; }
 
   std::vector<std::string> queue, waiting;
+  std::shared_ptr<const Conversations> chats;
+  std::shared_ptr<const ax::GitChanges> git;
+  std::string asked_diff;
+  int reloads = 0;
   std::vector<Answer> answers;
   std::string feedback;
   int cancels = 0;
@@ -56,7 +72,16 @@ struct Scene {
   axtui::Canvas canvas{size.width(), size.height()};
   double now = 0;
 
-  Scene() { view.resize(size, std::nullopt); }
+  explicit Scene(int cols = 110, int rows = 36) : size{cols, rows, 17, 36}, canvas{size.width(), size.height()} {
+    view.resize(size, std::nullopt);
+  }
+  void ctrl(char c) {
+    Event e;
+    e.key = Key::Char;
+    e.text = std::string(1, c);
+    e.ctrl = true;
+    view.event(e, now);
+  }
   void play(double s) {
     for (const double end = now + s; now < end;) view.frame(canvas, now += 1 / 60.0);
   }
@@ -370,7 +395,74 @@ void prompt_selection() {
   CHECK(s.view.input().empty());
 }
 
+void side_panels() {
+  Scene s(190, 44);
+  auto chats = std::make_shared<Conversations>();
+  chats->items = {{"a1", "add a sidebar and a review panel", "anthropic · claude-opus-5-5", std::time(nullptr) - 120},
+                  {"b2", "fix the flaky wake test", "anthropic · claude-opus-5-5", std::time(nullptr) - 7200},
+                  {"c3", "", "openai · gpt", std::time(nullptr) - 86400 * 3}};
+  chats->current = "a1";
+  s.fake.chats = chats;
+  auto git = std::make_shared<ax::GitChanges>();
+  git->repo = true;
+  git->branch = "master";
+  git->files = {{"src/ui/view.cpp", "", 'M', false, 12, 3}, {"src/ui/sidebar.cpp", "", '?', false, 96, 0},
+                {"src/old.hpp", "", 'D', true, 0, 40}, {"logo.png", "", 'M', false, -1, -1}};
+  git->added = 108, git->removed = 43;
+  s.fake.git = git;
+
+  // ctrl-b opens the sidebar with the keys; the first row starts a new conversation.
+  s.ctrl('b');
+  CHECK(s.view.panel_open("/sidebar") && s.view.panel_focused("/sidebar") && s.fake.reloads == 1);
+  s.press(Key::Enter);
+  CHECK(s.fake.queue.size() == 1 && s.fake.queue[0] == "/clear");
+  s.press(Key::Down);
+  s.press(Key::Down);
+  s.press(Key::Enter);
+  CHECK(s.fake.queue.size() == 2 && s.fake.queue[1] == "/resume b2");
+  s.press(Key::Up);
+  s.press(Key::Enter);  // the open one: nothing to do
+  CHECK(s.fake.queue.size() == 2);
+
+  // ctrl-g opens the changes beside it; ↓ chooses the next file and its diff is asked for.
+  s.ctrl('g');
+  CHECK(s.view.panel_open("/sidebar") && s.view.panel_focused("/changes"));
+  s.play(0.1);
+  CHECK(s.fake.asked_diff == "src/ui/view.cpp");  // the first file
+  s.press(Key::Down);
+  s.play(0.1);
+  CHECK(s.fake.asked_diff == "src/ui/sidebar.cpp");
+  s.view.user("show me what changed");
+  s.view.reply("Here are the changes: the sidebar is new, and the view hands keys to panels first.");
+  s.shot("panels");
+
+  // Esc gives the keys back to the prompt, and typing goes there.
+  s.press(Key::Escape);
+  CHECK(!s.view.panel_focused("/changes") && s.view.panel_open("/changes"));
+  s.type("hi");
+  CHECK(s.view.input() == "hi");
+  // A key a panel doesn't use goes to the prompt too.
+  s.ctrl('g');
+  s.type("!");
+  CHECK(s.view.input() == "hi!" && !s.view.panel_focused("/changes"));
+  // ctrl-g while focused closes; /changes toggles too.
+  s.ctrl('g');
+  s.ctrl('g');
+  CHECK(!s.view.panel_open("/changes"));
+
+  // Narrow: only the panel with the keys is shown, over the conversation.
+  Scene n(80, 30);
+  n.fake.chats = chats;
+  n.fake.git = git;
+  n.ctrl('b');
+  n.ctrl('g');
+  n.play(0.1);
+  CHECK(n.view.panel_focused("/changes"));
+  n.shot("panels_narrow");
+}
+
 int main() {
+  side_panels();
   prompt_selection();
   prompt_wrapping();
   stream_batches();

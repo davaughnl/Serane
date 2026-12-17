@@ -5,6 +5,7 @@
 #include "run_process.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>

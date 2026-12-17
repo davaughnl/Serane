@@ -1,8 +1,22 @@
-# The pixel interface uses AXTUI , a C++ library that draws terminal
-# apps with the kitty graphics protocol. It's found next to this repository, or at PIKACHU_AXTUI_DIR. Without it,
-# or off macOS (its only font backend is Core Text), pikachu builds with the text interface alone.
+# The pixel interface uses AXTUI (https://github.com/govijr/TUITron), a C++ library that draws terminal apps with
+# the kitty graphics protocol. A checkout next to this repository or at PIKACHU_AXTUI_DIR is used if there is one;
+# otherwise a pinned commit is fetched. Off macOS (its only font backend here is Core Text), or with
+# -DPIKACHU_PIXEL_UI=OFF, pikachu builds with the text interface alone.
 set(PIKACHU_AXTUI_DIR "${CMAKE_SOURCE_DIR}/../AXTUI" CACHE PATH "AXTUI's source folder")
 option(PIKACHU_PIXEL_UI "Build the pixel interface (needs AXTUI and macOS)" ON)
+option(PIKACHU_FETCH_AXTUI "Fetch AXTUI when PIKACHU_AXTUI_DIR has no checkout" ON)
+
+if(PIKACHU_PIXEL_UI AND APPLE AND PIKACHU_FETCH_AXTUI
+   AND NOT EXISTS "${PIKACHU_AXTUI_DIR}/lib/include/axtui/axtui.hpp")
+  include(FetchContent)
+  FetchContent_Declare(axtui_src
+    URL https://github.com/govijr/TUITron/archive/1d67ba2df050782b764a03c723d4c0208a74b612.tar.gz
+    URL_HASH SHA256=9f805f537060b298b8fe723b83dbe1920c14e863490c677cac155f735f192165
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR do-not-add)  # only the sources are needed: its own CMake project isn't added
+  FetchContent_MakeAvailable(axtui_src)
+  set(PIKACHU_AXTUI_DIR "${axtui_src_SOURCE_DIR}")
+endif()
 
 set(PIKACHU_HAS_PIXEL_UI OFF)
 if(PIKACHU_PIXEL_UI AND APPLE AND EXISTS "${PIKACHU_AXTUI_DIR}/lib/include/axtui/axtui.hpp")

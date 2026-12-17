@@ -14,6 +14,7 @@
 
 #include "agent.hpp"
 #include "file_index.hpp"
+#include "loader.hpp"
 #include "ui/backend.hpp"
 
 namespace ax {
@@ -52,6 +53,10 @@ class Bridge : public Frontend, public Backend {
   void answer(Answer a, const std::string& feedback) override;
   void cancel() override;
   std::shared_ptr<const std::vector<std::string>> files() override;
+  std::shared_ptr<const Conversations> conversations() override;
+  std::shared_ptr<const GitChanges> changes() override;
+  std::shared_ptr<const FileDiff> diff(const ChangedFile& file) override;
+  void reload() override;  // any thread
 
   // ---- Frontend: the agent's thread ----
   void block_start(const std::string& type) override;
@@ -78,6 +83,7 @@ class Bridge : public Frontend, public Backend {
   void post(std::function<void(Screen&)> f);
   void flush();     // what was printed, as a note
   void refresh();   // name(), model() and detail(), from the agent
+  void show_chat(const std::string& id);  // replaces what the screen shows with a saved conversation
   ToolCall describe(const std::string& id, const std::string& name, const json::Value& input) const;
 
   Repl& repl_;
@@ -93,7 +99,11 @@ class Bridge : public Frontend, public Backend {
   mutable std::mutex mu_;  // what's below, up to the next mutex
   std::deque<std::string> queue_;
   std::string name_, model_, detail_;
+  std::string current_;   // the open conversation's id
+  std::string diff_key_;  // what the diff loader was last asked for
   std::vector<Styled> printed_;
+
+  std::mutex screen_mu_;  // view_, for the loaders' threads once stopping
 
   std::mutex ask_mu_;  // an approval waiting for its answer
   std::condition_variable asked_;
@@ -102,6 +112,12 @@ class Bridge : public Frontend, public Backend {
   std::string feedback_;
 
   std::map<std::string, std::chrono::steady_clock::time_point> started_;  // tool calls, by id
+
+  // What the side panels show, read in the background. Last, so they stop before what they use goes.
+  std::atomic<unsigned> generation_{0};  // counts reloads, so diffs are read again too
+  Loader<Conversations> conversations_{[this] { wake_screen(); }};
+  Loader<GitChanges> changes_{[this] { wake_screen(); }};
+  Loader<FileDiff> diff_{[this] { wake_screen(); }};
 };
 
 }  // namespace ax::ui

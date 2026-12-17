@@ -14,6 +14,7 @@ find_package(CURL REQUIRED)
 
 add_library(axcore STATIC
   src/json.cpp
+  src/git_changes.cpp
   src/http.cpp
   src/stream.cpp
   src/image_context.cpp
@@ -106,7 +107,8 @@ include(cmake/quickjs.cmake)
 include(cmake/axtui.cmake)
 if(PIKACHU_HAS_PIXEL_UI)
   # The pixel interface: the view, the PIKACHU wordmark, and the bridge to a session.
-  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp)
+  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
+    src/ui/view_panels.cpp src/ui/panel.cpp src/ui/sidebar.cpp src/ui/changes.cpp src/ui/bridge_panels.cpp)
   target_link_libraries(pikachuui PUBLIC axcore axtui)
   target_compile_options(pikachuui PRIVATE -Wall -Wextra -Wpedantic)
 endif()
@@ -177,6 +179,9 @@ if(PIKACHU_HAS_PIXEL_UI)
   target_link_libraries(ui_tests PRIVATE pikachuui)
   add_test(NAME ui COMMAND ui_tests)
 endif()
+add_executable(git_changes_tests tests/test_git_changes.cpp)
+target_link_libraries(git_changes_tests PRIVATE axcore)
+add_test(NAME git_changes COMMAND git_changes_tests)
 add_executable(team_tests tests/test_team.cpp)
 target_link_libraries(team_tests PRIVATE axcore)
 add_test(NAME team COMMAND team_tests)

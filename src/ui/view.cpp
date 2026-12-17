@@ -2,11 +2,14 @@
 #include "ui/view.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "axtui/text.hpp"
 #include "ui/blocks.hpp"
+#include "ui/changes.hpp"
 #include "ui/prompt_layout.hpp"
+#include "ui/sidebar.hpp"
 
 using namespace axtui;
 
@@ -31,6 +34,9 @@ const std::vector<Command>& own_commands() {
 
 View::View(Backend& backend, Options options) : backend_(backend), opt_(std::move(options)) {
   scroll_.sticky = true;
+  const PanelContext ctx{backend_, t_, font_};
+  panels_.push_back(std::make_unique<Sidebar>(ctx));
+  panels_.push_back(std::make_unique<ChangesPanel>(ctx));
   resize(size_, std::nullopt);
 }
 
@@ -45,6 +51,7 @@ void View::resize(const TermSize& size, std::optional<Color> background) {
   update_theme(background);
   select_ = {};
   for (Entry& e : entries_) e.stale = true;
+  place_panels();
 }
 
 void View::update_theme(std::optional<Color> background) {
@@ -269,6 +276,7 @@ std::optional<View::Menu> View::menu() const {
   };
   for (const Command& c : backend_.commands()) consider(c);
   for (const Command& c : own_commands()) consider(c);
+  for (const auto& p : panels_) consider({p->command(), "show or hide " + p->title() + " (ctrl-" + p->shortcut() + ")"});
   m.empty = "no such command";
   return m;
 }
@@ -308,11 +316,14 @@ void View::complete(const Menu& m) {
 bool View::command(const std::string& s) {
   if (s == "/exit" || s == "/quit") {
     quit_ = true;
+  } else if (Panel* p = panel(s)) {
+    toggle_panel(*p);
   } else if (s == "/help") {
     say("enter   send                shift-enter, ctrl-j  new line\n"
         "↑ ↓     earlier prompts     page up, page down   scroll\n"
         "drag    copy text           click a tool call    show or hide its output\n"
         "ctrl-o  the latest output   esc, ctrl-c          stop          ctrl-d  quit\n"
+        "ctrl-b  conversations       ctrl-g               git changes   tab     next panel\n"
         "@path   send a file or folder with the message (type @ to choose one)\n"
         "while it works, enter queues a message for the model, and ↑ takes queued ones back");
   } else {
@@ -389,6 +400,7 @@ void View::key(const Event& e, double now) {
     return;
   }
   if (!approval_.empty() && approval_key(e)) return;
+  if (panel_key(e)) return;
   const bool ctrl_c = e.is_ctrl('c');
   if (!ctrl_c) quit_until_ = -1;
   auto m = menu();
@@ -451,6 +463,7 @@ void View::key(const Event& e, double now) {
 void View::mouse(const Event& e, double now) {
   mouse_x_ = e.x;
   mouse_y_ = e.y;
+  if (!dragging_ && !prompt_dragging_ && panel_mouse(e)) return;
   const float lh = font_->line_height();
   const float cx = e.x - view_.x, cy = e.y - view_.y - offset_ + static_cast<float>(scroll_.y);
   if ((e.mouse == Event::Mouse::WheelUp || e.mouse == Event::Mouse::WheelDown) && prompt_rect_.contains(e.x, e.y)) {
