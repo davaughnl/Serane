@@ -18,7 +18,7 @@ def check(ok, message):
 
 
 class Session:
-    """gx in interactive mode with stdin kept open, so it waits at the prompt instead of exiting."""
+    """pikachu in interactive mode with stdin kept open, so it waits at the prompt instead of exiting."""
 
     def __init__(self, script, *flags, env=None):
         self.api = fixture.Api(script)
@@ -109,12 +109,12 @@ def test_files():
     s.wait_for(4, timeout=10)
     prompt = s.prompt(3)
     check("ext.txt" in prompt and "own.txt" not in prompt and "rerun" in prompt,
-          "a file changed outside gx while it was idle wakes it, listing only that file")
+          "a file changed outside pikachu while it was idle wakes it, listing only that file")
     s.finish()
 
 
 def test_chain_limit():
-    s = Session([[["wake", {"every_s": 1}]], "again"], "--max-wakes", "2", env={"GX_WAKE_MIN_EVERY_S": "1"})
+    s = Session([[["wake", {"every_s": 1}]], "again"], "--max-wakes", "2", env={"PIKACHU_WAKE_MIN_EVERY_S": "1"})
     s.send("tick")
     s.wait_for(4)  # the user's turn (2 requests), then 2 woken turns
     s.stays(4, 2.5)
@@ -124,7 +124,7 @@ def test_chain_limit():
           "rules that fired while paused reach the model with the user's next message")
     s.wait_for(6, timeout=5)
     out = s.finish()
-    check("wake rules fired, but 2" in out, "gx says the rules paused at the chain limit")
+    check("wake rules fired, but 2" in out, "pikachu says the rules paused at the chain limit")
 
 
 def test_wakes_off():

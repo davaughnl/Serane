@@ -26,7 +26,7 @@ static bool merge(TeamConfig& team, const std::string& text, std::string& error,
 }
 
 static std::string temp_dir() {
-  std::string tmpl = (fs::temp_directory_path() / "gx-team-XXXXXX").string();
+  std::string tmpl = (fs::temp_directory_path() / "pikachu-team-XXXXXX").string();
   check(mkdtemp(tmpl.data()) != nullptr, "mkdtemp");
   return fs::weakly_canonical(tmpl).string();
 }
@@ -83,36 +83,36 @@ static void instruction_files() {
   const std::string dir = temp_dir();
   fs::create_directories(dir + "/roles");
   std::ofstream(dir + "/roles/rev.md") << "Check the edge cases.";
-  std::ofstream(fs::path(dir).parent_path() / "outside-gx-team.md") << "nope";
+  std::ofstream(fs::path(dir).parent_path() / "outside-pikachu-team.md") << "nope";
   std::string error;
   TeamConfig t = builtin_team();
   check(merge(t, R"({"roles": {"rev": {"description": "x", "instructionsFile": "roles/rev.md"}}})", error, dir), error);
   check(t.find("rev")->instructions == "Check the edge cases.", "instructionsFile is read relative to team.json");
-  check(!merge(t, R"({"roles": {"rev": {"description": "x", "instructionsFile": "../outside-gx-team.md"}}})", error, dir) &&
+  check(!merge(t, R"({"roles": {"rev": {"description": "x", "instructionsFile": "../outside-pikachu-team.md"}}})", error, dir) &&
             has(error, "inside"), "instructionsFile can't leave its folder");
   check(!merge(t, R"({"roles": {"rev": {"description": "x", "instructionsFile": "missing.md"}}})", error, dir) &&
             has(error, "can't read"), "a missing instructionsFile is an error");
-  fs::remove(fs::path(dir).parent_path() / "outside-gx-team.md");
+  fs::remove(fs::path(dir).parent_path() / "outside-pikachu-team.md");
   fs::remove_all(dir);
 }
 
 static void loading() {
   const std::string home = temp_dir(), project = temp_dir();
-  setenv("GX_TEAM_FILE", (home + "/team.json").c_str(), 1);
+  setenv("PIKACHU_TEAM_FILE", (home + "/team.json").c_str(), 1);
   std::ofstream(home + "/team.json") << R"({"roles": {"rev": {"description": "user's", "model": "a"}, "doc": {"description": "docs"}}})";
-  fs::create_directories(project + "/.gx-cli");
-  std::ofstream(project + "/.gx-cli/team.json") << R"({"enabled": true, "roles": {"rev": {"description": "project's"}}})";
+  fs::create_directories(project + "/.pikachu");
+  std::ofstream(project + "/.pikachu/team.json") << R"({"enabled": true, "roles": {"rev": {"description": "project's"}}})";
   TeamConfig t;
   std::string skipped, error;
   check(load_team(project, false, t, skipped, error), error);
-  check(skipped == project + "/.gx-cli/team.json" && !t.enabled && t.find("rev")->model == "a", "untrusted project file is skipped");
+  check(skipped == project + "/.pikachu/team.json" && !t.enabled && t.find("rev")->model == "a", "untrusted project file is skipped");
   check(load_team(project, true, t, skipped, error), error);
   check(t.enabled == true && t.find("rev")->description == "project's" && t.find("rev")->model.empty(),
         "a project role replaces the user's as a whole");
   check(t.find("doc") && t.files.size() == 2, "other user roles stay");
-  std::ofstream(project + "/.gx-cli/team.json") << "{not json";
-  check(!load_team(project, true, t, skipped, error) && has(error, project + "/.gx-cli/team.json"), "parse errors name the file");
-  unsetenv("GX_TEAM_FILE");
+  std::ofstream(project + "/.pikachu/team.json") << "{not json";
+  check(!load_team(project, true, t, skipped, error) && has(error, project + "/.pikachu/team.json"), "parse errors name the file");
+  unsetenv("PIKACHU_TEAM_FILE");
   fs::remove_all(home);
   fs::remove_all(project);
 }
@@ -121,16 +121,16 @@ static void switch_precedence() {
   TeamConfig t = builtin_team();
   bool on = true;
   std::string error;
-  unsetenv("GX_TEAM");
+  unsetenv("PIKACHU_TEAM");
   check(team_enabled(std::nullopt, t, on, error) && !on, "off by default");
   t.enabled = true;
   check(team_enabled(std::nullopt, t, on, error) && on, "a file can turn it on");
-  setenv("GX_TEAM", "off", 1);
-  check(team_enabled(std::nullopt, t, on, error) && !on, "GX_TEAM beats the files");
-  check(team_enabled(true, t, on, error) && on, "the flag beats GX_TEAM");
-  setenv("GX_TEAM", "maybe", 1);
-  check(!team_enabled(std::nullopt, t, on, error) && has(error, "GX_TEAM"), "GX_TEAM must be on or off");
-  unsetenv("GX_TEAM");
+  setenv("PIKACHU_TEAM", "off", 1);
+  check(team_enabled(std::nullopt, t, on, error) && !on, "PIKACHU_TEAM beats the files");
+  check(team_enabled(true, t, on, error) && on, "the flag beats PIKACHU_TEAM");
+  setenv("PIKACHU_TEAM", "maybe", 1);
+  check(!team_enabled(std::nullopt, t, on, error) && has(error, "PIKACHU_TEAM"), "PIKACHU_TEAM must be on or off");
+  unsetenv("PIKACHU_TEAM");
 
   TeamConfig o = builtin_team();
   std::string error2;
@@ -146,7 +146,7 @@ static void switch_precedence() {
 static void child_configs() {
   setenv("ANTHROPIC_API_KEY", "test-key", 1);
   setenv("OPENAI_API_KEY", "test-key", 1);
-  unsetenv("GX_MODEL");
+  unsetenv("PIKACHU_MODEL");
   Config base;
   std::string error;
   check(set_provider(base, "anthropic", "claude-opus-5-5", error), error);

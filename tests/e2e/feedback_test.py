@@ -25,8 +25,8 @@ def run(script, *flags, env=None, save=False):
     command = [fixture.AX, "-y", "--no-undo", "--no-instructions"]
     if not save:
         command += ["--no-save"]
-    passed = {k: os.environ[k] for k in ("GX_WATCH_VERIFY",) if k in os.environ}
-    usage = {"GX_USAGE_LOG": str(pathlib.Path(fixture.work, "usage.jsonl"))}
+    passed = {k: os.environ[k] for k in ("PIKACHU_WATCH_VERIFY",) if k in os.environ}
+    usage = {"PIKACHU_USAGE_LOG": str(pathlib.Path(fixture.work, "usage.jsonl"))}
     proc = subprocess.run(command + list(flags) + ["exercise feedback"], cwd=fixture.ws,
                           env={**api.env, **passed, **usage, **(env or {})}, capture_output=True, text=True, timeout=30)
     if proc.returncode:
@@ -34,20 +34,50 @@ def run(script, *flags, env=None, save=False):
     return api
 
 
+def test_discovery_and_batches():
+    root = pathlib.Path(fixture.ws)
+    source = "int first() { return 42; }\nint second() { return 7; }\n"
+    (root / "a.cpp").write_text(source)
+    (root / "b.cpp").write_text("int third() { return 1; }\n")
+    (root / ".env").write_text("int SECRET = 7;")
+    (root / "link.cpp").symlink_to(root / ".env")
+    read = lambda path, **opts: ["read_file", {"path": path, **opts}]
+    calls = [["search", {"query": "int"}], ["search", {"mode": "symbols", "query": "sec"}],
+             ["search", {"mode": "files", "glob": "*.cpp"}],
+             read("a.cpp", outline=True), read("b.cpp"), read("a.cpp", symbol="second"),
+             ["write_file", {"path": "a.cpp", "content": "oops"}],
+             ["write_file", {"path": "b.cpp", "content": "changed"}], read("b.cpp")]
+    api = run([calls, "done"])
+    results = [text(r["content"]) for r in api.results()]
+    check(len(results) == len(calls) and "SECRET" not in str(results) and "link.cpp" not in str(results),
+          "search skips symlinks and secrets, even in yolo mode")
+    check(json.loads(results[0])["results"][0]["matches"][1][0] == 2 and
+          "second" in results[1] and "first" not in results[1] and
+          json.loads(results[2])["results"] == ["a.cpp", "b.cpp"], "structured search modes")
+    check("first" in results[3] and "third" in results[4] and "second" in results[5] and "first" not in results[5],
+          "parallel reads are delivered in order")
+    check("Not written" in results[6] and (root / "a.cpp").read_text() == source,
+          "outline and symbol previews cannot authorize overwriting the unseen lines")
+    check("changed" in results[8], "writes separate read batches")
+    rows = [json.loads(row) for row in pathlib.Path(fixture.work, "usage.jsonl").read_text().splitlines()]
+    check(rows[-1]["parallel_reads"] == 2 and rows[0]["first_tool_ms"] >= 0 and rows[-1]["first_text_ms"] >= 0,
+          "bounded read scheduling and stream timing are recorded")
+
+
 def test_delivery():
     command = "printf 'a.cpp:1:2: error: missing symbol\\n'; exit 1"
     calls = [["bash", {"command": command}]]
     for preview in ("off", "on"):
-        api = run([calls, calls, "done"], env={"GX_TOOL_PREVIEWS": preview})
+        api = run([calls, calls, "done"], env={"PIKACHU_TOOL_PREVIEWS": preview})
         results = api.results()
         for result in results:
             body = text(result["content"])
-            check("<ax-note " in body and "[gx verification] Exit 1" in body,
+            check("<pikachu-note " in body and "[pikachu verification] Exit 1" in body,
                   f"structured verification reaches model with previews {preview}")
         check("vs. the previous identical command: 0 new, 0 not reported" in text(results[-1]["content"]),
               "repeated build compares distinct findings")
     api = run([calls, "done"], "--no-feedback")
-    check("[gx verification]" not in text(api.results()[0]["content"]), "feedback switch disables verification notes")
+    check("[pikachu verification]" not in text(api.results()[0]["content"]), "feedback switch disables verification notes")
 
 
 def test_coalescing_and_coverage():
@@ -55,13 +85,13 @@ def test_coalescing_and_coverage():
              ["edit_file", {"path": "batch.json", "old_string": "{", "new_string": "{}"}]]
     api = run([calls, "done"])
     results = [text(r["content"]) for r in api.results()]
-    check("[gx check]" not in results[0] and "valid JSON" in results[1], "batch checks final version once")
+    check("[pikachu check]" not in results[0] and "[pikachu check]" not in results[1], "batch checks final version once, and a pass is quiet")
     api = run([[["bash", {"command": "printf '{bad' > shell.json"}]], "done"])
     check("invalid JSON" in text(api.results()[0]["content"]), "shell writes also receive syntax checks")
     api = run([[["write_file", {"path": "first.ts", "content": "const a = 1"}],
                 ["write_file", {"path": "second.ts", "content": "const b = 2"}]], "done"])
     all_results = "\n".join(text(r["content"]) for r in api.results())
-    check(all_results.count("no parse-only checker for .ts") == 1, "unsupported language is explained once")
+    check("[pikachu check]" not in all_results, "an unsupported language costs no note")
 
 
 def test_compaction_and_resume():
@@ -70,15 +100,15 @@ def test_compaction_and_resume():
                {"do": [["bash", {"command": "echo observe"}]], "tokens": 2000}, "done"],
               "--compact-at", "1000", save=True)
     check(bool(api.compactions), "test triggers real harness compaction")
-    check(any("[gx feedback state]" in json.dumps(body) and "invalid JSON" in json.dumps(body)
+    check(any("[pikachu feedback state]" in json.dumps(body) and "invalid JSON" in json.dumps(body)
               for body in api.bodies[1:]), "unresolved evidence is reattached after compaction")
-    session_files = list(pathlib.Path(fixture.work, "home", ".gx-cli", "sessions").glob("*.jsonl"))
+    session_files = list(pathlib.Path(fixture.work, "home", ".pikachu", "sessions").glob("*.jsonl"))
     records = [json.loads(line) for path in session_files for line in path.read_text().splitlines()]
     check(any(r.get("type") == "feedback" and r["state"] for r in records), "ledger is saved independently of messages")
     # A new process restores the ledger and explicitly marks its evidence stale.
     api = run(["resumed"], "-c", save=True)
     body = json.dumps(api.bodies[0])
-    check("[gx feedback state]" in body and "invalid JSON" in body and "(stale)" in body,
+    check("[pikachu feedback state]" in body and "invalid JSON" in body and "(stale)" in body,
           "resume retains findings without claiming they are current")
 
 
@@ -107,7 +137,7 @@ for line in sys.stdin:
         r = {"content":[{"type":"text","text":"written"}]}
     print(json.dumps({"jsonrpc":"2.0", "id":m["id"], "result":r}), flush=True)
 ''')
-    config = pathlib.Path(fixture.work, "home", ".gx-cli", "mcp.json")
+    config = pathlib.Path(fixture.work, "home", ".pikachu", "mcp.json")
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(json.dumps({"mcpServers": {"writer": {"command": sys.executable, "args": [str(server)]}}}))
     api = run([[["mcp", {"action": "search", "query": "write"}]],
@@ -144,8 +174,8 @@ def test_watcher():
     check(usage_totals()["incremental_snapshots"] == 0, "--no-watch takes full listings only")
 
 
-GIT = os.environ.get("GX_TEST_GIT") == "1"
-for test in (test_delivery, test_coalescing_and_coverage, test_compaction_and_resume, test_async_and_mcp, test_watcher):
+GIT = os.environ.get("PIKACHU_TEST_GIT") == "1"
+for test in (test_discovery_and_batches, test_delivery, test_coalescing_and_coverage, test_compaction_and_resume, test_async_and_mcp, test_watcher):
     with tempfile.TemporaryDirectory(prefix="gx_feedback_wire_") as work, ExitStack() as servers:
         fixture.work = os.path.realpath(work)
         fixture.ws = str(pathlib.Path(fixture.work, "ws"))

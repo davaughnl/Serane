@@ -72,7 +72,7 @@ def ax(*args, cwd=None, code=0, env=None):
 
 
 def store():
-    return next(f"{home}/.gx-cli/undo/{s}" for s in os.listdir(f"{home}/.gx-cli/undo") if s.startswith("my_project-"))
+    return next(f"{home}/.pikachu/undo/{s}" for s in os.listdir(f"{home}/.pikachu/undo") if s.startswith("my_project-"))
 
 
 def saves(path=None):
@@ -140,7 +140,7 @@ def test_old_saves_are_dropped():
     before = saves()
     time.sleep(2)
     check(saves() == before, "nothing is dropped before it is due")
-    ax("undo-cleanup", env={"GX_UNDO_DAYS": "0.00001"})
+    ax("undo-cleanup", env={"PIKACHU_UNDO_DAYS": "0.00001"})
     left = saves()
     check(len(left) == 11 and left == before[-len(left):], "old saves are dropped, and the rest keep their ids",
           f"{len(before)} -> {len(left)}")
@@ -158,7 +158,7 @@ def test_old_saves_are_dropped():
 
 
 def test_size_limit():
-    limit = {"GX_UNDO_GB": "0.05"}  # so 10 MB for each project
+    limit = {"PIKACHU_UNDO_GB": "0.05"}  # so 10 MB for each project
     rnd = random.Random(1)
     data = {}
     put("big", b"")
@@ -180,16 +180,16 @@ def test_size_limit():
     ax("undo")
     check(get("big") == data[13], "recent turns still undo exactly")
 
-    ax("undo-cleanup", env={"GX_UNDO_GB": "0.000001"})
+    ax("undo-cleanup", env={"PIKACHU_UNDO_GB": "0.000001"})
     check(len(saves()) >= 6 and disk(store()) > 1 << 20, "the latest are kept, whatever the limit", str(len(saves())))
     out = ax("restore", env=limit)
     check(" of 10.2 MB for this project" in out and "of 51.2 MB in all" in out and "30 days" in out, "what they use is shown", out)
-    out = ax("restore", env={"GX_UNDO_GB": "-1", "GX_UNDO_DAYS": "zero"})
+    out = ax("restore", env={"PIKACHU_UNDO_GB": "-1", "PIKACHU_UNDO_DAYS": "zero"})
     check("of 1.0 GB for this project" in out and "of 5.0 GB in all" in out and "30 days" in out, "bad limits are ignored", out)
 
 
 def test_cleans_up_by_itself():
-    limit = {"GX_UNDO_GB": "0.05"}
+    limit = {"PIKACHU_UNDO_GB": "0.05"}
     rnd = random.Random(2)
     put("big", b"")
     peak = 0
@@ -210,7 +210,7 @@ def test_cleans_up_by_itself():
 def test_interrupted_clean_up():
     """Clean-ups that are killed or have to make way, while ax keeps saving."""
     rnd = random.Random(3)
-    tight = {**local_env(), "GX_UNDO_GB": "0.01", "GX_UNDO_DAYS": "0.00002"}
+    tight = {**local_env(), "PIKACHU_UNDO_GB": "0.01", "PIKACHU_UNDO_DAYS": "0.00002"}
     for i in range(1500):
         put(f"many/{i % 40}/{i}", rnd.randbytes(300))
     ax("restore")
@@ -248,7 +248,7 @@ def test_interrupted_clean_up():
 
 
 def test_other_projects():
-    base = f"{home}/.gx-cli/undo"
+    base = f"{home}/.pikachu/undo"
 
     def project(name, days, size=1000):
         path = os.path.join(work, name)
@@ -279,7 +279,7 @@ def test_other_projects():
     check(not os.path.exists(f"{recent}.deleting-0123"), "a deletion that was cut short is finished")
 
     middle, today = project("middle", 5, 3 << 20), project("today", 0.5, 3 << 20)
-    ax("undo-cleanup", env={"GX_UNDO_GB": "0.004"})
+    ax("undo-cleanup", env={"PIKACHU_UNDO_GB": "0.004"})
     check(not os.path.exists(recent) and not os.path.exists(middle) and os.path.exists(today) and os.path.exists(store()),
           "over the total limit, the least recently used go first, but none from the last day")
     ax("restore", cwd=os.path.join(work, "middle"))
@@ -303,8 +303,8 @@ for line in sys.stdin:
 def test_other_agents():
     put("a", "1")
     log = os.path.join(work, "log")
-    os.makedirs(f"{home}/.gx-cli", exist_ok=True)
-    with open(f"{home}/.gx-cli/agents.json", "w") as f:
+    os.makedirs(f"{home}/.pikachu", exist_ok=True)
+    with open(f"{home}/.pikachu/agents.json", "w") as f:
         json.dump({"agents": {"mock": {"label": "Mock", "command": sys.executable, "args": ["-c", AGENT, log]}}}, f)
     p = subprocess.run([AX, "-a", "mock"], input="delete\n/undo\nnext\nlast\n/exit\n", cwd=ws, env=local_env(),
                        capture_output=True, text=True, timeout=30)

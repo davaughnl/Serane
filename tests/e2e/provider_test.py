@@ -150,14 +150,14 @@ def test_choice():
                   (body.get("caching") == "auto") == (name == "vercel") and ("x-session-affinity" in h) == (name == "vercel") and
                   "x-api-key" not in h and not any(k.startswith("anthropic") for k in h) and body["model"] == model and
                   ("x-opencode-session" in h) == (name == "opencode") and
-                  ("prompt_cache_key" in body) == (name != "opencode") and h["user-agent"].startswith("gx/"),
+                  ("prompt_cache_key" in body) == (name != "opencode") and h["user-agent"].startswith("pikachu/"),
                   f"{name} {'with -p' if args else 'by its key alone'}", out + str(h))
     s = Server()
     urls = {f"{p}_BASE_URL": s.url + "/v1" for _, p, _ in table}
     both = environment(s, OPENAI_API_KEY="a", XAI_API_KEY="b", **urls)
     code, out = ax(s, env=both)
     check(code == 1 and not s.paths and "more than one provider is set up (openai, xai)" in out, "ax never guesses between two", out)
-    for extra, args in (({"GX_PROVIDER": "grok"}, ()), ({"GX_PROVIDER": "openai"}, ("-p", "xai"))):
+    for extra, args in (({"PIKACHU_PROVIDER": "grok"}, ()), ({"PIKACHU_PROVIDER": "openai"}, ("-p", "xai"))):
         s.bodies.clear()
         code, out = ax(s, *args, env={**both, **extra})
         check(code == 0 and s.bodies[0]["model"] == "grok-4.7", f"unless told: {extra} {args}", out)
@@ -166,9 +166,9 @@ def test_choice():
     code, out = ax(s, "-p", "vercel", env=both)
     check(code == 1 and "set AI_GATEWAY_API_KEY" in out, "so is one without a key", out)
     code, out = ax(s, env=environment(s))
-    check(code == 1 and "gx login" in out and "XAI_API_KEY" in out, "with none, ax says how to set one up", out)
+    check(code == 1 and "pikachu login" in out and "XAI_API_KEY" in out, "with none, ax says how to set one up", out)
     code, out = ax(s, "login", "page", "is", "broken", prompt=False)
-    check(code == 2 and "gx -- login" in out, "a prompt that starts with login isn't a login", out)
+    check(code == 2 and "pikachu -- login" in out, "a prompt that starts with login isn't a login", out)
 
 
 def test_request():
@@ -181,10 +181,13 @@ def test_request():
     ax(s, "--no-thinking")
     b = s.bodies[0]
     check(b["reasoning"] == {"effort": "high"} and b["store"] is False and b["stream"] is True and
-          b["include"] == ["reasoning.encrypted_content"] and b["instructions"].startswith("You are gx") and
+          b["include"] == ["reasoning.encrypted_content"] and b["instructions"].startswith("You are pikachu") and
           "max_output_tokens" not in b and "messages" not in b and "system" not in b, "requests are stateless", str(b)[:300])
-    check(all(t["type"] == "function" and t["strict"] is False and t["parameters"]["type"] == "object" and
-              "eager_input_streaming" not in t for t in b["tools"]) and len(b["tools"]) == 5, "tools are converted")
+    freeform = {"apply_patch", "exec"}  # custom tools on OpenAI's GPT-5 and later
+    check(all((t["type"] == "custom" and t["format"] == {"type": "text"} and "raw text" in t["description"])
+              if t["name"] in freeform and b["model"].startswith("gpt-") else
+              (t["type"] == "function" and t["strict"] is False and t["parameters"]["type"] == "object")
+              for t in b["tools"]) and all("eager_input_streaming" not in t for t in b["tools"]) and {t["name"] for t in b["tools"]} == {"search", "read_file", "write_file", "edit_file", "apply_patch", "bash", "process", "exec"}, "tools are converted")
 
 
 def test_instructions():
@@ -197,8 +200,8 @@ def test_instructions():
         raw = s.raw[0]
         first = raw["input"][0]
         moved = "instructions" not in raw and first["role"] == "developer" and \
-            first["content"][0]["text"].startswith("You are gx") and raw["input"][1]["role"] == "user"
-        kept = raw.get("instructions", "").startswith("You are gx") and first["role"] == "user"
+            first["content"][0]["text"].startswith("You are pikachu") and raw["input"][1]["role"] == "user"
+        kept = raw.get("instructions", "").startswith("You are pikachu") and first["role"] == "user"
         check(moved if in_input else kept, f"instructions for {model} go in the " + ("input" if in_input else "instructions"),
               json.dumps(raw)[:300])
 
@@ -212,15 +215,31 @@ def test_usage():
     check(code == 0 and out.count("prompt cache missed") == 1 and "900 of 22.0k input tokens came from the cache" in out,
           "a cache miss is reported, once a turn", out)
     check("4 requests" in out, "the turn says how many requests it made", out)
-    with open(f"{env['HOME']}/.gx-cli/usage.jsonl") as f:
+    with open(f"{env['HOME']}/.pikachu/usage.jsonl") as f:
         lines = [json.loads(line) for line in f]
     check(len(lines) == 4 and lines[1]["cache_read"] == 20000 and lines[1]["input"] == 21000 - 20000 - 10 and
           all(x["ok"] and x["provider"] == "openai" and x["kind"] == "reply" and x["session"] for x in lines) and
           len({x["session"] for x in lines}) == 1, "every request's usage is logged", str(lines))
+    # A model with a price in the catalog logs what its request costs at list prices: 1,000 tokens of which 400 were
+    # cached and 10 written, so 590 uncached input, 400 read, 10 written (1.25x) and 5 output.
+    s = Server([{"do": "done", "tokens": 1000, "cached": 400}])
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1")
+    ax(s, "-y", "-m", "gpt-5.6-luna", env=env)
+    with open(f"{env['HOME']}/.pikachu/usage.jsonl") as f:
+        priced = [json.loads(line) for line in f][-1]
+    want = (590 * 0.2 + 400 * 0.02 + 10 * 0.2 * 1.25 + 5 * 1.2) / 1e6
+    check(priced.get("cost_usd") is not None and abs(priced["cost_usd"] - want) < 1e-12,
+          "a priced model logs its cost at list prices", str(priced))
     s = Server(["done"])
-    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", GX_USAGE_LOG="off")
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1")
+    ax(s, "-y", "-m", "gpt-x", env=env)
+    with open(f"{env['HOME']}/.pikachu/usage.jsonl") as f:
+        unpriced = [json.loads(line) for line in f][-1]
+    check("cost_usd" not in unpriced, "a model without a price logs no cost", str(unpriced))
+    s = Server(["done"])
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", PIKACHU_USAGE_LOG="off")
     ax(s, env=env)
-    check(not os.path.exists(f"{env['HOME']}/.gx-cli/usage.jsonl"), "GX_USAGE_LOG=off turns the log off")
+    check(not os.path.exists(f"{env['HOME']}/.pikachu/usage.jsonl"), "PIKACHU_USAGE_LOG=off turns the log off")
 
 
 def test_loop():
@@ -248,8 +267,8 @@ def test_loop():
     # A command's output can't write ax's tags here either.
     s = Server([[["write_file", {"path": "t.json", "content": "{"}]], "done"])
     ax(s, "-y")
-    secret = re.search("<ax-note ([0-9a-f]{32})>", s.bodies[0]["instructions"]).group(1)
-    check(f"<ax-note {secret}>\nt.json: [gx check] invalid JSON" in outputs(s.bodies[1])[0]["output"], "notes are tagged")
+    secret = re.search("<pikachu-note ([0-9a-f]{32})>", s.bodies[0]["instructions"]).group(1)
+    check(f"<pikachu-note {secret}>\nt.json: [pikachu check] invalid JSON" in outputs(s.bodies[1])[0]["output"], "notes are tagged")
 
 
 def test_images():
@@ -267,8 +286,8 @@ for line in sys.stdin:
 """
     s = Server([[["mcp__m__shot", {}], ["read_file", {"path": "a.txt"}]], "done"])
     env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1")
-    os.makedirs(env["HOME"] + "/.gx-cli")
-    with open(env["HOME"] + "/.gx-cli/mcp.json", "w") as f:
+    os.makedirs(env["HOME"] + "/.pikachu")
+    with open(env["HOME"] + "/.pikachu/mcp.json", "w") as f:
         json.dump({"mcpServers": {"m": {"command": sys.executable, "args": ["-c", server]}}}, f)
     code, out = ax(s, "-y", env=env)
     tail = s.bodies[1]["input"][-3:]
@@ -324,9 +343,9 @@ def test_compaction():
     check(code == 0 and len(s.summaries) == 1 and asked["input"][:-1] == s.bodies[1]["input"] and
           asked["instructions"] == s.bodies[0]["instructions"] and asked["tools"] == s.bodies[0]["tools"],
           "the summary covers exactly an earlier request", out)
-    secret = re.search("<ax-note ([0-9a-f]{32})>", s.bodies[0]["instructions"]).group(1)
+    secret = re.search("<pikachu-note ([0-9a-f]{32})>", s.bodies[0]["instructions"]).group(1)
     check([i["type"] for i in kept] == ["message", "reasoning", "function_call", "function_call_output"] and
-          kept[0]["content"][0]["text"].startswith(f"<ax-note {secret}>") and "THE SUMMARY" in kept[0]["content"][0]["text"] and
+          kept[0]["content"][0]["text"].startswith(f"<pikachu-note {secret}>") and "THE SUMMARY" in kept[0]["content"][0]["text"] and
           kept[1]["encrypted_content"] == "ENC2", "and the latest reply is kept", str(kept))
     check("THE SUMMARY" not in out and "context compacted" in out, "the summary isn't shown as a reply", out)
     check("Not written" in outputs(s.bodies[3])[-1]["output"], "files must be read again before replacing them")
@@ -348,12 +367,12 @@ def test_window():
     read = [["read_file", {"path": "a.txt"}]]
     for window, want in (("100000", 1), (None, 0)):
         s = Server([read, {"tokens": 90000, "do": read}, "done"])
-        env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", **({"GX_CONTEXT_WINDOW": window} if window else {}))
+        env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", **({"PIKACHU_CONTEXT_WINDOW": window} if window else {}))
         code, out = ax(s, env=env)
         check(code == 0 and len(s.summaries) == want, f"90K tokens with a window of {window or 'unknown'}: {want} summaries", out)
     s = Server()
-    code, out = ax(s, env=environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", GX_CONTEXT_WINDOW="big"))
-    check(code == 2 and "GX_CONTEXT_WINDOW" in out and not s.bodies, "a window that isn't a number is an error", out)
+    code, out = ax(s, env=environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", PIKACHU_CONTEXT_WINDOW="big"))
+    check(code == 2 and "PIKACHU_CONTEXT_WINDOW" in out and not s.bodies, "a window that isn't a number is an error", out)
 
     # One that a "too long" error states is used from then on, so it isn't hit again.
     too_long = {"http": 400, "body": {"error": {"code": "context_length_exceeded",
@@ -371,12 +390,12 @@ def test_window():
 
 
 def test_retention():
-    # GX_CACHE_RETENTION picks the lifetime, and the catalog says how each model asks for it.
+    # PIKACHU_CACHE_RETENTION picks the lifetime, and the catalog says how each model asks for it.
     def body(retention, *args, provider="OPENAI"):
         s = Server()
         env = environment(s, **{f"{provider}_API_KEY": "KEY", f"{provider}_BASE_URL": s.url + "/v1"})
         if retention:
-            env["GX_CACHE_RETENTION"] = retention
+            env["PIKACHU_CACHE_RETENTION"] = retention
         code, out = ax(s, *args, env=env)
         check(code == 0, f"runs with {retention} {args}", out)
         return s.bodies[0], {k.lower(): v for k, v in s.headers[0].items()}
@@ -394,14 +413,14 @@ def test_retention():
     check(b.get("caching") == "auto" and b.get("cache_ttl") == "1h" and h.get("x-session-affinity") == b["prompt_cache_key"],
           "Claude through Vercel: the gateway adds Anthropic's markers, for an hour", str(b)[:200])
     s = Server()
-    code, out = ax(s, env=environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", GX_CACHE_RETENTION="forever"))
-    check(code == 2 and "GX_CACHE_RETENTION" in out, "an unknown retention is an error", out)
+    code, out = ax(s, env=environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", PIKACHU_CACHE_RETENTION="forever"))
+    check(code == 2 and "PIKACHU_CACHE_RETENTION" in out, "an unknown retention is an error", out)
 
     # Not every model takes the long lifetime. Then it's left out, and the request goes on.
     s = Server([lambda b, h: {"http": 400, "body": {"error": {"message": "Unsupported parameter: 'prompt_cache_options.ttl'",
                                                                "param": "prompt_cache_options"}}}
                 if "prompt_cache_options" in b else "fine"])
-    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", GX_CACHE_RETENTION="long")
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", PIKACHU_CACHE_RETENTION="long")
     code, out = ax(s, stdin="a\nb\n", env=env)
     check(code == 0 and "fine" in out and len(s.bodies) == 3 and "prompt_cache_options" not in s.bodies[2] and
           out.count("long prompt cache lifetime") == 1, "a refused lifetime is dropped once", out)
@@ -540,7 +559,7 @@ def test_acp():
     for name in (".profile", ".bash_profile"):
         with open(f"{env['HOME']}/{name}", "w") as f:
             f.write(f"export OPENAI_API_KEY=x OPENAI_BASE_URL={other.url}/v1 ANTHROPIC_API_KEY=y ANTHROPIC_BASE_URL={other.url} "
-                    "GX_PROVIDER=openai\n")
+                    "PIKACHU_PROVIDER=openai\n")
 
     def one(call):
         sid = call(1, "session/new", {"cwd": ws, "mcpServers": []})["result"]["sessionId"]
@@ -561,8 +580,8 @@ class ChatGpt:
             "/api/accounts/oauth/token": self.token, "/api/accounts/oauth/revoke": self.revoke,
             "/.well-known/jwks.json": lambda h, f: (200, {"keys": [{"kty": "RSA", "kid": "other", "n": b64(b"\xff" * 256), "e": "AQAB"}, JWK]}),
             "/v1/models": lambda h, f: (200, {"models": [{"slug": "shown", "visibility": "list"}, {"slug": "hidden", "visibility": "hide"}]})})
-        self.env = environment(self.server, GX_TEST_CHATGPT=self.server.url)
-        self.file = self.env["HOME"] + "/.gx-cli/chatgpt.json"
+        self.env = environment(self.server, PIKACHU_TEST_CHATGPT=self.server.url)
+        self.file = self.env["HOME"] + "/.pikachu/chatgpt.json"
 
     def saved(self):
         with open(self.file) as f:
@@ -635,7 +654,7 @@ def make_key():
 
 
 def test_acp_login():
-    """Signing in from an editor, as the gx app does: in its terminal, while `gx acp` goes on running."""
+    """Signing in from an editor, as the gx app does: in its terminal, while `pikachu acp` goes on running."""
     c = ChatGpt()
     terminal = {"protocolVersion": 1, "clientCapabilities": {"auth": {"terminal": True}}}
 
@@ -657,7 +676,7 @@ def test_acp_login():
         p.wait(timeout=5)
         return out
 
-    check(offered({"protocolVersion": 1}) == [] and offered(terminal, "-p", "xai") == [] and offered(terminal, GX_PROVIDER="openai") == [],
+    check(offered({"protocolVersion": 1}) == [] and offered(terminal, "-p", "xai") == [] and offered(terminal, PIKACHU_PROVIDER="openai") == [],
           "ACP only offers signing in if it can work")
     check(len(offered(terminal, "-p", "codex")) == 1, "also if ChatGPT is chosen")
     p = start()
@@ -686,9 +705,9 @@ def test_login():
 
     code, out = c.login(before=stray)
     a, first = c.authorized, c.saved()
-    check(code == 0 and "Signed in to ChatGPT as me@example.com" in out and "go back to gx" in c.page, "signing in", out)
+    check(code == 0 and "Signed in to ChatGPT as me@example.com" in out and "go back to pikachu" in c.page, "signing in", out)
     check(c.authorize_url.startswith(c.server.url + "/api/accounts/authorize?") and a["client_id"] == "dynamic_agent_client" and
-          a["agent_name_hint"] == "gx" and re.fullmatch("urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+          a["agent_name_hint"] == "pikachu" and re.fullmatch("urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
                                                         a["ext_agent_host_id"]) and a["response_type"] == "code" and
           re.fullmatch(r"http://127\.0\.0\.1:\d+/auth/callback", a["redirect_uri"]) and a["code_challenge_method"] == "S256" and
           a["resource"] == "https://api.openai.com/v1" and "chatgpt.tokens.use.direct" in a["scope"].split() and
@@ -709,7 +728,7 @@ def test_login():
         body.get("prompt_cache_key") == key and headers.get("session-id") == key and headers.get("x-client-request-id") == key
         for body, headers in zip(c.server.bodies, c.server.headers)
     ), "the ChatGPT plan reuses the cache key and session headers across tool calls")
-    code, out = ax(c.server, env={**c.env, "GX_CACHE_RETENTION": "none"})
+    code, out = ax(c.server, env={**c.env, "PIKACHU_CACHE_RETENTION": "none"})
     check(code == 0 and "prompt_cache_key" not in c.server.bodies[-1] and
           not {"session-id", "x-client-request-id"} & set(c.server.headers[-1]),
           "the ChatGPT plan omits the cache key and session headers when caching is off", out)
@@ -727,7 +746,7 @@ def test_login():
           not saved["session"] and "refresh2" not in json.dumps(saved) and saved["client_id"] == "oaiapp_1" and
           saved["host_id"] == first["host_id"], "signing out revokes the session", out + str(saved))
     code, out = ax(c.server, "-p", "chatgpt", env=c.env)
-    check(code == 1 and "run `gx login`" in out, "and ax says to sign in", out)
+    check(code == 1 and "run `pikachu login`" in out, "and ax says to sign in", out)
 
 
 def test_login_refused():
@@ -760,7 +779,7 @@ def test_login_refused():
 
     c = ChatGpt()
     c.scope = "openid profile email offline_access resource.invoke"
-    refused("signing in without allowing plan use", "didn't let gx use your ChatGPT plan", c)
+    refused("signing in without allowing plan use", "didn't let pikachu use your ChatGPT plan", c)
     check(c.revoked and c.saved()["client_id"] == "oaiapp_1", "its tokens are revoked, and the registration kept")
     c.scope += " chatgpt.tokens.use.direct"
     code, out = c.login()

@@ -1,7 +1,9 @@
 #include "agent.hpp"
 #include "completions.hpp"
 #include "http.hpp"
+#include "image_context.hpp"
 #include "provider.hpp"
+#include "responses.hpp"
 #include "stream.hpp"
 
 #include <cstdio>
@@ -40,10 +42,10 @@ static void test_conversion() {
   CHECK(body["tools"].at(0)["function"]["parameters"]["type"].as_str() == "object");
   CHECK(!body.find("store") && !body.find("include") && !body.find("prompt_cache_key") && !body.find("reasoning"));
 
-  // Separate text blocks, such as gx's notes before the user's words, stay separate.
-  const Array notes = json::parse(R"([{"role":"user","content":[{"type":"text","text":"<ax-note>n</ax-note>"},
+  // Separate text blocks, such as pikachu's notes before the user's words, stay separate.
+  const Array notes = json::parse(R"([{"role":"user","content":[{"type":"text","text":"<pikachu-note>n</pikachu-note>"},
     {"type":"text","text":"Fix it"}]}])").items();
-  CHECK(completions_body(req, "SYSTEM", tools, notes, 1)["messages"].at(1)["content"].as_str() == "<ax-note>n</ax-note>\n\nFix it");
+  CHECK(completions_body(req, "SYSTEM", tools, notes, 1)["messages"].at(1)["content"].as_str() == "<pikachu-note>n</pikachu-note>\n\nFix it");
 
   req.model = "other";
   req.compat.max_tokens_field = "max_completion_tokens";
@@ -65,8 +67,11 @@ static void test_conversion() {
 
   Array images = json::parse(R"([{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[
     {"type":"text","text":"picture"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"ABC"}}]}]}])").items();
+  body = completions_body(req, "SYSTEM", tools, images, 1);
+  CHECK(body.dump().find("text only") != std::string::npos && body.dump().find("ABC") == std::string::npos);
+  Array direct = json::parse(R"([{"role":"user","content":[{"type":"image"}]}])").items();
   bool rejected = false;
-  try { completions_body(req, "SYSTEM", tools, images, 1); } catch (const std::invalid_argument&) { rejected = true; }
+  try { completions_body(req, "SYSTEM", tools, direct, 1); } catch (const std::invalid_argument&) { rejected = true; }
   CHECK(rejected);
   req.images = true;
   body = completions_body(req, "SYSTEM", tools, images, 1);
@@ -92,7 +97,7 @@ static void test_streaming() {
     "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n"
     "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"b\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}},{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n"
     "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"a\\\"}\"}},{\"index\":1,\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
-    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":9,\"prompt_tokens_details\":{\"cached_tokens\":60}}}\n\n"
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":9,\"prompt_tokens_details\":{\"cached_tokens\":60}},\"time_info\":{\"completion_time\":0.5}}\n\n"
     "data: [DONE]\n\n";
   for (char c : stream) sse.feed(std::string_view(&c, 1));
   CHECK(acc.done && acc.error_type.empty() && acc.stop_reason == "tool_use");
@@ -101,6 +106,7 @@ static void test_streaming() {
   CHECK(acc.blocks[2]["id"].as_str() == "a" && acc.blocks[2]["input"]["path"].as_str() == "a");
   CHECK(acc.blocks[3]["input"]["path"].as_str() == "b" && acc.input_errors.empty());
   CHECK(acc.usage.input == 40 && acc.usage.cache_read == 60 && acc.usage.output == 9);
+  CHECK(acc.completion_seconds == 0.5);
 
   StreamAccumulator clean({}, Api::OpenAICompletions);
   feed(clean, R"({"choices":[{"delta":{"content":"all at once"},"finish_reason":"stop"}]})");
@@ -141,7 +147,7 @@ static void test_streaming() {
   feed(error, R"({"error":{"code":"rate_limit_exceeded","message":"wait"}})");
   CHECK(!error.done && error.error_type == "rate_limit_exceeded" && error.error_message == "wait");
   feed(error, "not JSON");
-  CHECK(error.error_type == "invalid_response");
+  CHECK(error.error_type == "rate_limit_exceeded");  // preserve first failure
 }
 
 static void test_configuration() {
@@ -202,7 +208,124 @@ static void test_configuration() {
   CHECK(providers().size() >= 9);
 }
 
+static void test_image_context() {
+  Array history;
+  for (const char* data : {"old", "one", "two", "two"}) {
+    Value image(Object{{"type", "image"}, {"source", Value(Object{{"data", data}})}});
+    Value result(Object{{"type", "tool_result"}, {"content", Value(Array{image})}});
+    history.emplace_back(Object{{"role", "user"}, {"content", Value(Array{result})}});
+  }
+  auto original = Value(history).dump();
+  ImageContext projected(history, history.size());
+  CHECK(projected[0].dump().find("omitted") != std::string::npos);
+  CHECK(projected[1].dump().find("one") != std::string::npos);
+  CHECK(projected[2].dump().find("omitted") != std::string::npos);
+  CHECK(projected[3].dump().find("two") != std::string::npos);
+  ImageContext prefix(history, 2);
+  CHECK(prefix[0].dump().find("old") != std::string::npos && Value(history).dump() == original);
+}
+
+static void test_stream_integrity() {
+  for (auto api : {Api::OpenAICompletions, Api::AnthropicMessages, Api::OpenAIResponses}) {
+    StreamAccumulator broken({}, api);
+    feed(broken, "{broken");
+    feed(broken, R"({"type":"message_stop"})");
+    feed(broken, R"({"type":"response.completed","response":{"output":[]}})");
+    CHECK(!broken.done && broken.error_type == "invalid_response");
+  }
+  StreamAccumulator bad_id({}, Api::OpenAIResponses);
+  feed(bad_id, R"({"type":"response.completed","response":{"output":[{"type":"function_call","name":"read_file","arguments":"{}"}]}})");
+  CHECK(!bad_id.done && bad_id.error_type == "invalid_response");
+  StreamAccumulator conflict({}, Api::OpenAIResponses);
+  feed(conflict, R"({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"i","name":"one","call_id":"a","arguments":"{}"}})");
+  feed(conflict, R"({"type":"response.completed","response":{"output":[{"type":"function_call","id":"i","name":"two","call_id":"a","arguments":"{}"}]}})");
+  CHECK(!conflict.done && conflict.error_type == "invalid_response");
+  for (bool corrupt : {false, true}) {
+    StreamAccumulator tool({});
+    feed(tool, R"({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"a","name":"test","input":{}}})");
+    if (corrupt) {
+      feed(tool, "{broken");
+      feed(tool, R"({"type":"content_block_stop","index":0})");
+    }
+    feed(tool, R"({"type":"message_delta","delta":{"stop_reason":"tool_use"}})");
+    feed(tool, R"({"type":"message_stop"})");
+    CHECK(!tool.done && tool.error_type == "invalid_response");
+  }
+  for (int mode : {0, 1, 2}) {
+    std::string shown;
+    int starts = 0, stops = 0;
+    StreamAccumulator acc({[&](auto&){++starts;}, [&](auto, auto d){shown += d;}, [&](auto&){++stops;}}, Api::OpenAIResponses);
+    if (mode) {
+      feed(acc, R"({"type":"response.output_item.done","output_index":0,"item":{"id":"r","type":"reasoning"}})");
+      feed(acc, R"({"type":"response.output_text.delta","output_index":1,"item_id":"m","delta":"hel"})");
+    }
+    if (mode == 2)
+      feed(acc, R"({"type":"response.output_item.done","output_index":1,"item":{"id":"m","type":"message","content":[{"text":"hello"}]}})");
+    feed(acc, R"({"type":"response.completed","response":{"output":[{"type":"reasoning","id":"r"},{"id":"m","type":"message","content":[{"text":"hello"}]}]}})");
+    CHECK(acc.done && acc.error_type.empty() && acc.blocks.size() == 2 && shown == "hello" && starts == 2 && stops == 2);
+  }
+}
+
+static void test_custom_tools() {
+  const Value tools = json::parse(R"([
+    {"name":"apply_patch","description":"Patch","input_schema":{"type":"object","properties":{"patch":{"type":"string","description":"The whole patch"}}}},
+    {"name":"bash","description":"Run","input_schema":{"type":"object","properties":{"command":{"type":"string"}}}}])");
+  ResponsesRequest req;
+  req.model = "gpt-6.3-astra";
+  req.effort = "default";
+  req.custom_tools = true;
+  Value body = responses_body(req, "", tools);
+  CHECK(body["tools"].at(0)["type"].as_str() == "custom" && body["tools"].at(0)["format"]["type"].as_str() == "text");
+  CHECK(body["tools"].at(0)["description"].as_str().find("The input is the whole patch, as raw text") != std::string::npos);
+  CHECK(body["tools"].at(1)["type"].as_str() == "function");
+  req.custom_tools = false;
+  CHECK(responses_body(req, "", tools)["tools"].at(0)["type"].as_str() == "function");
+  CHECK(model_info("chatgpt", "gpt-6.3-astra").custom_tools && model_info("openai", "gpt-5").custom_tools);
+  CHECK(!model_info("xai", "grok-5").custom_tools && !model_info("openai", "gpt-oss-120b").custom_tools);
+
+  // The raw text becomes the parameter of an ordinary tool_use.
+  StreamAccumulator acc({}, Api::OpenAIResponses);
+  feed(acc, R"({"type":"response.completed","response":{"output":[{"type":"custom_tool_call","id":"ctc_1","call_id":"c1","name":"apply_patch","input":"*** Begin Patch\n\"q\"\n"}]}})");
+  CHECK(acc.done && acc.stop_reason == "tool_use" && acc.blocks.size() == 1 && acc.input_errors.empty());
+  CHECK(acc.blocks[0]["input"]["patch"].as_str() == "*** Begin Patch\n\"q\"\n" && acc.blocks[0]["id"].as_str() == "c1");
+  StreamAccumulator unknown({}, Api::OpenAIResponses);
+  feed(unknown, R"({"type":"response.completed","response":{"output":[{"type":"custom_tool_call","call_id":"c","name":"bash","input":"ls"}]}})");
+  CHECK(unknown.done && unknown.input_errors.count(0));
+
+  // History keeps the call as it came; each request writes it, and its output, the way it offers the tool.
+  const Value reply(Object{{"role", "assistant"}, {"model", "gpt-6.3-astra"},
+                           {"content", json::parse(R"([{"type":"tool_use","id":"c1","name":"apply_patch","input":{"patch":"P"}}])")},
+                           {"items", Value(acc.items)}});
+  const Value results = json::parse(R"({"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"done"}]})");
+  for (bool custom : {true, false}) {
+    Array out;
+    InputWriter writer("gpt-6.3-astra", custom);
+    writer.append(reply, out);
+    writer.append(results, out);
+    CHECK(out.size() == 2);
+    if (custom) {
+      CHECK(out[0]["type"].as_str() == "custom_tool_call" && out[1]["type"].as_str() == "custom_tool_call_output");
+    } else {
+      CHECK(out[0]["type"].as_str() == "function_call" && !out[0].find("id"));
+      CHECK(json::parse(out[0]["arguments"].as_str())["patch"].as_str() == "*** Begin Patch\n\"q\"\n");
+      CHECK(out[1]["type"].as_str() == "function_call_output" && out[1]["call_id"].as_str() == "c1");
+    }
+  }
+  // A function call from before is written as a custom call when the tool is now offered as one.
+  const Value old(Object{{"role", "assistant"}, {"model", "gpt-6.3-astra"}, {"content", reply["content"]},
+                         {"items", json::parse(R"([{"type":"function_call","id":"fc_1","call_id":"c1","name":"apply_patch","arguments":"{\"patch\":\"P\"}"}])")}});
+  Array out;
+  InputWriter writer("gpt-6.3-astra", true);
+  writer.append(old, out);
+  writer.append(results, out);
+  CHECK(out[0]["type"].as_str() == "custom_tool_call" && out[0]["input"].as_str() == "P" && !out[0].find("id"));
+  CHECK(out[1]["type"].as_str() == "custom_tool_call_output");
+}
+
 int main() {
+  test_custom_tools();
+  test_image_context();
+  test_stream_integrity();
   test_conversion();
   test_streaming();
   test_configuration();

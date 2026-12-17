@@ -1,0 +1,390 @@
+// The pixel interface, drawn without a terminal, against a backend that does what it's told.
+// PIKACHU_SHOTS=<folder> saves each scene as a PNG there.
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "axtui/png.hpp"
+#include "ui/logo.hpp"
+#include "ui/prompt_layout.hpp"
+#include "ui/view.hpp"
+
+using namespace ax::ui;
+using ax::Choices;
+using axtui::Event;
+using axtui::Key;
+
+namespace {
+int failures = 0;
+#define CHECK(c)                                                    \
+  do {                                                              \
+    if (!(c)) {                                                     \
+      std::fprintf(stderr, "%s:%d: CHECK(%s)\n", __FILE__, __LINE__, #c); \
+      ++failures;                                                   \
+    }                                                               \
+  } while (0)
+
+class Fake : public Backend {
+ public:
+  std::string name() const override { return "anthropic"; }
+  std::string model() const override { return "claude-opus-5-5"; }
+  std::string detail() const override { return "high"; }
+  std::vector<Command> commands() const override { return {{"/undo", "undo the last turn's changes"}, {"/history", "saved conversations"}}; }
+  void submit(const std::string& text) override { queue.push_back(text); }
+  std::vector<std::string> queued() const override { return waiting; }
+  std::vector<std::string> take_back() override {
+    auto out = waiting;
+    waiting.clear();
+    return out;
+  }
+  void answer(Answer a, const std::string& f) override { answers.push_back(a), feedback = f; }
+  void cancel() override { ++cancels; }
+  std::shared_ptr<const std::vector<std::string>> files() override { return paths; }
+
+  std::vector<std::string> queue, waiting;
+  std::vector<Answer> answers;
+  std::string feedback;
+  int cancels = 0;
+  std::shared_ptr<const std::vector<std::string>> paths;
+};
+
+struct Scene {
+  Fake fake;
+  View view{fake, {"~/Desktop/x/ax", "", false, std::nullopt}};
+  axtui::TermSize size{110, 36, 17, 36};
+  axtui::Canvas canvas{size.width(), size.height()};
+  double now = 0;
+
+  Scene() { view.resize(size, std::nullopt); }
+  void play(double s) {
+    for (const double end = now + s; now < end;) view.frame(canvas, now += 1 / 60.0);
+  }
+  void type(const std::string& s) {
+    for (char c : s) {
+      Event e;
+      e.key = Key::Char;
+      e.text = std::string(1, c);
+      view.event(e, now);
+    }
+  }
+  void press(Key k) {
+    Event e;
+    e.key = k;
+    view.event(e, now);
+  }
+  void shot(const char* name) {
+    play(0.1);
+    if (const char* dir = std::getenv("PIKACHU_SHOTS")) CHECK(axtui::write_png(canvas, std::string(dir) + "/" + name + ".png"));
+  }
+};
+
+void logo_is_drawn() {
+  CHECK(logo::kCols == 41 && logo::kRows == 7);
+  CHECK(logo::ink(0, 0) && logo::ink(0, 6));  // P's stem
+  CHECK(!logo::ink(4, 0) && !logo::ink(5, 0));  // P's corner and letter gap
+  CHECK(logo::ink(8, 3) && logo::ink(40, 3));  // I and U
+  CHECK(!logo::ink(-1, 0) && !logo::ink(0, logo::kRows) && !logo::ink(logo::kCols, 0));  // outside
+}
+
+void start_screen() {
+  Scene s;
+  s.play(3);
+  s.shot("start");
+  CHECK(s.view.transcript().empty());
+}
+
+void terminal_backgrounds() {
+  Scene s;
+  for (const auto bg : {axtui::rgb(0x000000), axtui::rgb(0xfaf1e7), axtui::rgb(0x183448)}) {
+    s.view.resize(s.size, bg);
+    s.play(0.1);
+    // The splash reaches the top edge; sample the clear margin below the prompt.
+    const auto* top = s.canvas.row(0);
+    CHECK(top[0] != bg.r || top[1] != bg.g || top[2] != bg.b);
+    const auto* p = s.canvas.row(s.canvas.height() - 1);
+    CHECK(p[0] == bg.r && p[1] == bg.g && p[2] == bg.b);
+  }
+  s.view.resize(s.size, axtui::rgb(0xfaf1e7));
+  s.shot("light");
+}
+
+void choice_navigation() {
+  Scene s;
+  s.view.choose({"Choose a model", {{"first", "current", "/model first"}, {"second", "", "/model second"}}});
+  s.press(Key::Down);
+  s.press(Key::Enter);
+  CHECK(s.fake.queue.size() == 1 && s.fake.queue[0] == "/model second");
+  s.view.choose({"Choose a chat", {{"one", "", "/resume one"}, {"two", "", "/resume two"}}});
+  s.press(Key::Up);  // wraps to the last item
+  s.press(Key::Escape);
+  CHECK(s.fake.queue.size() == 1);
+  s.view.choose({"Choose a chat", {{"one", "", "/resume one"}, {"two", "", "/resume two"}}});
+  s.press(Key::Up);
+  s.press(Key::Enter);
+  CHECK(s.fake.queue.size() == 2 && s.fake.queue[1] == "/resume two");
+}
+
+// What a session of settings looks like: commands are quiet lines on the prompt, not messages at the top.
+void commands_like_a_shell() {
+  Scene s;
+  s.play(0.5);
+  s.view.command_start("/model 8");
+  s.view.command_output({{"model set to gpt-5.6-luna\n", Tone::Plain}});
+  s.view.command_start("/effort");  // opens a picker, which is cancelled: nothing stays
+  Choices effort{"Reasoning effort", {{"low", "quick answers", "/effort low"}, {"high", "careful", "/effort high"}}};
+  effort.current = 1;
+  s.view.choose(effort);
+  s.press(Key::Escape);
+  CHECK(s.view.transcript().find("/effort") == std::string::npos);
+
+  s.view.command_start("/model");
+  Choices models{"Select model", {}, 2, "For this conversation and new ones. Any other model: /model <id>."};
+  for (const char* m : {"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"})
+    models.items.push_back({m, "", std::string("/model ") + m});
+  models.current = 7;
+  s.view.choose(models);
+  s.play(0.3);
+  s.shot("picker");
+  s.type("3");  // a number chooses at once
+  CHECK(s.fake.queue.size() == 1 && s.fake.queue[0] == "/model gpt-6.1-terra");
+  s.view.command_start("/model gpt-6.1-terra");  // as the backend runs it
+  s.view.command_output({{"model set to gpt-6.1-terra\n", Tone::Plain}});
+  s.play(0.3);
+  s.shot("commands");
+  const std::string all = s.view.transcript();
+  CHECK(all.find("/model gpt-6.1-terra") == std::string::npos);  // shown as the /model that opened the list
+  CHECK(all.find("model set to gpt-6.1-terra") != std::string::npos);
+}
+
+void conversation() {
+  Scene s;
+  s.play(0.5);
+  s.type("make /mode say something when the agent has no modes");
+  s.press(Key::Enter);
+  CHECK(s.fake.queue.size() == 1 && s.view.input().empty());
+  s.view.user(s.fake.queue[0]);
+  s.view.turn_start();
+  s.view.tool_start({"1", "read", "src/acp_client.cpp", {}});
+  s.view.tool_start({"2", "read", "src/acp.hpp", {}});
+  s.view.tool_end("1", {false, 0.02, "..."});
+  s.view.tool_end("2", {false, 0.01, "..."});
+  s.view.tool_start({"3", "run", "ctest --test-dir build --output-on-failure", {}});
+  s.view.tool_end("3", {true, 1.8, "1/2 core ..... passed\n2/2 cli ...... failed\n\n/mode printed nothing for an agent without modes"});
+  s.view.text("**Found it.** When the agent has no modes, the list is empty and the loop prints nothing. The fix:\n\n"
+              "- say `no modes available`\n- keep the list as it is otherwise\n");
+  s.view.tool_start({"4", "edit", "src/acp_client.cpp",
+                     {{' ', "if (m.empty()) {"}, {'+', "  if (modes[\"availableModes\"].size() == 0)"},
+                      {'+', "    term.out(\"no modes available\\n\");"}, {'-', "    term.out(std::string(\"    \") + id);"},
+                      {'+', "    term.out(\"  \" + id);"}, {' ', "}"}}});
+  s.view.context(18400, 256000);
+  s.play(1);
+  s.shot("working");
+  s.view.approve("4", "edit_file on ordinary files in this folder", {});
+  s.play(1);
+  CHECK(s.view.approving());
+  s.shot("approval");
+  s.type("y");
+  s.press(Key::Enter);
+  CHECK(!s.view.approving() && s.fake.answers.size() == 1 && s.fake.answers[0] == Answer::Allow);
+  s.view.tool_end("4", {false, 0.01, ""});
+  s.view.note({{"1 file changed · /undo puts it back", Tone::Faint}});
+  s.view.text("Done: `/mode` now says so when there's nothing to choose.");
+  s.view.turn_end("");
+  CHECK(!s.view.running());
+  s.play(0.5);
+  s.shot("done");
+  const std::string all = s.view.transcript();
+  CHECK(all.find("src/acp_client.cpp, src/acp.hpp") != std::string::npos);  // reads in a row are one line
+  CHECK(all.find("Found it.") != std::string::npos);
+}
+
+void commands_and_queue() {
+  Scene s;
+  s.play(0.5);
+  s.type("/");
+  s.play(0.2);
+  s.shot("menu");
+  s.type("hi");
+  s.press(Key::Enter);  // the menu's choice
+  CHECK(s.fake.queue.size() == 1 && s.fake.queue[0] == "/history");
+  s.type("/nonsense");
+  s.press(Key::Escape);  // closes the menu
+  s.press(Key::Enter);
+  CHECK(s.fake.queue.size() == 1);  // not sent
+  CHECK(s.view.transcript().find("no command called /nonsense") != std::string::npos);
+  s.type("/help");
+  s.press(Key::Enter);
+  CHECK(s.fake.queue.size() == 1);  // the view's own
+
+  // While a turn runs, messages wait, and ↑ takes them back.
+  s.view.turn_start();
+  s.fake.waiting = {"and add a test"};
+  s.play(0.2);
+  s.press(Key::Up);
+  CHECK(s.view.input() == "and add a test" && s.fake.waiting.empty());
+  s.press(Key::Escape);
+  CHECK(s.fake.cancels == 1);
+  s.view.turn_end("stopped");
+  s.view.draft("first");
+  CHECK(s.view.input() == "first\nand add a test");
+}
+
+void feedback_is_a_denial() {
+  Scene s;
+  s.view.turn_start();
+  s.view.tool_start({"1", "run", "rm -rf build", {}});
+  s.view.approve("1", "", {});
+  s.play(1);
+  s.type("a");  // no "always" to choose here
+  s.press(Key::Enter);
+  CHECK(s.fake.answers.size() == 1 && s.fake.answers[0] == Answer::Deny && s.fake.feedback == "a");
+}
+
+// Approvals are a list: arrows and Enter, a number or y, a, n at once, or typing what to do instead.
+void approval_choices() {
+  auto asking = [](Scene& s, const std::string& id, const std::string& always) {
+    s.view.tool_start({id, "run", "make test", {}});
+    s.view.approve(id, always, {});
+    s.play(1);
+  };
+  Scene s;
+  s.view.turn_start();
+  asking(s, "1", "this exact command");
+  s.shot("approval_list");
+  s.press(Key::Enter);  // Yes is first
+  CHECK(s.fake.answers.size() == 1 && s.fake.answers[0] == Answer::Allow);
+
+  asking(s, "2", "this exact command");
+  s.press(Key::Down);
+  s.press(Key::Down);
+  s.press(Key::Up);
+  CHECK(s.view.approving() && s.fake.answers.size() == 1);  // moving doesn't answer
+  s.press(Key::Enter);
+  CHECK(s.fake.answers.size() == 2 && s.fake.answers[1] == Answer::Always);
+
+  asking(s, "3", "");
+  s.type("2");  // without "always", 2 is No
+  CHECK(s.fake.answers.size() == 3 && s.fake.answers[2] == Answer::Deny && s.fake.feedback.empty());
+
+  asking(s, "4", "");
+  s.press(Key::Up);  // to the last: tell pikachu what to do
+  s.press(Key::Enter);
+  CHECK(s.view.approving());  // nothing typed yet
+  s.type("use ninja");
+  s.shot("approval_tell");
+  s.press(Key::Enter);
+  CHECK(s.fake.answers.size() == 4 && s.fake.answers[3] == Answer::Deny && s.fake.feedback == "use ninja");
+
+  asking(s, "5", "this exact command");
+  s.type("n");
+  CHECK(s.fake.answers.size() == 5 && s.fake.answers[4] == Answer::Deny && s.fake.feedback.empty());
+  asking(s, "6", "this exact command");
+  s.type("a");
+  CHECK(s.fake.answers.size() == 6 && s.fake.answers[5] == Answer::Always);
+}
+}  // namespace
+
+void file_mentions() {
+  Scene s;
+  s.play(0.1);
+  s.type("look at @vi");
+  s.shot("mention_listing");  // still being listed
+  CHECK(s.view.input() == "look at @vi");
+  s.fake.paths = std::make_shared<const std::vector<std::string>>(
+      std::vector<std::string>{"src/ui/view.cpp", "src/view_model.cpp", "README.md"});
+  s.shot("mention");
+  s.press(Key::Tab);  // the best match
+  CHECK(s.view.input() == "look at @src/ui/view.cpp ");
+  s.type("and @sr");
+  s.press(Key::Enter);  // a folder: what's in it is offered next
+  CHECK(s.view.input() == "look at @src/ui/view.cpp and @src/");
+  CHECK(s.fake.queue.empty());
+  s.press(Key::Down);
+  s.press(Key::Enter);
+  CHECK(s.view.input() == "look at @src/ui/view.cpp and @src/view_model.cpp ");
+  s.press(Key::Enter);  // the menu has gone, so this sends
+  CHECK(s.fake.queue.size() == 1 && s.fake.queue[0] == "look at @src/ui/view.cpp and @src/view_model.cpp ");
+
+  s.type("@zzz");
+  s.press(Key::Enter);  // nothing matches: it's just text
+  CHECK(s.fake.queue.size() == 2 && s.fake.queue[1] == "@zzz");
+}
+
+void stream_batches() {
+  Scene s;
+  s.view.post_text("first");
+  s.view.frame(s.canvas, 0);
+  CHECK(s.view.transcript().find("first") != std::string::npos);
+  for (int i = 0; i < 100; ++i) s.view.post_text("x");
+  auto delay = s.view.frame(s.canvas, 0.001);
+  CHECK(delay >= 0 && delay <= 0.012 && s.view.transcript().find("xxx") == std::string::npos);
+  s.view.frame(s.canvas, 0.013);
+  CHECK(s.view.transcript().find("first" + std::string(100, 'x')) != std::string::npos);
+  s.view.post_text("lost");
+  s.view.post([](Screen& screen){ screen.discard_reply(); });
+  s.view.post_text("replacement");
+  s.view.frame(s.canvas, 0.014);
+  CHECK(s.view.transcript().find("replacement") != std::string::npos);
+  CHECK(s.view.transcript().find("lost") == std::string::npos && s.view.transcript().find("first") == std::string::npos);
+}
+
+void prompt_wrapping() {
+  const std::string text = "hello world again\n猫x";
+  PromptLayout layout(text, 8);
+  CHECK(layout.lines.size() == 4);
+  CHECK(text.substr(layout.lines[0].begin, layout.lines[0].end - layout.lines[0].begin) == "hello ");
+  CHECK(layout.line_for(6) == 1);
+  CHECK(layout.at(text, 1, 3) == 9);
+  CHECK(layout.at(text, 3, 2) == text.size() - 1);
+  PromptLayout long_word("abcdefghij", 4);
+  CHECK(long_word.lines.size() == 3 && long_word.lines[1].begin == 4);
+  PromptLayout newline("a\n", 8);
+  CHECK(newline.lines.size() == 2 && newline.line_for(2) == 1);
+}
+
+void prompt_selection() {
+  Scene s;
+  s.type("hello world");
+  s.play(0.1);
+  auto r = s.view.prompt_rect();
+  auto mouse = [&](Event::Mouse action, float x, float y) {
+    Event e; e.type = Event::Type::Mouse; e.mouse = action; e.x = x; e.y = y;
+    s.view.event(e, s.now);
+  };
+  mouse(Event::Mouse::Press, r.x, r.y + 2);
+  mouse(Event::Mouse::Drag, r.x + r.w - 1, r.y + 2);
+  mouse(Event::Mouse::Release, r.x + r.w - 1, r.y + 2);
+  CHECK(s.view.copied() == "hello world");
+  Event copy; copy.key = Key::Char; copy.text = "c"; copy.ctrl = true;
+  s.view.event(copy, s.now);
+  CHECK(s.view.input() == "hello world" && s.view.copied() == "hello world");
+  s.type("new");
+  CHECK(s.view.input() == "new");
+  s.play(0.1);
+  r = s.view.prompt_rect();
+  mouse(Event::Mouse::Press, r.x, r.y + 2);
+  mouse(Event::Mouse::Drag, r.x + r.w - 1, r.y + 2);
+  mouse(Event::Mouse::Release, r.x + r.w - 1, r.y + 2);
+  s.press(Key::Backspace);
+  CHECK(s.view.input().empty());
+}
+
+int main() {
+  prompt_selection();
+  prompt_wrapping();
+  stream_batches();
+  logo_is_drawn();
+  start_screen();
+  terminal_backgrounds();
+  choice_navigation();
+  commands_like_a_shell();
+  conversation();
+  commands_and_queue();
+  feedback_is_a_denial();
+  approval_choices();
+  file_mentions();
+  if (failures) std::fprintf(stderr, "%d failed\n", failures);
+  else std::puts("ui: all passed");
+  return failures ? 1 : 0;
+}

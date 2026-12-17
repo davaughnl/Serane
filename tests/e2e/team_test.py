@@ -60,7 +60,7 @@ def run(script, *args, env=None, undo=False):
 
 
 def write_team(text, where=None):
-    path = pathlib.Path(where or pathlib.Path(fixture.work, "home", ".gx-cli"), "team.json")
+    path = pathlib.Path(where or pathlib.Path(fixture.work, "home", ".pikachu"), "team.json")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(text))
 
@@ -69,10 +69,10 @@ def test_off_by_default():
     write_team({"roles": {"reviewer": {"description": "Reviews."}}})
     code, out, api = run(lambda body: "hello", "-y")
     check(code == 0 and "task" not in tool_names(api.bodies[0]), "without --team there is no task tool", out)
-    code, out, api = run(lambda body: "hello", "-y", env={"GX_TEAM": "on"})
-    check(code == 0 and "task" in tool_names(api.bodies[0]), "GX_TEAM=on offers it", out)
-    code, out, api = run(lambda body: "hello", "-y", "--no-team", env={"GX_TEAM": "on"})
-    check(code == 0 and "task" not in tool_names(api.bodies[0]), "--no-team wins over GX_TEAM", out)
+    code, out, api = run(lambda body: "hello", "-y", env={"PIKACHU_TEAM": "on"})
+    check(code == 0 and "task" in tool_names(api.bodies[0]), "PIKACHU_TEAM=on offers it", out)
+    code, out, api = run(lambda body: "hello", "-y", "--no-team", env={"PIKACHU_TEAM": "on"})
+    check(code == 0 and "task" not in tool_names(api.bodies[0]), "--no-team wins over PIKACHU_TEAM", out)
 
 
 def test_parallel_group():
@@ -91,7 +91,7 @@ def test_parallel_group():
          "gamma": [[["read_file", {"path": "shared.txt"}], ["write_file", {"path": "x.txt", "content": "x"}]], "looks fine"]})
     usage = pathlib.Path(fixture.work, "usage.jsonl")
     t0 = time.time()
-    code, out, api = run(script, "-y", "--team", env={"GX_USAGE_LOG": str(usage)})
+    code, out, api = run(script, "-y", "--team", env={"PIKACHU_USAGE_LOG": str(usage)})
     check(code == 0, "the turn finishes", out)
     check(pathlib.Path(fixture.ws, "a.txt").read_text() == "A" and pathlib.Path(fixture.ws, "out/b.txt").read_text() == "B",
           "each child wrote its own file", out)
@@ -108,7 +108,7 @@ def test_parallel_group():
     prompt = first_prompt(alpha)
     check("each file holds its own letter" in prompt and "a.txt" in prompt, "children get the contract and their files")
     check("build it" not in json.dumps(alpha["messages"]), "children don't see the orchestrator's conversation")
-    check(set(tool_names(alpha)) == {"read_file", "write_file", "edit_file", "bash"}, "workers get the worker tools only",
+    check(set(tool_names(alpha)) == {"read_file", "write_file", "edit_file", "apply_patch", "bash", "exec"}, "workers get the worker tools only",
           str(tool_names(alpha)))
     gamma = script.child_bodies["gamma"][0]
     check(tool_names(gamma) == ["read_file"], "a custom role gets only its tools", str(tool_names(gamma)))
@@ -137,7 +137,7 @@ def test_rejected_before_start():
 def test_bad_config():
     write_team({"enabled": True, "roles": {"helper": {"provider": "anthropic"}}})
     code, out, api = run(lambda body: "hi")
-    check(code != 0 and "needs a description" in out and not api.bodies, "an invalid team.json stops gx before any request", out)
+    check(code != 0 and "needs a description" in out and not api.bodies, "an invalid team.json stops pikachu before any request", out)
     write_team({"enabled": True, "roles": {"helper": {"description": "x", "provider": "openai"}}})
     code, out, api = run(lambda body: "hi")
     check(code != 0 and "role helper" in out and not api.bodies, "a role whose provider isn't set up is found at startup", out)
@@ -145,7 +145,7 @@ def test_bad_config():
 
 def test_project_file_needs_trust():
     write_team({})
-    write_team({"enabled": True}, pathlib.Path(fixture.ws, ".gx-cli"))
+    write_team({"enabled": True}, pathlib.Path(fixture.ws, ".pikachu"))
     code, out, api = run(lambda body: "hi", "-y")
     check(code == 0 and "not trusted" in out and "task" not in tool_names(api.bodies[0]), "an untrusted project file is skipped",
           out)
@@ -157,7 +157,7 @@ def test_team_command():
     p = subprocess.run([fixture.AX, "team"], cwd=fixture.ws, env=api.env, capture_output=True, text=True, timeout=30)
     out = p.stdout + p.stderr
     check(p.returncode == 0 and "team mode is off" in out and "reviewer  anthropic/claude-haiku-5-5" in out and "worker" in out,
-          "gx team lists the roles and their models", out)
+          "pikachu team lists the roles and their models", out)
 
 
 def test_approvals_relayed():
@@ -181,7 +181,7 @@ def test_undo():
     check(code == 0 and pathlib.Path(fixture.ws, "keep.txt").read_text() == "after", "the children changed the files", out)
     p = subprocess.run([fixture.AX, "undo", "-y"], cwd=fixture.ws, env=api.env, capture_output=True, text=True, timeout=30)
     check(p.returncode == 0 and pathlib.Path(fixture.ws, "keep.txt").read_text() == "before" and
-          not pathlib.Path(fixture.ws, "new.txt").exists(), "gx undo puts back what the whole group changed", p.stdout + p.stderr)
+          not pathlib.Path(fixture.ws, "new.txt").exists(), "pikachu undo puts back what the whole group changed", p.stdout + p.stderr)
 
 
 for test in (test_undo, test_off_by_default, test_parallel_group, test_rejected_before_start, test_bad_config,

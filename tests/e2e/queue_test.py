@@ -174,7 +174,7 @@ class Ax:
 
     def __init__(self, script, *args, env=None, size=(ROWS, COLS)):
         self.api, self.screen, self.raw = Api(script), Screen(*size), ""
-        full = {"PATH": os.environ["PATH"], "HOME": home, "TERM": "xterm-256color", "ANTHROPIC_API_KEY": "test",
+        full = { "PIKACHU_APPROVALS": "ask","PATH": os.environ["PATH"], "HOME": home, "TERM": "xterm-256color", "ANTHROPIC_API_KEY": "test",
                 "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{self.api.server.server_port}", **(env or {})}
         self.lock = threading.Lock()
         master, slave = pty.openpty()
@@ -244,8 +244,8 @@ def texts(message):
 
 
 def own(message):
-    """What the user wrote, without ax's notes."""
-    return [t for t in texts(message) if not t.startswith("<ax-")]
+    """What the user wrote, without pikachu's notes."""
+    return [t for t in texts(message) if not t.startswith("<pikachu-")]
 
 
 def test_queue_during_tools():
@@ -294,7 +294,7 @@ def test_send_now_during_reply():
     messages = ax.api.bodies[1]["messages"]
     check(took < 3 and ax.api.dropped == 1, f"Ctrl-S interrupts a reply ({took:.1f}s)", ax.text())
     check([m["role"] for m in messages] == ["user", "user"] and own(messages[1]) == ["no, do it differently"] and
-          "I will use the wrong approach" in texts(messages[1])[0] and texts(messages[1])[0].startswith("<ax-note"),
+          "I will use the wrong approach" in texts(messages[1])[0] and texts(messages[1])[0].startswith("<pikachu-note"),
           "the model is told what the user had seen", str(messages))
     ax.prompt("/show")
     ax.wait("1 › start")
@@ -388,16 +388,16 @@ def test_approvals():
     ax.prompt("start")
     ax.wait("thinking")
     ax.type("run it\ry\ryes\ra")  # queued, queued and a draft; the first two become the next prompt
-    ax.wait("or type feedback:")
+    ax.wait("or type what to do instead:")
     time.sleep(0.3)
-    check(not os.path.exists(target) and termios.tcgetattr(ax.slave)[3] & termios.ICANON and
-          "type to queue" not in "".join(ax.box()), "the box is closed for approvals, and can't answer them", ax.text())
+    check(not os.path.exists(target) and "type to queue" not in "".join(ax.box()),
+          "the box is closed for approvals, and can't answer them", ax.text())
+    ax.type("\x1b[B\x1b[A")  # down and back up to "Yes"
+    time.sleep(0.2)
+    check(not os.path.exists(target), "moving through the answers doesn't answer", ax.text())
     ax.type("\n")
-    time.sleep(0.5)
-    check(not os.path.exists(target) and len(ax.api.bodies) == 2, "Enter alone still doesn't approve", ax.text())
-    ax.type("y\n")
     ax.wait("finished")
-    check(os.path.exists(target), "a real answer works", ax.text())
+    check(os.path.exists(target), "Enter chooses the highlighted answer", ax.text())
     ax.wait_box("› a")
     ax.type("\x15\r")
     ax.exit()
@@ -529,8 +529,8 @@ for line in sys.stdin:
 
 def test_other_agents():
     log = os.path.join(work, "agent.log")
-    os.makedirs(os.path.join(home, ".gx-cli"), exist_ok=True)
-    with open(os.path.join(home, ".gx-cli", "agents.json"), "w") as f:
+    os.makedirs(os.path.join(home, ".pikachu"), exist_ok=True)
+    with open(os.path.join(home, ".pikachu", "agents.json"), "w") as f:
         json.dump({"agents": {"mock": {"command": sys.executable, "args": ["-c", AGENT, log]}}}, f)
 
     def logged(): return open(log).read().splitlines() if os.path.exists(log) else []

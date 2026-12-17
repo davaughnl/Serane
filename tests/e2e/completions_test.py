@@ -10,7 +10,7 @@ import tempfile
 
 from mock_http import serve
 
-GX = os.path.abspath(sys.argv[1])
+PIKACHU = os.path.abspath(sys.argv[1])
 
 
 def check(condition, label, detail=""):
@@ -37,8 +37,11 @@ def completion(step):
     if not step.get("cut"):
         events.append({"choices": [{"index": 0, "delta": {}, "finish_reason": step.get(
             "finish", "tool_calls" if step.get("calls") else "stop")}]})
-        events.append({"choices": [], "usage": step.get("usage", {
-            "prompt_tokens": 100, "completion_tokens": 8, "prompt_tokens_details": {"cached_tokens": 60}})})
+        usage_event = {"choices": [], "usage": step.get("usage", {
+            "prompt_tokens": 100, "completion_tokens": 8, "prompt_tokens_details": {"cached_tokens": 60}})}
+        if "completion_time" in step:
+            usage_event["time_info"] = {"completion_time": step["completion_time"]}
+        events.append(usage_event)
     stream = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
     if not step.get("cut") and not step.get("no_done"):
         stream += "data: [DONE]\n\n"
@@ -99,7 +102,7 @@ class Fixture:
         self.home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.workspace = self.home / "workspace"
         self.workspace.mkdir()
-        self.env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "GX_USAGE_LOG": "off", "GX_CACHE_WARMING": "off"}
+        self.env = { "PIKACHU_APPROVALS": "ask","PATH": os.environ["PATH"], "HOME": str(self.home), "PIKACHU_USAGE_LOG": "off", "PIKACHU_CACHE_WARMING": "off"}
 
     def configure(self, **changes):
         provider = {"api": "openai-completions", "baseUrl": self.url + "/v1", "requiresKey": False,
@@ -108,12 +111,12 @@ class Fixture:
         self.write_config({"providers": {"fixture": provider}})
 
     def write_config(self, config):
-        directory = self.home / ".gx-cli"
+        directory = self.home / ".pikachu"
         directory.mkdir(exist_ok=True)
         (directory / "models.json").write_text(json.dumps(config))
 
     def run(self, *args, stdin="", prompt=True, provider="fixture", env=None):
-        command = [GX, "--no-color", "--no-mcp", "--no-instructions", "--no-feedback", "--no-undo"]
+        command = [PIKACHU, "--no-color", "--no-mcp", "--no-instructions", "--no-feedback", "--no-undo"]
         if provider:
             command += ["-p", provider]
         command += list(args)
@@ -125,6 +128,16 @@ class Fixture:
 
 
 def test_native_and_protocols(stack):
+    f = Fixture(stack, [{"calls": [["read_file", {"path": "a.txt"}]], "completion_time": 0.004},
+                        {"text": "finished", "completion_time": 0.008}])
+    f.env.update(CEREBRAS_API_KEY="FAKE", CEREBRAS_BASE_URL=f.url + "/v1")
+    (f.workspace / "a.txt").write_text("evidence")
+    code, out = f.run(provider="cerebras")
+    check(code == 0 and len(f.bodies) == 2 and f.paths == ["/v1/chat/completions"] * 2 and
+          f.bodies[0]["model"] == "inkling-2-small" and f.bodies[0]["temperature"] == 1 and
+          f.bodies[0]["top_p"] == 1 and f.headers[0]["authorization"] == "Bearer FAKE" and
+          "evidence" in json.dumps(f.bodies[1]["messages"]) and "1500.0 tok/s mean" in out,
+          "Cerebras streams tool calls and reports mean server generation speed", out)
     for provider, prefix, model, token_field in (
         ("deepseek", "DEEPSEEK", "deepseek-flash", "max_tokens"),
         ("groq", "GROQ", "openai/gpt-oss-120b", "max_completion_tokens")):
@@ -154,7 +167,7 @@ def test_tools_and_keys(stack):
                 compat={"reasoningReplay": True})
     f.env.update(CUSTOM_TOKEN="fake-custom-secret", GATEWAY_TOKEN="fake-gateway-secret")
     (f.workspace / "a.txt").write_text("FILE CONTENTS")
-    f.env["GX_USAGE_LOG"] = str(f.home / "usage.jsonl")
+    f.env["PIKACHU_USAGE_LOG"] = str(f.home / "usage.jsonl")
     code, out = f.run()
     messages = f.bodies[1]["messages"] if len(f.bodies) > 1 else []
     check(code == 0 and len(f.bodies) == 2 and f.bodies[0]["max_tokens"] == 4096 and
@@ -170,7 +183,7 @@ def test_tools_and_keys(stack):
     f.script = [{"calls": [["bash", {"command": "env"}]]}, "done"]
     f.bodies.clear()
     f.env["OPENAI_API_KEY"] = "fake-original-secret"
-    configured = json.loads((f.home / ".gx-cli/models.json").read_text())
+    configured = json.loads((f.home / ".pikachu/models.json").read_text())
     configured["providers"]["openai"] = {"apiKeyEnv": "REPLACEMENT_KEY"}
     f.write_config(configured)
     f.env["REPLACEMENT_KEY"] = "fake-replacement-secret"
@@ -217,18 +230,18 @@ def test_configuration_and_models(stack):
           body["max_completion_tokens"] == 4096 and "authorization" not in f.headers[0],
           "local endpoints need no dummy API key and can override compatibility settings", out)
     code, out = f.run("models", prompt=False)
-    check(code == 0 and "coder" in out and "other" in out and f.paths[-1] == "/v1/models", "custom providers support gx models", out)
+    check(code == 0 and "coder" in out and "other" in out and f.paths[-1] == "/v1/models", "custom providers support pikachu models", out)
 
     alternate = f.home / "alternate.json"
-    (f.home / ".gx-cli/models.json").replace(alternate)
-    f.env["GX_MODELS_FILE"] = str(alternate)
+    (f.home / ".pikachu/models.json").replace(alternate)
+    f.env["PIKACHU_MODELS_FILE"] = str(alternate)
     code, out = f.run()
-    check(code == 0, "GX_MODELS_FILE selects an explicit configuration file", out)
-    f.env["GX_MODELS_FILE"] = str(f.home / "missing.json")
+    check(code == 0, "PIKACHU_MODELS_FILE selects an explicit configuration file", out)
+    f.env["PIKACHU_MODELS_FILE"] = str(f.home / "missing.json")
     count = len(f.paths)
     code, out = f.run()
     check(code == 1 and "cannot read provider configuration" in out and len(f.paths) == count, "missing explicit files fail before a request", out)
-    del f.env["GX_MODELS_FILE"]
+    del f.env["PIKACHU_MODELS_FILE"]
     f.configure(api="unsupported")
     code, out = f.run()
     check(code == 1 and "providers.fixture.api" in out and len(f.paths) == count, "invalid config has an actionable error", out)
@@ -280,21 +293,21 @@ def test_resume_compaction_and_acp(stack):
     f.script = [{"calls": [["read_file", {"path": "a.txt"}]]},
                 {"calls": [["read_file", {"path": "a.txt"}]], "usage": {"prompt_tokens": 90000, "completion_tokens": 8}}, "done"]
     f.bodies.clear()
-    code, out = f.run(env={**f.env, "GX_COMPACT_AT": "95%"})
-    check(code == 0 and len(f.summaries) == 1 and len(f.bodies) == 3, "GX_COMPACT_AT moves where compaction starts", out)
+    code, out = f.run(env={**f.env, "PIKACHU_COMPACT_AT": "95%"})
+    check(code == 0 and len(f.summaries) == 1 and len(f.bodies) == 3, "PIKACHU_COMPACT_AT moves where compaction starts", out)
     f.bodies.clear()
-    code, out = f.run("--compact-at", "60000", env={**f.env, "GX_COMPACT_AT": "95%"})
+    code, out = f.run("--compact-at", "60000", env={**f.env, "PIKACHU_COMPACT_AT": "95%"})
     check(code == 0 and len(f.summaries) == 2, "--compact-at takes a number of tokens and wins over the variable", out)
-    code, out = f.run(env={**f.env, "GX_COMPACT_AT": "120"})
-    check(code == 2 and "GX_COMPACT_AT" in out, "an invalid compaction setting is refused", out)
+    code, out = f.run(env={**f.env, "PIKACHU_COMPACT_AT": "120"})
+    check(code == 2 and "PIKACHU_COMPACT_AT" in out, "an invalid compaction setting is refused", out)
 
     f = Fixture(stack)
     f.configure(models=[{"id": "coder", "maxTokens": 4096}, {"id": "other", "maxTokens": 2048}])
     # ACP imports a different provider file from the login shell after initial credential filtering.
     shell_config = f.home / "from-login-shell.json"
-    (f.home / ".gx-cli/models.json").replace(shell_config)
-    (f.home / ".profile").write_text("export GX_MODELS_FILE='" + str(shell_config) + "'\n")
-    proc = subprocess.Popen([GX, "-p", "fixture", "--no-undo", "acp"], cwd=f.workspace,
+    (f.home / ".pikachu/models.json").replace(shell_config)
+    (f.home / ".profile").write_text("export PIKACHU_MODELS_FILE='" + str(shell_config) + "'\n")
+    proc = subprocess.Popen([PIKACHU, "-p", "fixture", "--no-undo", "acp"], cwd=f.workspace,
                             env={**f.env, "SHELL": "/bin/sh"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, bufsize=1)
     try:

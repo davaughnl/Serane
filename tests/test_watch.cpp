@@ -91,8 +91,8 @@ static void incremental_snapshots() {
     put(r / "a.txt/inner.txt", "i\n");
   }, {"a.txt", "a.txt/inner.txt"});
   same_as_full("folder reported, file inside deleted", [](Repo& r) { fs::remove(r / "src/util/u.c"); }, {"src/util"});
-  same_as_full("git internals and cookies are skipped", [](Repo& r) { put(r / ".git/gx-sync-1-1", ""); },
-               {".git/gx-sync-1-1", ".git/objects/ab"});
+  same_as_full("git internals and cookies are skipped", [](Repo& r) { put(r / ".git/pikachu-sync-1-1", ""); },
+               {".git/pikachu-sync-1-1", ".git/objects/ab"});
   same_as_full("nothing touched", [](Repo&) {}, {});
 
   needs_full("a .gitignore changed", [](Repo& r) { put(r / ".gitignore", "build/\n"); }, {".gitignore"});
@@ -120,7 +120,7 @@ static void watched(const char* what, Change change, const std::set<std::string>
   const WatchBatch batch = watcher->drain(true);
   check(batch.complete, std::string(what) + ": the barrier confirms delivery");
   for (const auto& path : expect) check(batch.paths.contains(path), std::string(what) + ": reports " + path);
-  for (const auto& path : batch.paths) check(path.rfind(".git/gx-sync-", 0) != 0, std::string(what) + ": cookies are not reported");
+  for (const auto& path : batch.paths) check(path.rfind(".git/pikachu-sync-", 0) != 0, std::string(what) + ": cookies are not reported");
   const Snapshot updated = update_snapshot(base, repo.dir, batch);
   if (full) {
     check(!updated.ok, std::string(what) + ": needs a full snapshot");

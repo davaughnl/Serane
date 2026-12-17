@@ -54,14 +54,14 @@ static void bus_cycle_is_bounded() {
 
 static void sink_fits_in_order() {
   NoteSink sink;
-  sink.add(NoteKind::Changes, "[gx] 1 file changed: a.txt");
+  sink.add(NoteKind::Changes, "[pikachu] 1 file changed: a.txt");
   sink.add(NoteKind::CheckError, "a.json: parse error");
   sink.add(NoteKind::Info, "");
   sink.add(NoteKind::CheckSkip, "x.zig: unsupported", "skip:zig");
   sink.add(NoteKind::CheckSkip, "y.zig: unsupported", "skip:zig");
   check(sink.notes().size() == 3, "empty notes and repeated keys are dropped");
   const std::string out = sink.take(1000, NoteBudget::kSuffix);
-  check(out == "[gx] 1 file changed: a.txt\na.json: parse error\nx.zig: unsupported", "fitting notes keep the order added");
+  check(out == "[pikachu] 1 file changed: a.txt\na.json: parse error\nx.zig: unsupported", "fitting notes keep the order added");
   check(sink.empty(), "take empties the sink");
   sink.add(NoteKind::CheckSkip, "x.zig: unsupported", "skip:zig");
   check(!sink.empty(), "keys are forgotten after take");
@@ -69,7 +69,7 @@ static void sink_fits_in_order() {
 
 static void sink_over_budget_keeps_errors() {
   NoteSink sink;
-  const std::string changes = "[gx] 300 files changed: " + std::string(3000, 'c');
+  const std::string changes = "[pikachu] 300 files changed: " + std::string(3000, 'c');
   const std::string error = "broken.json: line 3: expected ',' or '}'";
   sink.add(NoteKind::Changes, changes);
   sink.add(NoteKind::CheckError, error);
@@ -77,7 +77,7 @@ static void sink_over_budget_keeps_errors() {
   const std::string out = sink.take(budget, NoteBudget::kSuffix);
   check(out.size() <= budget, "never over budget");
   check(has(out, error), "the syntax error survives an overflow that used to drop it");
-  check(out.find("[gx] 300 files") < out.find(error), "kept notes stay in the order added");
+  check(out.find("[pikachu] 300 files") < out.find(error), "kept notes stay in the order added");
   check(out.ends_with(NoteBudget::kSuffix), "a cut batch says so");
 
   // One note over budget is cut as before: its start, then the suffix.

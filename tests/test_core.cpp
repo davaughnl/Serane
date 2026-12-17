@@ -20,6 +20,10 @@
 #include "feedback.hpp"
 #include "digest.hpp"
 #include "fold.hpp"
+#include "shell_policy.hpp"
+#include "run_process.hpp"
+#include "path_policy.hpp"
+#include "file_io.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -104,11 +108,11 @@ static void test_sse_and_stream() {
 }
 
 static void test_mcp_config() {
-  setenv("GX_TEST_TOKEN", "abc", 1);
+  setenv("PIKACHU_TEST_TOKEN", "abc", 1);
   std::string err;
   auto servers = parse_mcp_config(R"({"mcpServers": {
-    "a": {"command": "npx", "args": ["-y", "pkg"], "env": {"K": "${GX_TEST_TOKEN}", "D": "${GX_MISSING:-dflt}"}},
-    "b": {"type": "http", "url": "https://x/mcp", "headers": {"Authorization": "Bearer ${GX_TEST_TOKEN}"}},
+    "a": {"command": "npx", "args": ["-y", "pkg"], "env": {"K": "${PIKACHU_TEST_TOKEN}", "D": "${PIKACHU_MISSING:-dflt}"}},
+    "b": {"type": "http", "url": "https://x/mcp", "headers": {"Authorization": "Bearer ${PIKACHU_TEST_TOKEN}"}},
     "c": {"command": "x", "disabled": true}
   }})", "test", err);
   CHECK(err.empty());
@@ -335,13 +339,13 @@ static void test_feedback() {
   fb.before("bash", c);
   r = run_tool("bash", c, ToolContext{dir, nullptr});
   fb.after("bash", c, r, nullptr);
-  CHECK(r.text.find("[gx]") == std::string::npos);
+  CHECK(r.text.find("[pikachu]") == std::string::npos);
 
   json::Value w = json::Value(json::Object{{"path", "data.json"}, {"content", "{\"a\": 1,}"}});
   fb.before("write_file", w);
   r = run_tool("write_file", w, ToolContext{dir, nullptr});
   fb.after("write_file", w, r, nullptr);
-  CHECK(r.text.find("[gx check] invalid JSON") != std::string::npos);
+  CHECK(r.text.find("[pikachu check] invalid JSON") != std::string::npos);
 
   // External change to a file the model read -> stale note on the next result.
   fb.before("read_file", path("new.txt"));
@@ -357,7 +361,7 @@ static void test_feedback() {
 
   // Syntax checks.
   write_text(dir + "/ok.json", "{\"a\": [1, 2]}");
-  CHECK(SyntaxChecks{}.run(dir + "/ok.json", dir, nullptr).note == "[gx check] valid JSON");
+  CHECK(SyntaxChecks{}.run(dir + "/ok.json", dir, nullptr).note == "[pikachu check] valid JSON");
   write_text(dir + "/bad.py", "def f(:\n  pass\n");
   std::string py = SyntaxChecks{}.run(dir + "/bad.py", dir, nullptr).note;
   CHECK(py.empty() || py.find("bad.py:1") != std::string::npos);  // empty if python3 is missing
@@ -376,7 +380,7 @@ static void test_feedback() {
   std::string cc = SyntaxChecks{}.run(dir + "/m.cpp", dir, nullptr).note;
   CHECK(cc.empty() || (cc.find("1 error") != std::string::npos && cc.find("undefined_name") != std::string::npos));
   std::string hdr = SyntaxChecks{}.run(dir + "/inc/lib.h", dir, nullptr).note;
-  CHECK(hdr.empty() || (hdr.find("[gx check] syntax ok") == 0 && hdr.find("flags borrowed from m.cpp") != std::string::npos));
+  CHECK(hdr.empty() || (hdr.find("[pikachu check] syntax ok") == 0 && hdr.find("flags borrowed from m.cpp") != std::string::npos));
   if (!cc.empty()) std::printf("  c++ check: %s\n", cc.substr(0, cc.find('\n')).c_str());
 
   fs::remove_all(dir);
@@ -625,9 +629,9 @@ static void test_sensitive_reads() {
   for (std::string c : {std::string("ls; cat .env"), std::string("ls && cat ../out/secret.txt"), std::string("ls\ncat link.txt"),
                         std::string("ls 2>/dev/null || cat .env"), std::string("sed -n 1p .env"), std::string("sed -n 1p ../out/secret.txt"),
                         std::string("cd .. && cat out/secret.txt"), std::string("cd deep && ls"), "cd " + root + " && ls",
-                        std::string("cd src && ls"), std::string("cd / ; ls"), "cd " + dir + "/deep/.. && cat secret.txt"})
+                        std::string("cd / ; ls"), std::string("cd src && cat ../.env"), "cd " + dir + "/deep/.. && cat secret.txt"})
     if (can_auto_run(c, dir)) { std::fprintf(stderr, "should ask: %s\n", c.c_str()); ++failures; }
-  for (std::string c : {"cd " + dir + " && ls src", std::string("cat a.txt; sed -n '1,5p' src/a.cpp 2>/dev/null"),
+  for (std::string c : {"cd " + dir + " && ls src", std::string("cd src && ls"), std::string("cat a.txt; sed -n '1,5p' src/a.cpp 2>/dev/null"),
                         std::string("ls && git log --oneline -3")})
     if (!can_auto_run(c, dir)) { std::fprintf(stderr, "should not ask: %s\n", c.c_str()); ++failures; }
 
@@ -661,7 +665,7 @@ static void test_always_writes() {
   namespace fs = std::filesystem;
   char tmpl[] = "/tmp/ax_always_XXXXXX";
   const std::string root = fs::canonical(mkdtemp(tmpl)).string(), dir = root + "/ws";
-  for (const char* d : {"/ws/src", "/ws/.git/hooks", "/ws-other", "/out", "/home/proj", "/ws/.gx-cli"})
+  for (const char* d : {"/ws/src", "/ws/.git/hooks", "/ws-other", "/out", "/home/proj", "/ws/.pikachu"})
     fs::create_directories(root + d);
   for (const char* f : {"/ws/a.txt", "/ws/src/a.cpp", "/out/x", "/out/shared"}) write_text(root + f, "x\n");
   fs::create_symlink(root + "/out/x", dir + "/link.txt");
@@ -691,7 +695,7 @@ static void test_always_writes() {
           std::string("outdir/x"), std::string("outdir/missing"), std::string("loop"), std::string("hard.txt"),
           std::string("fifo"), std::string(".git/hooks/pre-commit"), std::string(".GIT/config"),
           std::string("gitdir/hooks/post-merge"), std::string("sub/.git/config"), std::string(".mcp.json"),
-          std::string(".gx-cli/new.json"), std::string(".vscode/tasks.json"), std::string(".env"), std::string("new.pem"),
+          std::string(".pikachu/new.json"), std::string(".vscode/tasks.json"), std::string(".env"), std::string("new.pem"),
           std::string("id_rsa")}) {
       if (always_covers(key, tool, in(p), dir)) { std::fprintf(stderr, "always must not cover: %s\n", p.c_str()); ++failures; }
       CHECK(always_key(tool, in(p), dir).empty() && always_label(tool, in(p), dir).empty());  // so it isn't offered
@@ -710,7 +714,7 @@ static void test_always_writes() {
     CHECK(always_key(tool, in("a.txt"), root + "/home").empty());  // the home folder itself
     CHECK(always_key(tool, in("ws/a.txt"), root).empty());         // and folders that contain it
     CHECK(always_key(tool, in("pre-push"), dir + "/.git/hooks").empty());
-    CHECK(always_key(tool, in("mcp.json"), dir + "/.gx-cli").empty());
+    CHECK(always_key(tool, in("mcp.json"), dir + "/.pikachu").empty());
   }
   if (old_home) setenv("HOME", saved.c_str(), 1);
   else unsetenv("HOME");
@@ -1006,7 +1010,7 @@ static void test_snapshot_reuse() {
   write_text(dir + "/gap", "x");
   t = bash("true; rm a", true);
   CHECK(has(t, kReused) && has(t, "2 files changed") && has(t, "new gap") && has(t, "deleted a"));
-  CHECK(!has(bash(":; :", true), "[gx]"));
+  CHECK(!has(bash(":; :", true), "[pikachu]"));
 
   // Not reused unless the caller says so, or once anything else ran: the gap isn't this command's.
   for (int i = 0; i < 5; ++i) {
@@ -1036,7 +1040,7 @@ static void test_snapshot_reuse() {
   for (int i = 0; i < 1000 && !fs::exists(dir + "/made"); ++i) usleep(10000);
   t = bash(":; :", true);
   CHECK(has(t, kReused) && has(t, "2 files changed") && has(t, "new go") && has(t, "new made"));
-  CHECK(!has(bash(":; :", true), "[gx]"));  // reported once
+  CHECK(!has(bash(":; :", true), "[pikachu]"));  // reported once
   procs.stop_all();
 
   // A failed snapshot isn't reused.
@@ -1159,19 +1163,19 @@ static void test_login_env() {
   CHECK(!parse_env_dump("MARKA=1" + z, "MARK", vars) && !parse_env_dump("MARKA=1MARK", "MARK", vars));
   CHECK(!parse_env_dump("", "MARK", vars) && !parse_env_dump("MARKMARK", "MARK", vars));
 
-  for (const char* name : {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "GX_T_NEW"}) unsetenv(name);
-  setenv("GX_T_SET", "editor", 1);
-  const EnvList login = {{"GX_T_SET", "shell"}, {"GX_T_NEW", "1"}, {"SHLVL", "9"}, {"ANTHROPIC_BASE_URL", "http://other"}};
+  for (const char* name : {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "PIKACHU_T_NEW"}) unsetenv(name);
+  setenv("PIKACHU_T_SET", "editor", 1);
+  const EnvList login = {{"PIKACHU_T_SET", "shell"}, {"PIKACHU_T_NEW", "1"}, {"SHLVL", "9"}, {"ANTHROPIC_BASE_URL", "http://other"}};
   auto has = [&](const char* name) {
     for (const auto& [k, v] : login_env_changes(login))
       if (k == name) return true;
     return false;
   };
-  CHECK(has("GX_T_NEW") && has("ANTHROPIC_BASE_URL") && !has("GX_T_SET") && !has("PWD"));
+  CHECK(has("PIKACHU_T_NEW") && has("ANTHROPIC_BASE_URL") && !has("PIKACHU_T_SET") && !has("PWD"));
   setenv("ANTHROPIC_API_KEY", "", 1);  // set but empty still counts
-  CHECK(has("GX_T_NEW") && !has("ANTHROPIC_BASE_URL"));
+  CHECK(has("PIKACHU_T_NEW") && !has("ANTHROPIC_BASE_URL"));
   unsetenv("ANTHROPIC_API_KEY");
-  unsetenv("GX_T_SET");
+  unsetenv("PIKACHU_T_SET");
 
   // A new session has no controlling terminal, and a timeout still kills it.
   ProcResult r = run_process({"/bin/sh", "-c", "(: < /dev/tty) 2>/dev/null && echo tty || echo none"}, "/", 5000, nullptr, {}, {}, true);
@@ -1189,9 +1193,9 @@ static void test_withheld_keys() {
     if (const char* v = std::getenv(k.c_str())) saved[k] = v;
     setenv(k.c_str(), ("secret-" + k).c_str(), 1);
   }
-  const char* pass = std::getenv("GX_PASS_KEYS");
+  const char* pass = std::getenv("PIKACHU_PASS_KEYS");
   const std::string saved_pass = pass ? pass : "";
-  unsetenv("GX_PASS_KEYS");
+  unsetenv("PIKACHU_PASS_KEYS");
   setenv("OPENAI_API_KEY_FILE", "kept", 1);  // only whole names match
 
   auto child = [](const EnvList& env = {}) { return run_process({"/usr/bin/env"}, "/", 5000, nullptr, env).output; };
@@ -1200,17 +1204,17 @@ static void test_withheld_keys() {
   CHECK(out.find("PATH=") != std::string::npos);
   CHECK(child({{"OPENAI_API_KEY", "given"}}).find("OPENAI_API_KEY=given\n") != std::string::npos);
 
-  setenv("GX_PASS_KEYS", " OPENAI_API_KEY,XAI_API_KEY\tNOT_A_KEY,", 1);
+  setenv("PIKACHU_PASS_KEYS", " OPENAI_API_KEY,XAI_API_KEY\tNOT_A_KEY,", 1);
   out = child();
   CHECK(out.find("secret-OPENAI_API_KEY\n") != std::string::npos && out.find("secret-XAI_API_KEY\n") != std::string::npos);
   CHECK(out.find("secret-ANTHROPIC") == std::string::npos && out.find("secret-OPENCODE") == std::string::npos);
   for (const char* none : {"", " , ", "1", "*", "openai_api_key"}) {
-    setenv("GX_PASS_KEYS", none, 1);
+    setenv("PIKACHU_PASS_KEYS", none, 1);
     CHECK(child().find("secret-") == std::string::npos);
   }
 
-  if (pass) setenv("GX_PASS_KEYS", saved_pass.c_str(), 1);
-  else unsetenv("GX_PASS_KEYS");
+  if (pass) setenv("PIKACHU_PASS_KEYS", saved_pass.c_str(), 1);
+  else unsetenv("PIKACHU_PASS_KEYS");
   unsetenv("OPENAI_API_KEY_FILE");
   for (const std::string& k : keys) {
     if (saved.count(k)) setenv(k.c_str(), saved[k].c_str(), 1);
@@ -1326,11 +1330,11 @@ static void test_instructions() {
   const char* old_home = std::getenv("HOME");
   const std::string saved = old_home ? old_home : "";
   setenv("HOME", (base + "/home").c_str(), 1);
-  for (const char* d : {"/home/.gx-cli", "/repo/.git", "/repo/app/src/deep", "/repo/lib", "/repo/both", "/repo/pipe",
+  for (const char* d : {"/home/.pikachu", "/repo/.git", "/repo/app/src/deep", "/repo/lib", "/repo/both", "/repo/pipe",
                         "/repo/out", "/repo/secret", "/repo/linked", "/repo/big"})
     fs::create_directories(base + d);
   write_text(base + "/AGENTS.md", "ABOVE");
-  write_text(base + "/home/.gx-cli/AGENTS.md", "USER");
+  write_text(base + "/home/.pikachu/AGENTS.md", "USER");
   write_text(repo + "/AGENTS.md", "ROOT");
   write_text(repo + "/app/CLAUDE.md", "APP");
   write_text(repo + "/app/src/AGENTS.md", "SRC");

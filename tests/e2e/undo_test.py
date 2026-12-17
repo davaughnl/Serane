@@ -154,7 +154,7 @@ def test_all_kinds_of_changes():
                     "rm link dangling ./-dash odd*; echo l > link; ln -s x new-link; echo new > new; mkdir -p x/y; echo z > x/y/z",
                     "rm nested/secret; echo changed > nested/inner; echo more > nested/sub/more"), prompt="break everything")
     after = tree()
-    check("files changed · gx undo" in out and after != before, "changes are counted", out)
+    check("files changed · pikachu undo" in out and after != before, "changes are counted", out)
     out = ax("undo")
     check(tree() == before, "undo puts back every kind of change exactly, with its permissions",
           out + str({k: (before.get(k), tree().get(k)) for k in {*before, *tree()} if before.get(k) != tree().get(k)})[:3000])
@@ -196,8 +196,8 @@ def test_git_is_untouched():
           "the project's .git is never written, not even its index, and its hooks don't run",
           str([k for k in {*before, *state()} if before.get(k) != state().get(k)]))
 
-    stores = [f"{home}/.gx-cli/undo/{s}" for s in os.listdir(f"{home}/.gx-cli/undo")]
-    check(all(stat.S_IMODE(os.stat(s).st_mode) == 0o700 for s in [f"{home}/.gx-cli/undo", *stores]), "only the user can read what is saved")
+    stores = [f"{home}/.pikachu/undo/{s}" for s in os.listdir(f"{home}/.pikachu/undo")]
+    check(all(stat.S_IMODE(os.stat(s).st_mode) == 0o700 for s in [f"{home}/.pikachu/undo", *stores]), "only the user can read what is saved")
     for s in stores:
         fsck = subprocess.run(["git", "--git-dir", s, "fsck", "--strict"], capture_output=True, text=True)
         check(fsck.returncode == 0 and "missing" not in fsck.stdout + fsck.stderr, "it is a sound git repository", fsck.stderr)
@@ -260,7 +260,7 @@ def test_own_edits_are_kept():
     ax("restore")
     os.remove(f"{ws}/precious")
     points = ids()
-    check("changes gx didn't make" in points[0][1], "changes gx didn't make are saved too", str(points))
+    check("changes pikachu didn't make" in points[0][1], "changes pikachu didn't make are saved too", str(points))
     ax("restore", points[1][0], "-y")
     check(get("precious") == b"before", "so the user's own mistakes can be undone")
     check("there is no save" in ax("restore", "ffffffff", "-y", code=1), "an unknown save is an error")
@@ -380,9 +380,9 @@ def test_unusual_projects():
     check(p.returncode == 0 and "home folder" in p.stdout and p.stdout.count("can't be undone") == 1,
           "it says once that it doesn't work in the home folder", p.stdout)
 
-    shutil.rmtree(f"{home}/.gx-cli/undo")
+    shutil.rmtree(f"{home}/.pikachu/undo")
     turn(bash("echo 3 > a"), "--no-undo")
-    check(not os.path.exists(f"{home}/.gx-cli/undo"), "--no-undo saves nothing")
+    check(not os.path.exists(f"{home}/.pikachu/undo"), "--no-undo saves nothing")
 
 
 def test_subfolders():
@@ -442,7 +442,7 @@ def test_git_variables():
     repo()
     put("a", "1")
     for i, env in enumerate(({"GIT_WORK_TREE": ws}, {"GIT_WORK_TREE": ws, "GIT_DIR": f"{ws}/.git"})):
-        shutil.rmtree(f"{home}/.gx-cli", ignore_errors=True)
+        shutil.rmtree(f"{home}/.pikachu", ignore_errors=True)
         out = turn(bash("echo 2 > a"), env=env)
         check("can't be undone" not in out, f"the first save works with {' and '.join(env)} set", out)
         ax("undo", env=env)
@@ -459,7 +459,7 @@ def test_git_variables():
     repo(f"{ws}/nested")
     both = {"GIT_DIR": f"{other}/.git", "GIT_WORK_TREE": other, "GIT_INDEX_FILE": f"{other}/.git/index"}
     for env in (both, {"GIT_DIR": f"{other}/.git"}, {"GIT_DIR": f"{ws}/.git", "GIT_WORK_TREE": ws}):
-        shutil.rmtree(f"{home}/.gx-cli", ignore_errors=True)
+        shutil.rmtree(f"{home}/.pikachu", ignore_errors=True)
         for when in ("first", "later"):
             out = turn(bash("echo 2 > b; echo 2 > ../a; echo 2 > ../nested/c"), cwd=f"{ws}/sub", env=env)
             ax("undo", cwd=f"{ws}/sub")  # without them, so it has to be the same project
@@ -508,10 +508,10 @@ def test_killed():
         time.sleep(0.02)
     p.kill()
     p.wait()
-    store = [f"{home}/.gx-cli/undo/{s}" for s in os.listdir(f"{home}/.gx-cli/undo")][0]
+    store = [f"{home}/.pikachu/undo/{s}" for s in os.listdir(f"{home}/.pikachu/undo")][0]
     open(f"{store}/index.lock", "w").close()  # as if git had been killed too
     points = ids()
-    check(get("a") == b"2\n" and "changes gx didn't make" in points[0][1], "what a killed ax was doing is saved by the next", str(points))
+    check(get("a") == b"2\n" and "changes pikachu didn't make" in points[0][1], "what a killed ax was doing is saved by the next", str(points))
     ax("restore", points[1][0], "-y")
     check(get("a") == b"1", "and can be restored")
 
@@ -526,7 +526,7 @@ def test_at_the_same_time():
     outs = [p.communicate(timeout=60)[0] for p in running]
     check(all(p.returncode == 0 for p in running), "several can save at once", str(outs)[:1500])
     ax("restore")
-    store = [f"{home}/.gx-cli/undo/{s}" for s in os.listdir(f"{home}/.gx-cli/undo")][0]
+    store = [f"{home}/.pikachu/undo/{s}" for s in os.listdir(f"{home}/.pikachu/undo")][0]
     check(subprocess.run(["git", "--git-dir", store, "fsck", "--strict"], capture_output=True).returncode == 0, "without harm")
 
 
@@ -543,7 +543,7 @@ def test_conversation():
 
 
 def store():
-    return next(f"{home}/.gx-cli/undo/{s}" for s in os.listdir(f"{home}/.gx-cli/undo") if s.startswith("my_project-"))
+    return next(f"{home}/.pikachu/undo/{s}" for s in os.listdir(f"{home}/.pikachu/undo") if s.startswith("my_project-"))
 
 
 def saves(path=None):

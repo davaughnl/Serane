@@ -1,6 +1,7 @@
 #include "feedback.hpp"
 #include "digest.hpp"
 #include "process.hpp"
+#include "file_io.hpp"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -72,7 +73,7 @@ static void versions_and_guard() {
     std::string current;
     check(current_text(file, current) && current == "late user work\n", "user bytes survive refused write");
     for (auto& entry : fs::directory_iterator(ws.dir))
-      check(!entry.path().filename().string().starts_with(".ax-tmp"), "staged file cleaned up");
+      check(!entry.path().filename().string().starts_with(".pikachu-tmp"), "staged file cleaned up");
   }
   // Exercise the content check even when metadata is identical to the stored stamp.
   Feedback fb(ws.dir);
@@ -127,7 +128,13 @@ static void coverage_coalescing_and_bounds() {
   run(fb, ws.dir, "write_file", {{"path", "a.json"}, {"content", "{"}}, true, true);
   run(fb, ws.dir, "write_file", {{"path", "a.json"}, {"content", "{}"}}, true, true);
   const auto note = fb.flush(nullptr);
-  check(fb.metrics().checks == 1 && has(note, "valid JSON") && !has(note, "invalid JSON"), "same-file checks coalesce to final content");
+  check(fb.metrics().checks == 1 && !has(note, "[pikachu check]"), "same-file checks coalesce to final content, which passes quietly");
+  run(fb, ws.dir, "write_file", {{"path", "a.json"}, {"content", "{"}}, true, true);
+  check(has(fb.flush(nullptr), "invalid JSON"), "a failing check is shown");
+  run(fb, ws.dir, "write_file", {{"path", "a.json"}, {"content", "{}"}}, true, true);
+  check(has(fb.flush(nullptr), "valid JSON"), "the check that clears a failure is shown");
+  run(fb, ws.dir, "write_file", {{"path", "a.json"}, {"content", "[]"}}, true, true);
+  check(!has(fb.flush(nullptr), "[pikachu check]"), "later passes are quiet again");
   // Generic mutation observation is also used for direct MCP calls.
   Value input(Object{});
   fb.before("mcp__test__write", input, true, false, true);
@@ -163,7 +170,7 @@ static void verification_and_ledger() {
   fb.before("bash", input);
   auto result = run_tool("bash", input, ctx);
   fb.after("bash", input, result, nullptr);
-  check(has(result.text, "[gx verification]"), "verification delivered without preview");
+  check(has(result.text, "[pikachu verification]"), "verification delivered without preview");
   fb.verification(processes.take_verification());
   fb.forget_content();
   check(has(fb.summary(), "missing"), "evidence survives loss of model content");
