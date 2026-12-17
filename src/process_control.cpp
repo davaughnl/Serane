@@ -165,6 +165,8 @@ ToolResult Processes::control(const Value& in, const std::atomic<bool>* cancel, 
   res.is_error = !problem.empty() || !waited || (p->exited && !p->told_exit && !p->stopped && p->code != 0);
   p->told_exit = p->exited;
   const bool ended = p->ended;
+  if (ended && !p->stopped) res.exit_code = p->code;
+  else if (!ended) res.process = p->id;
   lk.unlock();
   if (ended) retire(p);
   return res;

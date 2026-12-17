@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -29,6 +30,9 @@ struct ToolResult {
   std::string verification;  // command feedback, separate from untrusted raw output
   std::string file_digest;   // exact bytes read or written, before rendering/truncation
   std::vector<FileChange> changes;  // apply_patch: every file it changed
+  // bash and process: the process still running (0 if none), or its exit code once it ended.
+  int process = 0;
+  std::optional<int> exit_code;
 };
 
 class Processes;

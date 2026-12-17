@@ -1,7 +1,6 @@
 // The `exec` tool: one call runs a JavaScript script that calls pikachu's other tools in order, so dependent
 // steps (write files, then build, then test) cost one model round trip instead of one each. Each step goes
 // through run_call like a call the model made itself: refusals, approval, undo, feedback and the user's view.
-#include <regex>
 
 #include "agent.hpp"
 #include "agent_internal.hpp"
@@ -37,14 +36,8 @@ Value script_result(const std::string& name, const ToolResult& res) {
       else text += "\n[pikachu] (an image or other media; exec scripts only get text)";
     }
   Object out{{"output", text}, {"ok", !res.is_error}};
-  if (name == "bash" || name == "process") {
-    static const std::regex exit_code(R"(\n\[exit code: (-?\d+)\]$)");
-    static const std::regex running(R"(\[process (\d+): running)");
-    std::smatch m;
-    if (std::regex_search(text, m, running)) out.emplace_back("process", std::stoi(m[1]));
-    else if (std::regex_search(text, m, exit_code)) out.emplace_back("exit_code", std::stoi(m[1]));
-    else if (!res.is_error) out.emplace_back("exit_code", 0);
-  }
+  if (res.process > 0) out.emplace_back("process", res.process);
+  else if (res.exit_code) out.emplace_back("exit_code", *res.exit_code);
   return Value(std::move(out));
 }
 

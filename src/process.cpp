@@ -291,6 +291,7 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
     res.text = p->take();
     if (res.text.empty()) res.text = "(no output yet)";
     res.text += "\n[process " + std::to_string(p->id) + ": " + p->status() + p->log_note() + "]";
+    res.process = p->id;
     if (!p->exited && ctx.stop_waiting && ctx.stop_waiting->load())
       res.text += "\n[the user sent a message, so pikachu stopped waiting]";
     if (!p->exited && called) res.text += "\n[it can't call MCP tools any more]";
@@ -302,6 +303,7 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
   if (res.text.empty()) res.text = "(no output)";
   if (const std::string note = p->log_note(); !note.empty()) res.text += "\n[" + note.substr(2) + "]";
   if (p->code != 0) res.text += "\n[exit code: " + std::to_string(p->code) + "]";
+  res.exit_code = p->code;
   lk.unlock();
   retire(p);
   return res;
