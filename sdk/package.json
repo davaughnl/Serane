@@ -2,6 +2,7 @@
   "name": "@pikachu/sdk",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "exports": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
   "engines": { "node": ">=20" },
