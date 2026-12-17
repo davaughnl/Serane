@@ -246,6 +246,15 @@ def test_exec():
           "the script saw each result in order and the calls are listed", result[-800:])
     check(any(t["name"] == "exec" for t in api.bodies[0]["tools"]), "exec is offered")
 
+    # A command still running gives its process, which a script can keep and stop later.
+    js = ("const s = await tools.bash({command: 'sleep 30', wait_ms: 200});\n"
+          "store('server', s.process);\n"
+          "const stop = await tools.process({id: load('server'), stop: true});\n"
+          "text('running:', typeof s.process, s.exit_code === undefined, 'stopped:', stop.ok);")
+    code, out, api = one_shot([[["exec", {"code": js}]], "done"], "-y")
+    result = json.dumps(api.results())
+    check("running: number true stopped: true" in result, "a running command gives its process, not an exit code", result[-800:])
+
     # Declining a call ends the script: the next call isn't made.
     js = "await tools.bash('touch e2.txt'); await tools.bash('touch e3.txt'); text('finished');"
     code, screens, api = on_terminal([[["exec", {"code": js}]], "done"], ["n"])

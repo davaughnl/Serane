@@ -129,7 +129,9 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
     set_property(TARGET axtui pikachuui PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
   endif()
   if(APPLE)
-    target_link_options(pikachu PRIVATE -Wl,-dead_strip)
+    # Export nothing: one exported weak symbol (such as std::piecewise_construct from libc++ headers) marks the
+    # executable WEAK_DEFINES, and dyld then coalesces weak binds across every loaded image at each launch (~0.2 ms).
+    target_link_options(pikachu PRIVATE -Wl,-dead_strip -Wl,-exported_symbol,__mh_execute_header)
   else()
     target_link_options(pikachu PRIVATE -Wl,--gc-sections)
   endif()
