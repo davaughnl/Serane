@@ -521,8 +521,10 @@ cmake -S . -B build && cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-The pixel interface needs macOS and [AXTUI](../AXTUI) next to this folder (or `-DPIKACHU_AXTUI_DIR=<path>`). Without it, or
-with `-DPIKACHU_PIXEL_UI=OFF`, pikachu builds with the text interface alone.
+Building needs CMake 3.20+, a C++20 compiler and libcurl. On macOS, the pixel interface's library,
+[AXTUI](https://github.com/govijr/TUITron), is fetched at a pinned commit, unless a checkout is next to this folder as
+`../AXTUI` or at `-DPIKACHU_AXTUI_DIR=<path>`. On Linux, or with `-DPIKACHU_PIXEL_UI=OFF`, pikachu builds with the text
+interface alone.
 
 To use `pikachu` from any folder, install it in a folder on your `PATH`. Run this again after each build to update it:
 
@@ -538,3 +540,8 @@ Sanitizers: `cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DPIKACHU_SANITIZ
 ## Auth
 
 See Providers. `ANTHROPIC_AUTH_TOKEN` can be used instead of `ANTHROPIC_API_KEY`, for an OAuth token.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Bundled and linked third-party software is listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
