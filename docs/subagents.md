@@ -6,9 +6,9 @@
 
 Team mode lets the main model act as an orchestrator: break work into bounded tasks, run independent child agents in parallel, inspect their reports, and decide what to do next. Each child runs in a role, and the user decides which provider and model fills each role and which tools it gets.
 
-Team mode is **off by default**. When it is off, gx behaves exactly as it does today: no `task` tool, no extra instructions. The `team.json` files are still read at startup unless `--no-team` or `GX_TEAM=off` is set, because their `enabled` field is one way to turn team mode on.
+Team mode is **off by default**. When it is off, pikachu behaves exactly as it does today: no `task` tool, no extra instructions. The `team.json` files are still read at startup unless `--no-team` or `PIKACHU_TEAM=off` is set, because their `enabled` field is one way to turn team mode on.
 
-The supplied video demonstrates the target workflow: an orchestrator writes a shared contract, briefs builders assigned to separate files, checks the result, and then reviews it. The user can continue using the main session while the group runs; one completion event returns the group report for the orchestrator to review. The model names shown in the attachments are examples. Provider and model IDs must come from gx configuration, not hard-coded defaults.
+The supplied video demonstrates the target workflow: an orchestrator writes a shared contract, briefs builders assigned to separate files, checks the result, and then reviews it. The user can continue using the main session while the group runs; one completion event returns the group report for the orchestrator to review. The model names shown in the attachments are examples. Provider and model IDs must come from pikachu configuration, not hard-coded defaults.
 
 ## Goals
 
@@ -112,21 +112,21 @@ Stage 1 may expose a blocking `run` action over the same group/task types while 
 Team mode is off unless one of these turns it on, highest precedence first:
 
 1. `--team` or `--no-team` on the command line.
-2. `GX_TEAM=on` or `GX_TEAM=off`.
+2. `PIKACHU_TEAM=on` or `PIKACHU_TEAM=off`.
 3. `"enabled": true` in `team.json` (project file, then user file).
 
 The setting is read when a conversation starts. The `task` tool and the role list become part of that conversation's tool definitions, and saved conversations keep their original tools, so turning team mode on or off, or editing roles, applies to the next new conversation (or after `/clear`), not to one in progress. `/team` in a session shows whether team mode is on and the resolved roles; `/team on` and `/team off` change it for the next conversation in this process only, and say so.
 
 ## Roles and model routing
 
-A role names a job, the provider/model that does it, and what it may touch. gx ships two built-in roles:
+A role names a job, the provider/model that does it, and what it may touch. pikachu ships two built-in roles:
 
 | Role | Who runs it | Default model | Tools |
 |---|---|---|---|
-| `orchestrator` | The main session. Plans, writes the contract, delegates, **reviews** child results, runs builds/tests, reports to the user. | `-p` / `-m`, else normal provider selection | The normal gx tool set plus `task` |
-| `worker` | Child agents. Implements one scoped task. | Inherits the orchestrator's provider/model | `read_file`, `write_file`, `edit_file`, read-only `bash` |
+| `orchestrator` | The main session. Plans, writes the contract, delegates, **reviews** child results, runs builds/tests, reports to the user. | `-p` / `-m`, else normal provider selection | The normal pikachu tool set plus `task` |
+| `worker` | Child agents. Implements one scoped task. | Inherits the orchestrator's provider/model | `read_file`, `write_file`, `edit_file`, `apply_patch`, read-only `bash`, `exec` (its calls get the same checks) |
 
-Users can override both and add any number of their own roles. Roles live in `~/.gx-cli/team.json` (user) and `./.gx-cli/team.json` (project). A project role replaces a same-named user role as a whole; fields are not merged across files. Like `.mcp.json`, a project `team.json` is used only after the user trusts it once per folder, because it chooses providers and tools. (The name `team.json` avoids `~/.gx-cli/agents.json`, which already lists external ACP agents for `gx -a`.)
+Users can override both and add any number of their own roles. Roles live in `~/.pikachu/team.json` (user) and `./.pikachu/team.json` (project). A project role replaces a same-named user role as a whole; fields are not merged across files. Like `.mcp.json`, a project `team.json` is used only after the user trusts it once per folder, because it chooses providers and tools. (The name `team.json` avoids `~/.pikachu/agents.json`, which already lists external ACP agents for `pikachu -a`.)
 
 ```json
 {
@@ -147,19 +147,19 @@ Users can override both and add any number of their own roles. Roles live in `~/
 }
 ```
 
-The model IDs above are examples only; gx compiles in no role models.
+The model IDs above are examples only; pikachu compiles in no role models.
 
 Role fields:
 
 - `description` (required for custom roles): one line shown to the orchestrator so it knows when to use the role.
 - `provider`, `model`, `effort`: optional; missing values inherit from the orchestrator. Resolved through `set_provider` and the existing provider registry, so custom providers in `models.json` and sign-in work as in normal sessions.
-- `tools`: an allowlist drawn from `read_file`, `write_file`, `edit_file`, `bash`. Custom roles default to `["read_file"]`. Write tools are still enabled only when a task gives a nonempty `files` scope, and `bash` is read-only for every child in the first release.
+- `tools`: an allowlist drawn from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`. Custom roles default to `["read_file"]`. Write tools are still enabled only when a task gives a nonempty `files` scope, and `bash` is read-only for every child in the first release.
 - `instructions` (inline, single string) or `instructionsFile` (path relative to the `team.json` that names it, kept inside that directory): role-specific instructions added to the child's task brief. Not both.
 - `maxTurns`: optional per-child turn budget.
 
 Validation runs when the conversation starts and fails loudly, naming the file and field: unknown fields or tools, a role name outside `[a-z][a-z0-9-]{0,31}`, a custom role without `description`, an unknown provider, or a provider without credentials. `orchestrator` accepts only `provider`, `model`, and `effort`; it is never a child role, and children never receive `task`, `wake`, `process`, or MCP tools, so delegation cannot recurse. `worker` cannot be removed, only overridden.
 
-The orchestrator's `task` tool description lists every resolved role with its description, model, and tools, fixed for the conversation. Task-level `provider`, `model`, and `effort` values override the role for that task. `gx team` (and `/team`) prints the resolved roles, which file each came from, and whether each provider has credentials, so a misconfigured role is found before a group starts.
+The orchestrator's `task` tool description lists every resolved role with its description, model, and tools, fixed for the conversation. Task-level `provider`, `model`, and `effort` values override the role for that task. `pikachu team` (and `/team`) prints the resolved roles, which file each came from, and whether each provider has credentials, so a misconfigured role is found before a group starts.
 
 ## Runtime architecture
 
@@ -178,7 +178,7 @@ The manager should use a bounded worker pool, not one detached thread per task. 
 
 - Canonicalize every writable path and require it to remain inside the active project root. Reject paths that resolve outside the root.
 - Reject overlapping file scopes within a group, including a file and a path nested under that file. A child may write only paths reserved to its task.
-- Route writes through the existing `write_file` / `edit_file` paths so read-before-write protection and approval details still apply. `--yolo` may skip approval prompts but must never bypass path scopes.
+- Route writes through the existing `write_file` / `edit_file` / `apply_patch` paths (a patch runs only if every file it names is in scope) so read-before-write protection and approval details still apply. `--yolo` may skip approval prompts but must never bypass path scopes.
 - While a child owns writable paths, reject parent or child writes to those paths. If the parent requests a mutating shell command during a group, wait for the group or cancel it first; a shell write cannot be confined safely by a file-path allowlist.
 - Do not let child shell commands write files in the first release. The orchestrator runs builds and tests after workers finish, using the existing verification and feedback pipeline.
 - Record which task caused each worker edit. The parent turn's undo snapshot must include child changes so `/undo` restores the whole group.
@@ -209,9 +209,9 @@ The existing `EventBus` and `WakeHub` are the integration points. Add a typed ta
 
 ### Stage 1: parallel child-agent core (done)
 
-As built: groups take up to 8 tasks; `maxParallel` (default 4, at most 8) bounds how many run at once; a child gets 40 model requests unless its role sets `maxTurns`; reports are capped at 6000 bytes each and 30000 in all. The role catalog is `TeamConfig` in `roles.cpp` rather than a separate `RoleCatalog` class. Children use `Config::policy` (a `ToolPolicy`) for their tool allowlist and write scope, checked in `Agent::refuse` before approval. Approvals and progress go through a job queue served by the orchestrator's thread while it waits. Team mode isn't offered in `gx acp` yet.
+As built: groups take up to 8 tasks; `maxParallel` (default 4, at most 8) bounds how many run at once; a child gets 40 model requests unless its role sets `maxTurns`; reports are capped at 6000 bytes each and 30000 in all. The role catalog is `TeamConfig` in `roles.cpp` rather than a separate `RoleCatalog` class. Children use `Config::policy` (a `ToolPolicy`) for their tool allowlist and write scope, checked in `Agent::refuse` before approval. Approvals and progress go through a job queue served by the orchestrator's thread while it waits. Team mode isn't offered in `pikachu acp` yet.
 
-Add the team-mode switch (`--team`, `GX_TEAM`, `team.json`), `RoleCatalog` with `team.json` validation, `gx team`, the `task` schema, child-agent construction, bounded parallel fan-out/fan-in, tool allowlists, file ownership checks, serialized approvals, result caps, and task usage accounting. Use a blocking `run` action so workers join before the tool returns; this validates child execution without detached jobs. The parent turn remains busy while the group runs, though the user can queue a message. Preserve the parent undo and feedback boundaries around the task group.
+Add the team-mode switch (`--team`, `PIKACHU_TEAM`, `team.json`), `RoleCatalog` with `team.json` validation, `pikachu team`, the `task` schema, child-agent construction, bounded parallel fan-out/fan-in, tool allowlists, file ownership checks, serialized approvals, result caps, and task usage accounting. Use a blocking `run` action so workers join before the tool returns; this validates child execution without detached jobs. The parent turn remains busy while the group runs, though the user can queue a message. Preserve the parent undo and feedback boundaries around the task group.
 
 ### Stage 2: background groups and interactive wake-up
 
@@ -225,7 +225,7 @@ Add aggregate usage displays, task progress in the terminal/ACP UI, reviewer han
 
 - `src/agent.hpp` / `src/agent.cpp`: child configuration and task-tool registration; `src/agent_feedback.cpp`: task dispatch and write ownership checks.
 - `src/roles.hpp` / `src/roles.cpp`: team-mode switch, built-in roles, `team.json` loading and validation, role resolution.
-- `src/team_cli.hpp` / `src/team_cli.cpp`: project trust for `team.json`, `gx team`, `/team`.
+- `src/team_cli.hpp` / `src/team_cli.cpp`: project trust for `team.json`, `pikachu team`, `/team`.
 - `src/agent_team.cpp`: the orchestrator's `task` call: validation, change notes and usage around the group.
 - `src/task_group.hpp` / `src/task_group.cpp`: tool policy, request validation, briefs, group/task state, bounded scheduling, child lifecycle, and result aggregation.
 - `src/tools.cpp`: stable task schema and concise task summaries.
@@ -238,11 +238,11 @@ Add aggregate usage displays, task progress in the terminal/ACP UI, reviewer han
 
 - A main model can start at least two independent child tasks in distinct roles with distinct providers/models and receive separate, attributable reports.
 - Parallel tasks with overlapping write scopes are rejected before any child starts; writes outside a child's scope are rejected even with `--yolo`.
-- With team mode off (the default), no `task` tool is offered and `team.json` is not read; behavior matches gx without this feature.
+- With team mode off (the default), no `task` tool is offered and `team.json` is not read; behavior matches pikachu without this feature.
 - A user-defined role with a custom provider/model is usable by the orchestrator; invalid `team.json` entries fail at conversation start with the file and field named.
 - Custom roles without write tools cannot mutate the workspace.
 - User approvals from child agents are serialized on the UI thread and show the child task identity and exact operation.
 - Parent undo restores child file changes, and parent feedback reports changed files/check results after the group.
 - A completed background group wakes an idle interactive session once; a busy session receives the event at a safe boundary.
 - Cancellation and shutdown leave no detached threads or child processes, and uncertain tasks are not silently retried after resume.
-- Model/provider IDs remain configuration values; the examples in the video are not compiled into gx defaults.
+- Model/provider IDs remain configuration values; the examples in the video are not compiled into pikachu defaults.

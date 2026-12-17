@@ -1,7 +1,7 @@
 # Configuring model providers
 
-gx has nine built-in provider options: `anthropic`, `chatgpt`, `openai`, `vercel`, `xai`, `opencode`,
-`opencode-go`, `deepseek`, and `groq`. Provider definitions describe a service; API adapters handle its wire protocol.
+pikachu has nine built-in provider options: `anthropic`, `chatgpt`, `openai`, `vercel`, `xai`, `opencode`,
+`opencode-go`, `deepseek`, `groq`, and `cerebras`. Provider definitions describe a service; API adapters handle its wire protocol.
 All three adapters use the same agent, tools, approvals, saved conversations, and compaction.
 
 | API value | Request path, appended to `baseUrl` |
@@ -15,7 +15,11 @@ the protocol. Gemini, Bedrock and other distinct protocols need additional adapt
 
 ## Add a local server
 
-Create `~/.gx-cli/models.json` with the model ID actually exposed by your server:
+For Cerebras Inkling 2 Small, set `CEREBRAS_API_KEY` and run `pikachu -p cerebras -m inkling-2-small`.
+When Cerebras returns completion timing and token usage, the interface shows the mean server generation rate
+across measured requests in the current agent session. It excludes prompt processing and tool execution.
+
+Create `~/.pikachu/models.json` with the model ID actually exposed by your server:
 
 ```json
 {
@@ -33,13 +37,13 @@ Create `~/.gx-cli/models.json` with the model ID actually exposed by your server
 }
 ```
 
-Run `gx -p local "Explain this project"`. No dummy key is needed. `gx models -p local` fetches the server's model
+Run `pikachu -p local "Explain this project"`. No dummy key is needed. `pikachu models -p local` fetches the server's model
 list. Only configure models that support tool calling. An unauthenticated endpoint is selected explicitly with
-`-p` or `GX_PROVIDER`, rather than being chosen automatically whenever it appears in the file.
+`-p` or `PIKACHU_PROVIDER`, rather than being chosen automatically whenever it appears in the file.
 
 ## Add a hosted service
 
-Use `apiKeyEnv` to name an environment variable, then export its value before starting gx:
+Use `apiKeyEnv` to name an environment variable, then export its value before starting pikachu:
 
 ```json
 {
@@ -56,7 +60,7 @@ Use `apiKeyEnv` to name an environment variable, then export its value before st
 }
 ```
 
-Then run `gx -p my-service -m coder "Explain this project"`. A configured provider with an API key participates
+Then run `pikachu -p my-service -m coder "Explain this project"`. A configured provider with an API key participates
 in automatic selection, just like built-in providers. If several are configured, choose one explicitly.
 
 The built-in DeepSeek and Groq definitions use `DEEPSEEK_API_KEY` and `GROQ_API_KEY`, with address overrides
@@ -75,14 +79,14 @@ The built-in DeepSeek and Groq definitions use `DEEPSEEK_API_KEY` and `GROQ_API_
 | `apiKeyEnv` | Environment variable holding an API key; required unless `requiresKey` is false |
 | `requiresKey` | Defaults to true; false permits unauthenticated servers |
 | `baseUrlEnv` | Optional environment variable that overrides `baseUrl` |
-| `modelsUrl` | Optional absolute address for model discovery; otherwise gx uses the API's `/models` path |
+| `modelsUrl` | Optional absolute address for model discovery; otherwise pikachu uses the API's `/models` path |
 | `models` | Nonempty array of model objects; required for a new provider |
-| `defaultModel` | Configured model ID to select when neither `-m` nor `GX_MODEL` is supplied |
+| `defaultModel` | Configured model ID to select when neither `-m` nor `PIKACHU_MODEL` is supplied |
 | `headers` | Extra HTTP headers, with literal values or exact `$VARIABLE` references |
 | `compat` | Compatibility settings for `openai-completions` or `anthropic-messages`, below |
 
 Model objects accept `id`, `contextWindow`, `maxTokens`, `reasoning`, and `images`. Token limits are positive
-integers. `contextWindow` controls automatic compaction; `GX_CONTEXT_WINDOW` takes precedence. `maxTokens`
+integers. `contextWindow` controls automatic compaction; `PIKACHU_CONTEXT_WINDOW` takes precedence. `maxTokens`
 caps the request's output limit; without it, a model with a `contextWindow` is asked for at most a quarter of that
 window, so small local models are not asked for more output than they can hold. Chat Completions models default to text input and no `reasoning_effort` field;
 set `images: true` for image-capable models and `reasoning: true` for models accepting reasoning effort.
@@ -92,7 +96,7 @@ An image sent to a text-only model produces a clear error before any request is 
 variable. Missing variables and invalid header values fail with an error. Authentication and transport headers
 such as `Authorization`, `x-api-key`, `Host`, `Content-Type`, and `Content-Length` are reserved.
 Custom credential variables, including those referenced by headers, are withheld from commands and MCP servers,
-alongside all built-in provider keys. `GX_PASS_KEYS` explicitly allows named variables to child processes.
+alongside all built-in provider keys. `PIKACHU_PASS_KEYS` explicitly allows named variables to child processes.
 No shell commands or executable configuration values are evaluated.
 
 ## Chat Completions compatibility
@@ -106,6 +110,12 @@ No shell commands or executable configuration values are evaluated.
 | `reasoningReplay` | false | Replay the same model's reasoning as `reasoning_content`; enabled for DeepSeek |
 
 Reasoning deltas in `reasoning_content` or `reasoning` are normalized into the existing thinking blocks.
+For text-only Chat Completions models, tool images become explicit omission notices alongside any tool text.
+A direct user image requires an image-capable model. For vision requests, the harness retains at most two
+distinct tool images and up to 10 million base64 characters across the request. User images are separate.
+
+Malformed stream events stop the response before dispatch. The Responses adapter reconciles completed
+items with final output and emits any missing suffix exactly once. Conflicting calls fail validation.
 Parallel tool-call fragments are accumulated and validated before tools can execute. Output limits, refusals,
 malformed arguments, and interrupted streams use the existing agent error and retry handling. Cached input tokens
 are accounted for separately from uncached input. Without provider usage data, token totals remain unknown.
@@ -142,8 +152,8 @@ The `chatgpt` sign-in provider and its `codex` alias cannot be redefined. `grok`
 Existing sessions retain their provider ID; changing that provider's configuration changes where subsequent
 requests go, so use a new provider ID when two services should remain distinct.
 
-The configuration is loaded once per process at startup. Restart gx after editing it. `GX_MODELS_FILE` selects
-another file instead of `~/.gx-cli/models.json`; a missing explicit file is an error. Configuration is read only
+The configuration is loaded once per process at startup. Restart pikachu after editing it. `PIKACHU_MODELS_FILE` selects
+another file instead of `~/.pikachu/models.json`; a missing explicit file is an error. Configuration is read only
 from this user-selected location. Project-local `models.json` files do not affect authentication or routing.
 Malformed JSON, unknown fields, invalid API names and invalid limits fail before requests are sent.
 
