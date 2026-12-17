@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ax VERSION 0.1.0 LANGUAGES CXX)
+project(pikachu VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,8 +16,30 @@ add_library(axcore STATIC
   src/json.cpp
   src/http.cpp
   src/stream.cpp
+  src/image_context.cpp
   src/tools.cpp
+  src/patch.cpp
+  src/script.cpp
+  src/agent_exec.cpp
+  src/discovery.cpp
+  src/read_batch.cpp
+  src/file_io.cpp
+  src/defaults.cpp
+  src/run_process.cpp
+  src/diff.cpp
+  src/path_policy.cpp
+  src/shell_policy.cpp
+  src/change_commands.cpp
+  src/danger.cpp
+  src/read_only_commands.cpp
+  src/approvals.cpp
   src/agent.cpp
+  src/agent_automation.cpp
+  src/agent_context.cpp
+  src/agent_mcp.cpp
+  src/agent_request.cpp
+  src/agent_turn.cpp
+  src/agent_warming.cpp
   src/agent_feedback.cpp
   src/agent_team.cpp
   src/roles.cpp
@@ -41,6 +63,8 @@ add_library(axcore STATIC
   src/events.cpp
   src/notes.cpp
   src/read_ledger.cpp
+  src/mentions.cpp
+  src/file_index.cpp
   src/change_observer.cpp
   src/snapshot_update.cpp
   src/wakes.cpp
@@ -52,6 +76,9 @@ add_library(axcore STATIC
   src/instructions.cpp
   src/login_env.cpp
   src/process.cpp
+  src/process_control.cpp
+  src/process_os.cpp
+  src/process_text.cpp
   src/responses.cpp
   src/completions.cpp
   src/completions_stream.cpp
@@ -60,6 +87,9 @@ add_library(axcore STATIC
   src/chatgpt.cpp
   src/session.cpp
   src/history.cpp
+  src/repl.cpp
+  src/repl_settings.cpp
+  src/choices.cpp
 )
 target_include_directories(axcore PUBLIC src)
 if(APPLE)
@@ -70,20 +100,38 @@ else()
 endif()
 target_link_libraries(axcore PUBLIC CURL::libcurl)
 target_compile_options(axcore PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
-target_compile_definitions(axcore PUBLIC GX_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(axcore PUBLIC PIKACHU_VERSION="${PROJECT_VERSION}")
+include(cmake/quickjs.cmake)
 
-# Its files are in ~/.gx-cli, because ~/.gx is the gx desktop app's. axcore and ax_tests keep the old name.
-add_executable(gx src/main.cpp)
-target_link_libraries(gx PRIVATE axcore)
-install(TARGETS gx RUNTIME DESTINATION bin)
-target_compile_options(gx PRIVATE -Wall -Wextra -Wpedantic)
+include(cmake/axtui.cmake)
+if(PIKACHU_HAS_PIXEL_UI)
+  # The pixel interface: the view, the PIKACHU wordmark, and the bridge to a session.
+  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp)
+  target_link_libraries(pikachuui PUBLIC axcore axtui)
+  target_compile_options(pikachuui PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# Its files are in ~/.pikachu. axcore and ax_tests keep the old name.
+add_executable(pikachu src/main.cpp)
+if(PIKACHU_HAS_PIXEL_UI)
+  target_link_libraries(pikachu PRIVATE pikachuui)  # and axcore, through it
+  target_compile_definitions(pikachu PRIVATE PIKACHU_PIXEL_UI)
+else()
+  target_link_libraries(pikachu PRIVATE axcore)
+endif()
+install(TARGETS pikachu RUNTIME DESTINATION bin)
+include(cmake/automation.cmake)
+target_compile_options(pikachu PRIVATE -Wall -Wextra -Wpedantic)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
-  set_property(TARGET axcore gx PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
+  set_property(TARGET axcore pikachu PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
+  if(PIKACHU_HAS_PIXEL_UI)
+    set_property(TARGET axtui pikachuui PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
+  endif()
   if(APPLE)
-    target_link_options(gx PRIVATE -Wl,-dead_strip)
+    target_link_options(pikachu PRIVATE -Wl,-dead_strip)
   else()
-    target_link_options(gx PRIVATE -Wl,--gc-sections)
+    target_link_options(pikachu PRIVATE -Wl,--gc-sections)
   endif()
 endif()
 
@@ -106,44 +154,75 @@ add_test(NAME events COMMAND event_tests)
 add_executable(watch_tests tests/test_watch.cpp)
 target_link_libraries(watch_tests PRIVATE axcore)
 add_test(NAME watch COMMAND watch_tests)
+add_executable(mention_tests tests/test_mentions.cpp)
+target_link_libraries(mention_tests PRIVATE axcore)
+add_test(NAME mentions COMMAND mention_tests)
 add_executable(wake_tests tests/test_wakes.cpp)
 target_link_libraries(wake_tests PRIVATE axcore)
 add_test(NAME wakes COMMAND wake_tests)
+add_executable(approval_tests tests/test_approvals.cpp)
+target_link_libraries(approval_tests PRIVATE axcore)
+add_test(NAME approvals COMMAND approval_tests)
+add_executable(patch_tests tests/test_patch.cpp)
+target_link_libraries(patch_tests PRIVATE axcore)
+add_test(NAME patch COMMAND patch_tests)
+add_executable(script_tests tests/test_script.cpp)
+target_link_libraries(script_tests PRIVATE axcore)
+add_test(NAME script COMMAND script_tests)
+if(PIKACHU_HAS_PIXEL_UI)
+  # Draws the interface without a terminal; PIKACHU_SHOTS=<folder> saves what it drew.
+  add_executable(ui_tests tests/test_ui.cpp)
+  target_link_libraries(ui_tests PRIVATE pikachuui)
+  add_test(NAME ui COMMAND ui_tests)
+endif()
 add_executable(team_tests tests/test_team.cpp)
 target_link_libraries(team_tests PRIVATE axcore)
 add_test(NAME team COMMAND team_tests)
+add_executable(catalog_tests tests/test_catalog.cpp)
+target_link_libraries(catalog_tests PRIVATE axcore)
+add_test(NAME catalog COMMAND catalog_tests)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
-  add_test(NAME feedback_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/feedback_test.py $<TARGET_FILE:gx>)
+  add_test(NAME automation_disabled COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/automation_test.py $<TARGET_FILE:pikachu>)
+  option(PIKACHU_TEST_BROWSER "Run a local fixture in isolated Chrome" OFF)
+  if(PIKACHU_TEST_BROWSER)
+    add_test(NAME automation_browser COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/automation_test.py $<TARGET_FILE:pikachu> --browser)
+  endif()
+  add_test(NAME feedback_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/feedback_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(feedback_integration PROPERTIES TIMEOUT 90)
   # The same tests in a git repository, where change reports come from the file watcher, each checked
-  # against a full listing (GX_WATCH_VERIFY aborts gx on a mismatch).
-  add_test(NAME feedback_integration_watch COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/feedback_test.py $<TARGET_FILE:gx>)
-  set_tests_properties(feedback_integration_watch PROPERTIES TIMEOUT 90 ENVIRONMENT "GX_TEST_GIT=1;GX_WATCH_VERIFY=1")
-  add_test(NAME wake COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/wake_test.py $<TARGET_FILE:gx>)
+  # against a full listing (PIKACHU_WATCH_VERIFY aborts pikachu on a mismatch).
+  add_test(NAME feedback_integration_watch COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/feedback_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(feedback_integration_watch PROPERTIES TIMEOUT 90 ENVIRONMENT "PIKACHU_TEST_GIT=1;PIKACHU_WATCH_VERIFY=1")
+  add_test(NAME wake COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/wake_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(wake PROPERTIES TIMEOUT 120)
-  add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/cli_test.py $<TARGET_FILE:gx>)
+  add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/cli_test.py $<TARGET_FILE:pikachu>)
+  add_test(NAME defaults COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/defaults_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(cli PROPERTIES TIMEOUT 400)
-  add_test(NAME queue COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/queue_test.py $<TARGET_FILE:gx>)
+  add_test(NAME queue COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/queue_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(queue PROPERTIES TIMEOUT 200)
-  add_test(NAME undo COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/undo_test.py $<TARGET_FILE:gx>)
-  add_test(NAME undo-cleanup COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/undo_cleanup_test.py $<TARGET_FILE:gx>)
+  add_test(NAME undo COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/undo_test.py $<TARGET_FILE:pikachu>)
+  add_test(NAME undo-cleanup COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/undo_cleanup_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(undo PROPERTIES TIMEOUT 200)
-  add_test(NAME mcp COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/mcp_test.py $<TARGET_FILE:gx>)
+  add_test(NAME mcp COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/mcp_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(mcp PROPERTIES TIMEOUT 200)
-  add_test(NAME calls COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/calls_test.py $<TARGET_FILE:gx>)
+  add_test(NAME calls COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/calls_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(calls PROPERTIES TIMEOUT 200)
-  add_test(NAME providers COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/provider_test.py $<TARGET_FILE:gx>)
+  add_test(NAME providers COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/provider_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(providers PROPERTIES TIMEOUT 180)
-  add_test(NAME completions COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/completions_test.py $<TARGET_FILE:gx>)
+  add_test(NAME completions COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/completions_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(completions PROPERTIES TIMEOUT 180)
-  add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:gx>)
+  if(PIKACHU_HAS_PIXEL_UI)
+    add_test(NAME pixel COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/pixel_test.py $<TARGET_FILE:pikachu>)
+    set_tests_properties(pixel PROPERTIES TIMEOUT 120)
+  endif()
+  add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
 endif()
 
-option(GX_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
-if(GX_SANITIZE)
-  foreach(t axcore gx ax_tests provider_protocol_tests compaction_tests feedback_tests event_tests watch_tests wake_tests team_tests)
+option(PIKACHU_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
+if(PIKACHU_SANITIZE)
+  foreach(t axcore pikachu ax_tests provider_protocol_tests compaction_tests feedback_tests event_tests watch_tests wake_tests team_tests)
     target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(${t} PRIVATE -fsanitize=address,undefined)
   endforeach()

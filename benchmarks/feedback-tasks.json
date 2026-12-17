@@ -7,9 +7,9 @@
   },
   {
     "id": "python-boundary",
-    "files": {"numbers.py": "def positive(values):\n    return [value for value in values if value >= 0]\n"},
-    "prompt": "Fix positive() in numbers.py so it returns only numbers strictly greater than zero. Keep its existing order.",
-    "verify": [["python3", "-c", "from numbers import positive; assert positive([-1, 0, 2, 1]) == [2, 1]; assert positive([]) == []"]]
+    "files": {"positives.py": "def positive(values):\n    return [value for value in values if value >= 0]\n"},
+    "prompt": "Fix positive() in positives.py so it returns only numbers strictly greater than zero. Keep its existing order.",
+    "verify": [["python3", "-c", "from positives import positive; assert positive([-1, 0, 2, 1]) == [2, 1]; assert positive([]) == []"]]
   },
   {
     "id": "shell-syntax",

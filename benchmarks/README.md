@@ -14,12 +14,14 @@ After choosing the provider, model, task set, and spending limit, execute it exp
 
 ```sh
 python3 benchmarks/feedback.py benchmarks/feedback-tasks.json --runs 3 \
-  --gx /absolute/path/to/gx --provider openai --model MODEL --execute \
+  --pikachu /absolute/path/to/pikachu --provider openai --model MODEL --execute \
   --max-turns 12 --timeout 180 --output feedback-results.jsonl
 ```
 
 Each row records independently checked success, elapsed time, requests, tool calls, input/output/cache tokens,
-and cumulative feedback time and checker counts. Compare paired success and elapsed time before interpreting
+total request bytes, worker read counts, cumulative tool and feedback time, and checker counts.
+The `first_delta_ms`, `first_text_ms` and `first_tool_ms` arrays contain per-attempt callback timings
+for attempts that produced those events. They exclude terminal rendering time. Compare paired success and elapsed time before interpreting
 token savings. Retries can exceed the model-loop request limit; that limit is not a monetary spending cap.
 Configure any financial cap with your provider. Prices are not guessed; compute cost from your account's rates.
 

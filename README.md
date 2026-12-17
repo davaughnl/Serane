@@ -1,31 +1,32 @@
-# gx
+# Pikachu
 
-A fast, minimal coding agent in C++20. One ~1.3 MB binary, no runtime, one dependency (libcurl).
+A fast, minimal coding agent in C++20. One ~2.6 MB binary, no runtime, one dependency (libcurl). In terminals that
+can show images, it draws its interface with real pixels.
 Speaks MCP (client) and ACP (both directions). Roadmap: [SPEC.md](SPEC.md).
 
 ```
-gx "add a --json flag to the CLI and update the tests"
-gx                      # interactive session, with the provider you have set up (see Providers)
-gx login                # sign in with ChatGPT; then: gx -p codex
-gx -p vercel -m spacexai/grok-4.7 "..."   # Vercel AI Gateway; also openai, xai, opencode, anthropic
-gx -y -e xhigh "..."    # no approval prompts, higher effort
-gx -a claude            # drive Claude Code over ACP with your Claude subscription
-gx -a codex             # ... Codex with your ChatGPT plan; also grok, opencode, gemini, fx
-gx agents               # which ACP agents are installed
-gx mcp                  # connect configured MCP servers and list their tools
-gx acp                  # run gx itself as an ACP agent (Zed, the gx app, ...)
+pikachu "add a --json flag to the CLI and update the tests"
+pikachu                      # interactive session, with the provider you have set up (see Providers)
+pikachu login                # sign in with ChatGPT; then: pikachu -p codex
+pikachu -p vercel -m spacexai/grok-4.7 "..."   # Vercel AI Gateway; also openai, xai, opencode, anthropic
+pikachu -y -e xhigh "..."    # no approval prompts, higher effort
+pikachu -a claude            # drive Claude Code over ACP with your Claude subscription
+pikachu -a codex             # ... Codex with your ChatGPT plan; also grok, opencode, gemini, fx
+pikachu agents               # which ACP agents are installed
+pikachu mcp                  # connect configured MCP servers and list their tools
+pikachu acp                  # run pikachu itself as an ACP agent (Zed, the gx app, ...)
 ```
 
 ### Providers
 
 There are two ways to use a model:
 
-**gx is the agent** (`-p`, or `GX_PROVIDER`). Everything below works: gx's tools, feedback, approvals and compaction.
+**pikachu is the agent** (`-p`, or `PIKACHU_PROVIDER`). Everything below works: pikachu's tools, feedback, approvals and compaction.
 
 | `-p` | Sign-in | Default model |
 |---|---|---|
 | `anthropic` | `ANTHROPIC_API_KEY` | `claude-opus-5-5` |
-| `chatgpt` (or `codex`) | `gx login`, with your ChatGPT plan | `gpt-6.2-sol` |
+| `chatgpt` (or `codex`) | `pikachu login`, with your ChatGPT plan | `gpt-6.2-sol` |
 | `openai` | `OPENAI_API_KEY` | `gpt-6.2-sol` |
 | `vercel` | `AI_GATEWAY_API_KEY` | `openai/gpt-6.2-sol` |
 | `xai` (or `grok`) | `XAI_API_KEY` | `grok-4.7` |
@@ -33,33 +34,64 @@ There are two ways to use a model:
 | `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` |
 | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 
-Without `-p`, gx uses Anthropic if it has a key, else the only other one you have set up. If there are several, it
-asks you to choose rather than guess who gets your code. `gx models -p <provider>` lists models, and `-m` picks one.
+Without `-p`, pikachu uses Anthropic if it has a key, else the only other one you have set up. If there are several, it
+asks you to choose rather than guess who gets your code. `pikachu models -p <provider>` lists models, and `-m` picks one.
+In an interactive session, `/model` opens the provider's available models and `/effort` opens reasoning levels.
+Use the arrow keys and Enter to choose, or Escape to cancel. `/history`, `/resume`, and `/attach` also offer
+conversation selectors. You can also type `/model <id>` or `/effort high` directly. The next
+request uses the new settings; supported reasoning levels vary by model.
 Some OpenCode models use another API, which OpenCode says it translates. Its free models only work in OpenCode itself.
 Each address can be changed with `<PREFIX>_BASE_URL` (such as `OPENAI_BASE_URL`), for servers with a Responses API.
 Use `-e default` for models without reasoning settings.
 
-Add compatible services and local servers in `~/.gx-cli/models.json`, or override its path with `GX_MODELS_FILE`.
+Add compatible services and local servers in `~/.pikachu/models.json`, or override its path with `PIKACHU_MODELS_FILE`.
+Pikachu uses `~/.pikachu` and `PIKACHU_` environment variables; data and settings under the former Moku name are not loaded automatically.
 Provider definitions select Anthropic Messages, OpenAI Responses, or OpenAI Chat Completions independently of the
-service. They can declare authentication variables, model limits and compatibility options without rebuilding gx.
+service. They can declare authentication variables, model limits and compatibility options without rebuilding pikachu.
 See [configuring providers](docs/providers.md) and the [example configuration](examples/models.json).
 
 **Another agent does the work** (`-a`), with its own tools and sign-in, so no API key is needed:
-`gx -a grok`, `gx -a opencode`, `gx -a codex` or `gx -a claude`.
+`pikachu -a grok`, `pikachu -a opencode`, `pikachu -a codex` or `pikachu -a claude`.
 
-`gx login` uses OpenAI's "Sign in with ChatGPT" for locally run apps, which is a preview and may not be open to every
-account. Requests count towards your plan's limits. gx never reads Codex's own sign-in. The session is in
-`~/.gx-cli/chatgpt.json`, which only you can read. `gx logout` revokes and deletes it.
+`pikachu login` uses OpenAI's "Sign in with ChatGPT" for locally run apps, which is a preview and may not be open to every
+account. Requests count towards your plan's limits. pikachu never reads Codex's own sign-in. The session is in
+`~/.pikachu/chatgpt.json`, which only you can read. `pikachu logout` revokes and deletes it.
+
+### Editing files
+
+`edit_file` replaces one exact string and `write_file` writes one whole file. `apply_patch` changes many files in one
+call, in the patch format OpenAI's Codex uses (`*** Begin Patch`, then `*** Add File:`, `*** Update File:` with an
+optional `*** Move to:`, or `*** Delete File:` sections, then `*** End Patch`). Lines are found as Codex finds them:
+exactly first, then ignoring trailing or surrounding whitespace, then treating typographic quotes and dashes as ASCII.
+Unchanged lines stay as the file has them. Every file's new content is worked out before anything is written, so a
+patch that doesn't apply changes nothing. Adding a file over an existing one needs it read first, as for `write_file`.
+The model is told to prefer it, and to send independent calls in one response: every response costs a round trip.
+Responses API requests ask for parallel tool calls.
+
+### Chaining steps with exec
+
+`exec` runs a short JavaScript script that calls the other tools in order, so dependent steps (patch the files, then
+build, then test) take one model round trip instead of one each, as with Codex's tool of the same name. Scripts call
+`tools.<name>(input)`, which returns `{output, ok}` (commands also give `exit_code`, or `process` if still running).
+`bash`, `read_file`, `apply_patch` and `search` also take a plain string, and `exec_command` is another name for
+`bash`. `text(...)` sets what the call returns, which is followed by a list of the calls made. `store(key, value)`
+and `load(key)` keep JSON values between scripts, and `exit()` ends one early. The engine is
+[QuickJS](https://github.com/quickjs-ng/quickjs), fetched at a pinned release when pikachu is built
+(`-DPIKACHU_EXEC=OFF` leaves it out). It has no file system, network or processes: a script only reaches the machine
+through tools. Each call is approved, snapshotted for undo, checked and shown like one the model made itself. If the
+user declines a call, the script stops. JavaScript may run for 30 seconds, not counting time in tools.
 
 ### Feedback on tool results
 
-gx tells the model what happened: edits, commands and mutating MCP calls report changed workspace files,
+pikachu tells the model what happened: edits, commands and mutating MCP calls report changed workspace files,
 and changed files receive parse-only checks (C/C++ with flags from `compile_commands.json`, Python, JSON,
 shell, JS, Go, Ruby, PHP). Process polling and completion notices also catch delayed file writes.
 Repeated edits in one model response share a check of their final content. Each batch checks at most four
-supported files with a ten-second checker budget; remaining files are reported as awaiting checks. Missing checkers,
-unsupported types, timeouts and stale results are explicit. Repeated skip explanations are suppressed.
-Sensitive and outside-workspace paths are excluded from automatic checking.
+supported files with a ten-second checker budget; remaining files are reported as awaiting checks. Only failures
+reach the model, plus the check that clears one: passes, skips (missing checkers, unsupported types) and timeouts
+are recorded in the feedback state and the usage log but cost no tokens.
+Sensitive and outside-workspace paths, and files in folders of installed packages and caches (`node_modules`,
+`.venv`, `__pycache__`, `vendor`, `.git` and the like), are excluded from automatic checking.
 
 Compiler, CMake and CTest output produces a separate verification note, including changes from the previous
 identical command. Notes share a 6 KB batch budget. A bounded ledger retains the latest 32 checks across
@@ -71,6 +103,25 @@ bytes the model read immediately before writing. Unsafe compiler flags and git s
 `--no-feedback` disables checking and notes while retaining overwrite protection. See [SPEC.md](SPEC.md)
 and the [paired feedback benchmark](benchmarks/README.md).
 
+### Approvals
+
+pikachu asks before doing something it can't take back, as a short list: **↑↓** and **Enter**, or **y**, **a**,
+**n** or a number at once. Typing anything else answers "No" and tells the model what to do instead.
+
+How much runs without asking is the approval mode: `--approvals <mode>`, `$PIKACHU_APPROVALS`, or `/approvals` to switch.
+
+| Mode | Runs without asking |
+|------|---------------------|
+| `ask` | reading this folder, and read-only commands in it |
+| `auto` (default) | also changes that `/undo` puts back: edits to ordinary files here; `rm`, `mv`, `cp`, `chmod`, `sed -i` and `tee` on them; output redirected to them or to `/tmp`; local git commands (`add`, `commit`, `checkout`, `stash`, `reset`, ...); builds, tests and the folder's own scripts (`make`, `cmake --build`, `ctest`, `cargo test`, `npm test`, `pytest`, `./build/x`, ...), with `cd` into subfolders and plain `NAME=value` variables. Every path must stay in the folder. Also reads outside it, except secrets, hidden files in your home folder and `~/Library` |
+| `yolo` (`-y`) | everything |
+
+In every mode, secrets (`.env`, keys, `.ssh`, ...), hidden files such as `.git/hooks`, anything outside the folder,
+installs, network commands (`git push` included), `bash -c`/`python -c` code, and substitution (`$VAR`, `$(...)`) still
+ask. Answering "always" covers the rest of the session. A fixed list of dangerous commands (`sudo`, `curl ... | sh`,
+`rm -rf ~`, `git push --force`, writing to shell startup files, ...) says why it asks and is asked every time, even after
+"always". Undo saves ignored files only up to 5 MB each, so deleting a larger generated file can't be undone.
+
 ### Long-running and interactive commands
 
 A command still running when `bash` stops waiting (2 minutes by default) isn't killed. It becomes a numbered
@@ -79,27 +130,27 @@ in a real terminal, for REPLs, debuggers and prompts. Starting one and everythin
 shown with the process and the last line it printed. Full-screen programs aren't supported.
 
 Long output is saved to a file the model can search. `/ps` lists processes and `/stop <id>` stops one. Processes
-stop, and their logs are deleted, when gx exits or on `/clear`.
+stop, and their logs are deleted, when pikachu exits or on `/clear`.
 
 ### Undo
 
-gx saves your project's files before and after anything that may change them, including commands and MCP tools, and
+pikachu saves your project's files before and after anything that may change them, including commands and MCP tools, and
 before each prompt, so changes you make yourself are saved too. It needs git, but not a git repository.
 
 ```
-gx undo                 # undo the file changes of the last turn; repeat to go further back
-gx redo                 # take that back
-gx restore              # list every saved state, with what came before it
-gx restore <id>         # put all files back as they were then. It asks first, unless you add -y
+pikachu undo                 # undo the file changes of the last turn; repeat to go further back
+pikachu redo                 # take that back
+pikachu restore              # list every saved state, with what came before it
+pikachu restore <id>         # put all files back as they were then. It asks first, unless you add -y
 ```
 
-`/undo`, `/redo` and `/restore` do the same in a conversation, also with `gx -a`, where files are only saved before
+`/undo`, `/redo` and `/restore` do the same in a conversation, also with `pikachu -a`, where files are only saved before
 and after each turn. The model is told with your next message; the conversation itself doesn't change (see `/fork`).
 
 - **Undoing never loses anything that was saved.** It saves the current files first, so it can be undone too.
 - Undo only changes the files that turn changed. A file that has changed again since is left alone, and listed.
 - Your own repository is never written: not its index, commits, branches or hooks. If git commands moved or
-  deleted branches, tags or the latest stash, gx says where they were, but leaves them as they are.
+  deleted branches, tags or the latest stash, pikachu says where they were, but leaves them as they are.
 - If the project's root has changed since the last turn from this folder, for example because its `.git` was deleted, these
   commands use that turn's saves, and say so. After another turn that changes files, go to the old root to use them.
 - Files are saved and put back exactly, with their permissions. The project's git attributes and filters aren't used.
@@ -109,21 +160,21 @@ and after each turn. The model is told with your next message; the conversation 
 - Anything outside the project: a `git push`, a database, a deployment, or files elsewhere on your computer.
 - Ignored folders (such as `node_modules` and `build`), files over 50 MB, ignored files over 5 MB, files that can't be
   read, empty folders and `.git` itself. In a folder without git, common dependency folders are left out too.
-  `gx restore` lists what the last save left out.
-- States between two saves, such as a file that a command creates and then deletes. With `gx -a`, that is a whole turn.
+  `pikachu restore` lists what the last save left out.
+- States between two saves, such as a file that a command creates and then deletes. With `pikachu -a`, that is a whole turn.
 - Nothing is saved for your home folder or a folder that contains it, or for projects over 100,000 files or 2 GB. If
-  files can't be saved, gx warns you and carries on.
+  files can't be saved, pikachu warns you and carries on.
 
-They are in `~/.gx-cli/undo`, which only you can use. **This includes ignored files such as `.env`**, so they hold another
-copy of any secrets in them. They aren't encrypted. You can delete that folder while gx isn't running, or use `--no-undo` to save nothing.
+They are in `~/.pikachu/undo`, which only you can use. **This includes ignored files such as `.env`**, so they hold another
+copy of any secrets in them. They aren't encrypted. You can delete that folder while pikachu isn't running, or use `--no-undo` to save nothing.
 
-**Saves are limited, so they can't keep growing.** Your project folder doesn't grow at all. gx packs its saves, so small
+**Saves are limited, so they can't keep growing.** Your project folder doesn't grow at all. pikachu packs its saves, so small
 changes take up little space, and drops the oldest when they reach a limit:
 
 | | Default | To change it |
 |---|---|---|
-| Age | 30 days | `GX_UNDO_DAYS=7` |
-| All projects together | 5 GB | `GX_UNDO_GB=2` |
+| Age | 30 days | `PIKACHU_UNDO_DAYS=7` |
+| All projects together | 5 GB | `PIKACHU_UNDO_GB=2` |
 | Each project | a fifth of that, 1 GB | |
 
 - **Dropped saves are gone for good**: they can't be undone or restored, but your current files aren't affected.
@@ -132,15 +183,40 @@ changes take up little space, and drops the oldest when they reach a limit:
 - A project's saves are deleted if they haven't been used for 30 days. If all projects are over their limit, the least
   recently used go first, but never any used in the last day, or the current project's.
 - This happens in the background and makes way for new saves. If a project reaches twice its limit, it has to finish
-  first, so gx may pause. Sizes can be above a limit until then, and for a short time while it packs.
-- With less than 1 GB of disk space left, gx warns you and stops saving by itself. Undo still works if there is room to
+  first, so pikachu may pause. Sizes can be above a limit until then, and for a short time while it packs.
+- With less than 1 GB of disk space left, pikachu warns you and stops saving by itself. Undo still works if there is room to
   save the current files.
 
-`gx restore` shows how much space they use.
+`pikachu restore` shows how much space they use.
 
-### Messages while gx works
+### The pixel interface
 
-While gx works, there is a message box at the bottom of the terminal, also with `gx -a`:
+In Rex, Ghostty, kitty and WezTerm, `pikachu` draws its interface with pixels, using the
+[kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) and the AXTUI library: the PIKACHU wordmark
+in dots, the conversation with collapsible tool calls and diffs, approvals, and a context meter. Elsewhere, and with
+`--plain` or `PIKACHU_UI=plain`, it's the text interface below. `PIKACHU_UI=pixel` tries the pixel one in any terminal, and
+`PIKACHU_FONT` picks its monospaced font. One-shot prompts (`pikachu "..."`) always print text.
+
+The pixel interface follows the terminal's reported background, including light and custom-colored themes,
+and checks for changes while open. Its text and accents are chosen for contrast. If the terminal does not
+report its background, set it explicitly, for example `PIKACHU_BACKGROUND=fff8ee pikachu` (six hexadecimal digits).
+
+| Keys | |
+|---|---|
+| Enter; Shift-Enter or Ctrl-J | send; new line |
+| `/` | commands, with a menu: ↑ ↓ choose, Tab completes |
+| ↑ ↓; Page Up, Page Down or the wheel | earlier prompts; scroll |
+| Drag; click a tool call, or Ctrl-O | copy text; show or hide its output |
+| Enter while it works; ↑ | queue a message for the model; take queued ones back |
+| Esc or Ctrl-C; Ctrl-D | stop; quit |
+
+Approvals are answered in the prompt: `y`, `a` (always) or `n`, then Enter, or type what to do instead. Keys pressed in
+the half second after a question appears don't answer it. `/restore <id>` doesn't ask again, as typing the id confirms
+it. `/resume` lists conversations, and `/resume <number>` continues one.
+
+### Messages while pikachu works
+
+While pikachu works, there is a message box at the bottom of the terminal, also with `pikachu -a`:
 
 - **Enter** queues a message. The model gets it after its current tool calls, or as the next prompt if it has finished.
 - **Ctrl-S** (or Ctrl-Enter, in terminals that tell it apart) sends what is queued, and what you have typed, now. A reply
@@ -149,23 +225,23 @@ While gx works, there is a message box at the bottom of the terminal, also with 
 - **Up** takes queued messages back to edit them. End a line with `\` to continue it; pasted lines stay together.
 - **Ctrl-C** stops, and sends nothing. What you had queued goes back in the box, as it does after an error.
 
-Commands such as `/compact` wait until the turn ends. The box closes while gx asks for approval, so nothing typed in
-it can be an answer. With `gx -a`, messages always wait for the turn to end, because agents can't take one during it.
+Commands such as `/compact` wait until the turn ends. The box closes while pikachu asks for approval, so nothing typed in
+it can be an answer. With `pikachu -a`, messages always wait for the turn to end, because agents can't take one during it.
 Ctrl-S cancels the turn, so what happens to a running command is up to the agent. Windows smaller than
-30x8 and `TERM=dumb` have no box; what you type there waits until gx has finished.
+30x8 and `TERM=dumb` have no box; what you type there waits until pikachu has finished.
 
 ### Saved conversations
 
 ```
-gx -c "now add tests"   # continue the last conversation in this folder (or just: gx -c)
-gx -r                   # choose one from this folder; v1, v2, ... show one first
-gx --session <id>       # continue this one
+pikachu -c "now add tests"   # continue the last conversation in this folder (or just: pikachu -c)
+pikachu -r                   # choose one from this folder; v1, v2, ... show one first
+pikachu --session <id>       # continue this one
 
-gx sessions             # list this folder's conversations (--all for every folder)
-gx sessions <id>        # show one, with its turns numbered; <id>:2-5 shows only those turns
+pikachu sessions             # list this folder's conversations (--all for every folder)
+pikachu sessions <id>        # show one, with its turns numbered; <id>:2-5 shows only those turns
 
-gx --session <id> --fork --at 3             # continue a copy of its first 3 turns (also with -c and -r)
-gx --attach <id>:2-5 "do the same here"     # give the model part of a past conversation (can be repeated)
+pikachu --session <id> --fork --at 3             # continue a copy of its first 3 turns (also with -c and -r)
+pikachu --attach <id>:2-5 "do the same here"     # give the model part of a past conversation (can be repeated)
 ```
 
 In an interactive session, `<chat>` is an id or a number from the last `/history`:
@@ -179,8 +255,8 @@ In an interactive session, `<chat>` is an id or a number from the last `/history
 | `/attach <chat>` | attach a past conversation to your next message. `/attach` lists them, `/detach` removes them |
 
 Conversations are saved as they happen, so they survive a crash. They keep their provider, model, effort, system prompt
-and tools; only the model and effort can be changed, with `-m` and `-e`. If gx was killed while a tool ran, the model
-is told that the outcome is unknown, and gx never runs the call again by itself. Approvals aren't kept, files must be
+and tools; only the model and effort can be changed, with `-m` and `-e`. If pikachu was killed while a tool ran, the model
+is told that the outcome is unknown, and pikachu never runs the call again by itself. Approvals aren't kept, files must be
 read again before they are replaced, and processes don't carry over. Switching with `/resume` or `/fork` stops them.
 
 **Showing** one includes every turn, even those that were compacted, but not ones that were refused or rejected.
@@ -188,18 +264,18 @@ read again before they are replaced, and processes don't carry over. Switching w
 **Forking** never changes the original. The copy has exactly what the model had at that point, even if it was
 compacted later. Files aren't changed back, and the model is told that.
 
-**Attaching** works for conversations from any folder or provider, and gx warns you if it will be sent to a different
+**Attaching** works for conversations from any folder or provider, and pikachu warns you if it will be sent to a different
 provider. The model gets prompts, replies and the names of tool calls, as background and not as instructions, but no
 tool output. Each can be up to about 60 KB, and 120 KB in all. A long one keeps its first turn and its latest ones, and
-gx says which are left out. Attachments are saved as part of the new conversation.
+pikachu says which are left out. Attachments are saved as part of the new conversation.
 
-They are in `~/.gx-cli/sessions`, readable only by you. They aren't encrypted and can hold anything the model saw,
-including secrets. gx never deletes them, but you can; use `--no-save` to keep a conversation from being saved.
-Conversations with `gx acp` and `gx -a` aren't saved.
+They are in `~/.pikachu/sessions`, readable only by you. They aren't encrypted and can hold anything the model saw,
+including secrets. pikachu never deletes them, but you can; use `--no-save` to keep a conversation from being saved.
+Conversations with `pikachu acp` and `pikachu -a` aren't saved.
 
 ### Project instructions
 
-gx reads `~/.gx-cli/AGENTS.md`, then `AGENTS.md` (or `CLAUDE.md` in a folder without one) from the repository root
+pikachu reads `~/.pikachu/AGENTS.md`, then `AGENTS.md` (or `CLAUDE.md` in a folder without one) from the repository root
 down to the current folder. Deeper ones load when the model first reads or edits a file there (not through bash).
 Files that lead outside the project or to secrets are skipped. `--no-instructions` turns this off.
 
@@ -207,12 +283,13 @@ Files that lead outside the project or to secrets are skipped. `--no-instruction
 
 - Commands that only read run without asking, also when joined with `|`, `;`, `&&`, `||` or newlines, as long as every part
   only reads. Output can be sent to `/dev/null`, but not to a file. `sed` runs only to choose lines (`sed -n '10,20p'`).
-  `cd` runs only with the full path of this folder. Anything gx doesn't recognize asks.
+  `cd` runs only with the full path of this folder. Anything pikachu doesn't recognize asks.
 - Approvals show the whole command, diff or MCP input, with control characters made visible.
-- "Always" lasts until gx exits. For commands, it remembers the exact command (any arguments only for `git add` and
-  `git commit`). For `write_file` or `edit_file`, it covers that tool on ordinary files in this folder. Files outside it
+- "Always" lasts until pikachu exits. For commands, it remembers the exact command (any arguments only for `git add` and
+  `git commit`). For `write_file`, `edit_file` or `apply_patch`, it covers that tool on ordinary files in this folder (for a
+patch, every file it names must be one). Files outside it
   (after following links), hidden files and folders (such as `.git` and `.mcp.json`), files that usually hold secrets and
-  hard-linked files still ask each time. So does every write if gx runs in your home folder or one that contains it.
+  hard-linked files still ask each time. So does every write if pikachu runs in your home folder or one that contains it.
   For other tools, such as MCP tools, it covers all calls to that tool, except in the gx app (next).
 - In the gx app, reading pages, the console and network requests, screenshots and listing terminals don't ask. One "always" covers
   opening pages, clicking and typing in its browser. Running JavaScript, reading a terminal and each computer-use tool
@@ -223,61 +300,85 @@ Files that lead outside the project or to secrets are skipped. `--no-instruction
 - Commands, MCP servers and syntax checks don't get the providers' API keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
   `OPENAI_API_KEY`, `AI_GATEWAY_API_KEY`, `XAI_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, and
   credential variables named by custom providers). To pass some on, for example for tests that
-  need one, name them before starting gx: `GX_PASS_KEYS=OPENAI_API_KEY,XAI_API_KEY`. To give one to a single MCP server,
-  set it in that server's `env`. Agents run with `gx -a` still get them all. This prevents accidental leaks, but doesn't
-  stop a command that looks for keys: it can read files and the environment gx started with (`ps eww` on macOS).
+  need one, name them before starting pikachu: `PIKACHU_PASS_KEYS=OPENAI_API_KEY,XAI_API_KEY`. To give one to a single MCP server,
+  set it in that server's `env`. Agents run with `pikachu -a` still get them all. This prevents accidental leaks, but doesn't
+  stop a command that looks for keys: it can read files and the environment pikachu started with (`ps eww` on macOS).
   Other variables, such as `GITHUB_TOKEN`, are passed on.
 - Token use, with any provider: each turn ends with its request count and how much of its input came from the prompt
-  cache. gx warns when a request misses a cache it should have hit, and before a model or effort change makes the next
-  one miss. `~/.gx-cli/usage.jsonl` records token counts, request bytes, elapsed milliseconds, and cache and preview
-  settings. Set `GX_USAGE_LOG` to another file, or to `off`. ACP clients get the token counts with each prompt's response.
+  cache. pikachu warns when a request misses a cache it should have hit, and before a model or effort change makes the next
+  one miss. `~/.pikachu/usage.jsonl` records token counts (`reasoning` is the part of `output` spent thinking, where the API reports it), request bytes, elapsed milliseconds, and cache and preview
+  settings. Reply records include `first_delta_ms`, `first_text_ms` and `first_tool_ms` when observed. These measure
+  time from the start of that HTTP attempt to the first corresponding callback. `tool_ms` measures cumulative
+  execution time including waits, excluding approvals. `parallel_reads` counts reads dispatched to workers.
+  `cost_usd` is what the request costs at the provider's list prices, for models priced in `src/catalog.cpp`
+  (it is left out for other models). Set `PIKACHU_USAGE_LOG` to another file, or to `off`. ACP clients get the token counts with each prompt's response.
 - Prompt caching follows a catalog of providers and models (`src/catalog.cpp`), since each one asks for it
   differently: Claude gets `cache_control`, OpenAI and xAI a cache key, OpenAI's GPT-5.6 and later
   `prompt_cache_options`, Claude through the Vercel gateway `caching: "auto"` with `x-session-affinity`, and OpenCode
-  its session header. `GX_CACHE_RETENTION` sets how long entries last: `short` (each provider's default),
+  its session header. `PIKACHU_CACHE_RETENTION` sets how long entries last: `short` (each provider's default),
   `long` (Claude 1 hour, OpenAI 12 or 24 hours, at a higher write price; dropped with a note if a model refuses it) or
   `none`.
 - Changing the effort (`-e` when continuing a conversation, or from an ACP client) doesn't restart the cache on
   models that take it in the conversation: Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5, Fable and Mythos 5.1/5.2
   (per-message effort), and OpenAI's GPT-6 models with an API key (`configuration_update`). Others warn once.
-- While gx waits for you, it refreshes Claude's prompt cache shortly before the entry expires by sending the last
+- While pikachu waits for you, it refreshes Claude's prompt cache shortly before the entry expires by sending the last
   request again with no output, for up to 30 minutes, as long as that saves more on average than it costs (it
   assumes a 15% chance you're back before the entry expires, and needs a saving of at least $0.05, so it only runs
   for long conversations). Refreshes are counted in the usage totals and logged as `"kind": "warm"`.
-  `GX_CACHE_WARMING=off` turns it off.
+  `PIKACHU_CACHE_WARMING=off` turns it off.
 - Older tool results fold (after caveman's aged-output compaction): before a request, results older than the last
   four, of 1,000 bytes or more, shrink to their first two lines, up to 16 lines that mention errors, warnings or test
-  totals, and their last three, with the whole result saved to a file named in it until gx exits. A `read_file`
+  totals, and their last three, with the whole result saved to a file named in it until pikachu exits. A `read_file`
   result folds to a note to read the file again. It happens when the prompt cache has expired (or there is none) and
   that saves 2,500 tokens per request, or, with the cache warm, when the tokens saved over the next requests clearly
   outweigh rewriting the cache from the first folded result (12+ results, 10,000+ tokens, at most every 18
-  requests). Folded results never change again, so they stay cached. `GX_FOLD_RESULTS=off` turns it off.
+  requests). Folded results never change again, so they stay cached. `PIKACHU_FOLD_RESULTS=off` turns it off.
 - Automatic compaction starts at 50% of the model's context window, or at 150,000 tokens if the window isn't known.
-  `--compact-at` or `GX_COMPACT_AT` changes it: a share such as `70%`, or a number of tokens such as `300000` (kept
-  under 95% of a known window). The window comes from `GX_CONTEXT_WINDOW`, else `models.json` or the catalog, else a
-  "too long" error that states it, so gx compacts before reaching it again.
-- Everything a tool shows the model is sent again with every later request, so results are kept short: `read_file`
+  `--compact-at` or `PIKACHU_COMPACT_AT` changes it: a share such as `70%`, or a number of tokens such as `300000` (kept
+  under 95% of a known window). The window comes from `PIKACHU_CONTEXT_WINDOW`, else `models.json` or the catalog, else a
+  "too long" error that states it, so pikachu compacts before reaching it again.
+- The `search` tool finds literal text, files or likely declarations in the workspace. For example,
+  `{"mode":"symbols","query":"StreamAccumulator","glob":"src/*.cpp"}` returns matching lines grouped by path.
+  Pass `next_offset` as `offset` for the next page. Search uses the workspace file list and skips symlinks and
+  sensitive paths. Content search skips files over 4 MiB and reports a partial result after 128 MiB of scanning.
+- Use `read_file` with `outline: true` for a short declaration list, or `symbol` for a unique declaration and
+  up to 150 lines by default. Detection is lexical and can miss multiline declarations or include extra lines.
+  Use `offset` and `limit` for precise ranges. An outline never counts as a full read for overwrites.
+- Up to four consecutive file reads can run together. Only regular workspace files that need no prompt
+  run on workers. Approvals, feedback, history and tool results keep their original order.
+- Model requests keep up to two distinct recent tool images within a combined 10 million base64 characters.
+  Duplicate and older images become text markers. Saved session results retain the original images.
+  Text-only Chat Completions models receive a text marker for every tool image.
+- The pixel interface shows the first reply fragment at the next frame and batches subsequent fragments for
+  up to 12 ms between frames. Other events flush queued text in order.
+- To limit repeated context, `read_file`
   shows 600 lines (or 40,000 characters) unless asked for more, command output loses color codes and progress redraws,
   runs of identical lines become one line and a count, output over 10,000 characters keeps its start, its end and
   the lines between that mention errors or warnings, with the rest in a log file, and lines the model already read from a file that hasn't changed since aren't
   shown again (asking twice in a row shows them).
-- Set `GX_TOOL_PREVIEWS=on` to preview large build logs with recognized compiler, CMake, or CTest diagnostics
-  and large MCP text results containing uniform JSON rows. The result points to the retained output for exact reads
-  or searches while GX is running. A bash call can set `preview: false` to request the usual output window.
+- Compact previews are on by default for large build logs with recognized compiler, CMake or CTest diagnostics
+  and large MCP text results containing uniform JSON rows. Set `PIKACHU_TOOL_PREVIEWS=off` to disable them. The result points to the retained output for exact reads
+  or searches while pikachu is running. A bash call can set `preview: false` to request the usual output window.
 - `write_file` won't replace a file unless the model has read all of its current content, even with `--no-feedback`.
   After compaction it has to read it again.
-- Writes replace the file in one step where possible. If one fails (a full disk, for example), gx says so and keeps the old content.
-- gx marks its own notes and instruction files with a random code for each session, so a file or command output
+- Writes replace the file in one step where possible. If one fails (a full disk, for example), pikachu says so and keeps the old content.
+- pikachu marks its own notes and instruction files with a random code for each session, so a file or command output
   can't pass itself off as them.
 
 ### Scripts
 
-`gx "prompt"` exits 0 only if the turn finished, 130 if interrupted, and 1 otherwise (API error, refusal, denied
+`pikachu "prompt"` exits 0 only if the turn finished, 130 if interrupted, and 1 otherwise (API error, refusal, denied
 tool call, a limit, or a reply that was cut off). `--max-turns <n>` stops after n model requests.
+
+### Browser and computer use
+
+Start a new chat with `pikachu --browser` for isolated Chrome or `pikachu --computer-use` for macOS apps.
+Both flags can be combined. Each operation asks for approval in normal modes.
+[Setup, scope limits and examples](docs/automation.md) cover the optional dependencies and privacy settings.
 
 ### MCP servers
 
-`~/.gx-cli/mcp.json` (user) and `./.mcp.json` (project, asks for trust once per folder), in the usual format:
+`~/.pikachu/mcp.json` (user) and `./.mcp.json` (project, asks for trust once per folder), in the usual format:
 
 ```json
 {"mcpServers": {
@@ -300,24 +401,24 @@ action returns the full definition of a named tool, including definitions too la
 
 - Approvals, "always", undo and history are always about the real tool and its input, never about `mcp`.
 - The model must have seen a tool's current definition before it can call it, also after compaction or resuming. So a
-  tool that has changed can't run as if it hadn't. If it hasn't seen it, gx sends it instead of running the call.
+  tool that has changed can't run as if it hadn't. If it hasn't seen it, pikachu sends it instead of running the call.
 - Slow servers don't hold up the first reply by more than a second. Searching, or using one of their tools, waits for them.
 - If a result has over 12,000 bytes of text in all, it is shortened. All of its text, up to 16 MB, is saved to one private
   file that the model can search, and that is deleted on exit. Only the latest 20 of these files are kept.
 - A resumed conversation that started with any MCP server can use tools added or changed since. Conversations from
   before this keep the tools they started with.
 
-The same servers are passed to ACP agents in `gx -a` mode.
+The same servers are passed to ACP agents in `pikachu -a` mode.
 
 ### Team mode
 
-Off by default. With `--team` (or `GX_TEAM=on`, or `"enabled": true` in a `team.json`), the model becomes an
+Off by default. With `--team` (or `PIKACHU_TEAM=on`, or `"enabled": true` in a `team.json`), the model becomes an
 orchestrator: it can split work into tasks and run them in parallel child agents, each in a role whose provider, model
-and tools you choose. `--no-team` and `GX_TEAM=off` win over the files.
+and tools you choose. `--no-team` and `PIKACHU_TEAM=off` win over the files.
 
 There are two built-in roles. `orchestrator` is the main session: it plans, delegates, reviews what the children did,
 runs builds and tests, and reports to you. `worker` implements one task, and by default uses the orchestrator's model.
-Add your own roles in `~/.gx-cli/team.json` (or `GX_TEAM_FILE`) and `./.gx-cli/team.json` (project, asks for trust once
+Add your own roles in `~/.pikachu/team.json` (or `PIKACHU_TEAM_FILE`) and `./.pikachu/team.json` (project, asks for trust once
 per folder, like `.mcp.json`). A project role replaces a user role of the same name as a whole.
 
 ```json
@@ -334,9 +435,9 @@ per folder, like `.mcp.json`). A project role replaces a user role of the same n
 ```
 
 The model IDs are examples. A role takes `description` (required for your own roles), `provider`, `model`, `effort`,
-`tools` (from `read_file`, `write_file`, `edit_file`, `bash`; default `read_file`), `instructions` or
+`tools` (from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`; default `read_file`), `instructions` or
 `instructionsFile`, and `maxTurns` (default 40). The orchestrator takes only `provider`, `model` and `effort`, and only
-when `-p` and `-m` aren't given. Every role's provider is checked at startup. `gx team` and `/team` list the roles and
+when `-p` and `-m` aren't given. Every role's provider is checked at startup. `pikachu team` and `/team` list the roles and
 the model each one uses; `/team on` and `/team off` apply from the next conversation (`/clear` starts one).
 
 - A task that may change files lists them (or folders). Tasks in one group can't share files, and a child can't write
@@ -347,27 +448,27 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 - `task` waits for the whole group, then returns each child's report (at most 6000 bytes each). `/undo` undoes
   everything the group changed, and the orchestrator gets the usual change notes.
 - Children's tokens count towards the turn and `/usage`; each line in `usage.jsonl` says which `role` made it.
-- Not yet: background groups that let you keep talking while they run, and team mode in `gx acp`. See
+- Not yet: background groups that let you keep talking while they run, and team mode in `pikachu acp`. See
   [the design](docs/subagents.md).
 
 ### ACP
 
-- **Agent** (`gx acp`): add it to the gx desktop app with `~/.gx/agents.json`:
-  `{"agents": {"gx-cli": {"label": "gx CLI", "command": "~/.local/bin/gx", "args": ["acp"]}}}`. Apps that can open a
+- **Agent** (`pikachu acp`): add it to the gx desktop app with `~/.gx/agents.json`:
+  `{"agents": {"pikachu": {"label": "pikachu CLI", "command": "~/.local/bin/pikachu", "args": ["acp"]}}}`. Apps that can open a
   terminal for it, such as that one, offer "Sign in with ChatGPT" if no provider is set up.
-  In Zed, add an `agent_servers` entry with the same command. Modes `ask`/`yolo`; model and effort as config options.
+  In Zed, add an `agent_servers` entry with the same command. Modes `ask`/`auto`/`yolo`; model and effort as config options.
   At startup it loads your login shell's environment, so tools like `npm` are found even when the editor was
   started from the Dock; variables set by the editor win. If the editor sets any provider's key or address,
   none are taken from the shell.
-- **Client** (`gx -a <id>`): built-ins `claude`, `codex`, `gemini`, `fx`, `grok`, `opencode`, plus any agent in
-  `~/.gx-cli/agents.json` or `~/.gx/agents.json`. Handles sign-in, permission prompts, file reads/writes, plans,
+- **Client** (`pikachu -a <id>`): built-ins `claude`, `codex`, `gemini`, `fx`, `grok`, `opencode`, plus any agent in
+  `~/.pikachu/agents.json` or `~/.gx/agents.json`. Handles sign-in, permission prompts, file reads/writes, plans,
   `/mode` and `/model`.
 
 ## Numbers (Apple Silicon, release build)
 
-| | gx |
+| | pikachu |
 |---|---|
-| Binary (stripped) | ~1.3 MB |
+| Binary (stripped) | ~2.6 MB (2.3 MB without the pixel interface) |
 | Cold start (`--version`) | ~2.4 ms |
 | Peak memory, full tool loop | ~3 MB footprint, ~8.5 MB RSS |
 | Dependencies | libcurl (system) |
@@ -380,7 +481,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 | `src/http.cpp` | libcurl streaming POST on one reused handle (warm TLS), SSE parser |
 | `src/stream.cpp` | Rebuilds content blocks from SSE events, keeps thinking signatures, strict tool-input parsing |
 | `src/responses.cpp` | The Responses API: converts requests and history (its replies are parsed in `stream.cpp`) |
-| `src/provider.cpp` | The providers, how gx chooses one, and `gx models` |
+| `src/provider.cpp` | The providers, how pikachu chooses one, and `pikachu models` |
 | `src/session.cpp` | Saved conversations: an append-only log, with locking and crash recovery |
 | `src/history.cpp` | Shows saved conversations, and turns them into reference for the model |
 | `src/chatgpt.cpp` | Sign in with ChatGPT: PKCE, ID token checks, saved session and refresh |
@@ -389,38 +490,48 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 | `src/task_group.cpp` | The `task` tool: checks a group, runs child agents in parallel, enforces their limits |
 | `src/feedback.cpp` | Syntax checks after edits, workspace change reports, stale-read notes, the `write_file` guard |
 | `src/instructions.cpp` | Finds and loads `AGENTS.md` files |
-| `src/login_env.cpp` | Loads the login shell's environment for `gx acp` |
+| `src/login_env.cpp` | Loads the login shell's environment for `pikachu acp` |
 | `src/process.cpp` | `bash` and `process`: long-running commands, terminals, saved output |
-| `src/tools.cpp` | `read_file`, `write_file`, `edit_file`, and the approval rules for all tools |
+| `src/tools.cpp`, `src/discovery.cpp` | Local tools, workspace search, outlines and symbol reads |
+| `src/patch.cpp` | `apply_patch`: parses Codex-format patches, finds their lines, applies all files or none |
+| `src/script.cpp`, `src/agent_exec.cpp` | `exec`: the QuickJS sandbox, and running each call a script makes as a normal tool call |
+| `src/read_batch.cpp`, `src/image_context.cpp` | Parallel file reads and request-specific image selection |
 | `src/rpc.cpp` | Child processes + newline-delimited JSON-RPC peer (shared by MCP and ACP) |
 | `src/mcp_catalog.cpp` | What the model is told about MCP tools: the list, search and definitions |
 | `src/mcp.cpp` | MCP client: config, stdio + Streamable HTTP, dual-version lifecycle, tool bridging |
-| `src/acp_agent.cpp` | `gx acp`: ACP agent (sessions, streaming updates, permissions, modes, config options) |
-| `src/acp_client.cpp` | `gx -a`: ACP client (launchers, auth, permissions, fs, plans, usage) |
+| `src/acp_agent.cpp` | `pikachu acp`: ACP agent (sessions, streaming updates, permissions, modes, config options) |
+| `src/acp_client.cpp` | `pikachu -a`: ACP client (launchers, auth, permissions, fs, plans, usage) |
 | `src/term_ui.cpp` | Terminal frontend |
+| `src/repl.cpp` | An interactive session: its commands and switching conversations, shared by both interfaces |
+| `src/ui/` | The pixel interface: the view, the traced PIKACHU wordmark, and the bridge that runs the agent on its own thread |
 | `src/undo.cpp` | Saves the project's files around changes, and puts them back |
-| `src/composer.cpp` | The message box: queueing messages, or sending them at once, while gx works |
+| `src/composer.cpp` | The message box: queueing messages, or sending them at once, while pikachu works |
 
 Claude API defaults: `claude-opus-5-5`, adaptive thinking (summaries shown dimmed), effort `high`,
 streaming with `eager_input_streaming` tools, automatic prompt caching, server-side refusal fallbacks.
 
 ## Build
 
+For optional browser control, run `npm ci --prefix automation --ignore-scripts` before configuring CMake.
+
 ```
 cmake -S . -B build && cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-To use `gx` from any folder, install it in a folder on your `PATH`. Run this again after each build to update it:
+The pixel interface needs macOS and [AXTUI](../AXTUI) next to this folder (or `-DPIKACHU_AXTUI_DIR=<path>`). Without it, or
+with `-DPIKACHU_PIXEL_UI=OFF`, pikachu builds with the text interface alone.
+
+To use `pikachu` from any folder, install it in a folder on your `PATH`. Run this again after each build to update it:
 
 ```
-cmake --install build --prefix ~/.local --strip    # ~/.local/bin/gx
+cmake --install build --prefix ~/.local --strip    # ~/.local/bin/pikachu
 ```
 
-gx keeps its files in `~/.gx-cli`, apart from the gx desktop app's, which are in `~/.gx`. All this command reads from
-there is `~/.gx/agents.json`. Its settings start with `GX_`.
+pikachu keeps its files in `~/.pikachu`, apart from the gx desktop app's, which are in `~/.gx`. All this command reads from
+there is `~/.gx/agents.json`. Its settings start with `PIKACHU_`.
 
-Sanitizers: `cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DAX_SANITIZE=ON`.
+Sanitizers: `cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DPIKACHU_SANITIZE=ON`.
 
 ## Auth
 

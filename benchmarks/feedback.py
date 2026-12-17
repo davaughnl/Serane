@@ -40,8 +40,8 @@ def evaluate(args, task, repeat, feedback):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content)
         usage = root / "usage.jsonl"
-        env = {**os.environ, "GX_USAGE_LOG": str(usage), "GX_CACHE_WARMING": "off"}
-        command = [args.gx, "-y", "--no-save", "--no-undo", "--no-mcp", "--no-instructions",
+        env = {**os.environ, "PIKACHU_USAGE_LOG": str(usage), "PIKACHU_CACHE_WARMING": "off"}
+        command = [args.pikachu, "-y", "--no-save", "--no-undo", "--no-mcp", "--no-instructions",
                    "--max-turns", str(args.max_turns), "-p", args.provider]
         if args.model:
             command += ["-m", args.model]
@@ -65,11 +65,16 @@ def evaluate(args, task, repeat, feedback):
             except subprocess.TimeoutExpired:
                 checks.append(False)
         rows = [json.loads(line) for line in usage.read_text().splitlines()] if usage.exists() else []
-        totals = {key: sum(row.get(key, 0) for row in rows) for key in ("input", "output", "cache_read", "cache_write")}
+        totals = {key: sum(row.get(key, 0) for row in rows) for key in ("input", "output", "reasoning", "cache_read", "cache_write")}
         return {"task": task["id"], "repeat": repeat, "feedback": feedback, "provider": args.provider,
                 "model": args.model, "exit_code": code, "timed_out": timed_out,
                 "success": code == 0 and all(checks), "checks": checks, "seconds": elapsed,
                 "requests": len(rows),
+                "request_bytes": sum(r.get("request_bytes", 0) for r in rows),
+                "parallel_reads": max((r.get("parallel_reads", 0) for r in rows), default=0),
+                "tool_ms": max((r.get("tool_ms", 0) for r in rows), default=0),
+                **{key: [r[key] for r in rows if key in r]
+                   for key in ("first_delta_ms", "first_text_ms", "first_tool_ms")},
                 "tool_calls": max((r.get("tool_executions", 0) for r in rows), default=0),
                 "tool_attempts": max((r.get("tool_attempts", 0) for r in rows), default=0), **totals,
                 "feedback_ms": max((r.get("feedback_ms", 0) for r in rows), default=0),
@@ -80,7 +85,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=pathlib.Path)
     parser.add_argument("--execute", action="store_true", help="send live model requests and execute fixture verifiers")
-    parser.add_argument("--gx", default=shutil.which("gx"))
+    parser.add_argument("--pikachu", default=shutil.which("pikachu"))
     parser.add_argument("--provider")
     parser.add_argument("--model")
     parser.add_argument("--runs", type=int, default=3)
@@ -97,9 +102,9 @@ def main():
                       "execute": args.execute, "tasks": [task["id"] for task in manifest]}), flush=True)
     if not args.execute:
         return
-    if not args.gx or not args.provider:
-        parser.error("--execute requires --gx and --provider")
-    args.gx = str(pathlib.Path(args.gx).resolve())
+    if not args.pikachu or not args.provider:
+        parser.error("--execute requires --pikachu and --provider")
+    args.pikachu = str(pathlib.Path(args.pikachu).resolve())
     # Exclusive creation prevents an accidental rerun from overwriting earlier measurements.
     with args.output.open("x") as output:
         for task, repeat, feedback in jobs:
