@@ -1,4 +1,10 @@
-# Feedback evaluation
+# Benchmarks
+
+- [Harness comparison](harnesses/README.md): Pikachu, Codex, Pi, opencode and fx on the same task and model, with raw logs and charts.
+- [Launch numbers](launch-numbers.md): binary size, memory and startup time.
+- Feedback evaluation, below.
+
+## Feedback evaluation
 
 `feedback.py` runs paired fresh workspaces with feedback on and off, alternating their order using a fixed seed.
 Fixtures and independent verifier commands are in a JSON manifest. The included three tasks are smoke examples;

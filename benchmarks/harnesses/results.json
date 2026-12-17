@@ -1,0 +1,175 @@
+{
+  "rates_per_million": {
+    "uncached": 8.0,
+    "cached": 0.4,
+    "output": 40.0
+  },
+  "runs": [
+    {
+      "id": "codex",
+      "label": "Codex",
+      "harness": "codex",
+      "minutes": 7.9,
+      "agents": 1,
+      "requests": 27,
+      "input": 1301306,
+      "uncached": 54061,
+      "cached": 1247245,
+      "output": 18249,
+      "reasoning": 459,
+      "max_context": 65072,
+      "output_bytes": 53292,
+      "per_agent": null,
+      "cost": 1.6613,
+      "cached_share": 0.9584563507737611
+    },
+    {
+      "id": "pikachu",
+      "label": "Pikachu",
+      "harness": "pikachu",
+      "minutes": 9.88,
+      "agents": 1,
+      "requests": 23,
+      "input": 639546,
+      "uncached": 48794,
+      "cached": 590752,
+      "output": 23396,
+      "reasoning": 876,
+      "max_context": 48728,
+      "output_bytes": 63190,
+      "per_agent": null,
+      "cost": 1.5625,
+      "cached_share": 0.9237052534141407,
+      "logged_cost": 1.5625
+    },
+    {
+      "id": "pikachu-run1",
+      "label": "Pikachu, run 1",
+      "harness": "pikachu",
+      "minutes": 15.83,
+      "agents": 1,
+      "requests": 59,
+      "input": 1903163,
+      "uncached": 51637,
+      "cached": 1851526,
+      "output": 26888,
+      "reasoning": 0,
+      "max_context": 51463,
+      "output_bytes": null,
+      "per_agent": null,
+      "cost": 2.2292,
+      "cached_share": 0.9728677995526395,
+      "logged_cost": 2.2292
+    },
+    {
+      "id": "pikachu-run2",
+      "label": "Pikachu, run 2",
+      "harness": "pikachu",
+      "minutes": 12.37,
+      "agents": 1,
+      "requests": 38,
+      "input": 1182528,
+      "uncached": 54015,
+      "cached": 1128513,
+      "output": 25755,
+      "reasoning": 0,
+      "max_context": 53904,
+      "output_bytes": null,
+      "per_agent": null,
+      "cost": 1.9137,
+      "cached_share": 0.9543224346484819,
+      "logged_cost": 1.9137
+    },
+    {
+      "id": "pi",
+      "label": "Pi",
+      "harness": "pi",
+      "minutes": 11.95,
+      "agents": 1,
+      "requests": 39,
+      "input": 1357553,
+      "uncached": 54944,
+      "cached": 1302609,
+      "output": 25379,
+      "reasoning": 1433,
+      "max_context": 54830,
+      "output_bytes": 79231,
+      "per_agent": null,
+      "cost": 1.9758,
+      "cached_share": 0.9595271786810533,
+      "logged_cost": 1.9758
+    },
+    {
+      "id": "opencode",
+      "label": "opencode",
+      "harness": "opencode",
+      "minutes": 12.99,
+      "agents": 1,
+      "requests": 34,
+      "input": 1827296,
+      "uncached": 69146,
+      "cached": 1758150,
+      "output": 29438,
+      "reasoning": 1430,
+      "max_context": 79402,
+      "output_bytes": 76944,
+      "per_agent": null,
+      "cost": 2.4339,
+      "cached_share": 0.9621593874227273
+    },
+    {
+      "id": "fx",
+      "label": "fx",
+      "harness": "fx",
+      "minutes": 10.77,
+      "agents": 6,
+      "requests": 107,
+      "input": 2915108,
+      "uncached": 2915108,
+      "cached": 0,
+      "output": 43536,
+      "reasoning": 0,
+      "max_context": 79548,
+      "output_bytes": 88850,
+      "per_agent": {
+        "verification 7kOc9Z8retM3": {
+          "requests": 18,
+          "input": 431007,
+          "output": 6586
+        },
+        "sdk WXUKJYFaP_14": {
+          "requests": 5,
+          "input": 35145,
+          "output": 829
+        },
+        "sdk XdKP0XCei8-3": {
+          "requests": 11,
+          "input": 105804,
+          "output": 1869
+        },
+        "tools o_isafRuRtgu": {
+          "requests": 18,
+          "input": 288320,
+          "output": 5324
+        },
+        "sdk u4hym13v07qv": {
+          "requests": 21,
+          "input": 458947,
+          "output": 7093
+        },
+        "root yhR7-0Zzgs9A": {
+          "requests": 34,
+          "input": 1595885,
+          "output": 21835
+        }
+      },
+      "cost": 3.9939,
+      "cached_share_assumed": 0.951,
+      "cost_range": [
+        2.9075,
+        5.123
+      ],
+      "cost_estimated": true
+    }
+  ]
+}
