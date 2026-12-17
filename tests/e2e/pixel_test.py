@@ -184,16 +184,18 @@ def main():
         until(lambda: b"\xe2\x80\xba" in plain.raw, "plain prompt", pump=plain.pump)
         plain.send("/model\r")
         until(lambda: b"Select model" in plain.raw, "plain model picker", pump=plain.pump)
-        plain.send("\x1b[B\r")
+        # The picker starts on the current model, which the session above already set to "second", so choose
+        # by number rather than by moving from wherever the cursor starts.
+        plain.send("2")
         until(lambda: b"model set to second" in plain.raw, "plain model selection", pump=plain.pump)
         plain.send("/effort\r")
         until(lambda: b"Reasoning effort" in plain.raw, "plain reasoning picker", pump=plain.pump)
-        plain.send("\x1b[A\x1b[A\r")
+        plain.send("2")  # default, low, ...
         until(lambda: b"effort set to low" in plain.raw, "plain reasoning selection", pump=plain.pump)
         plain.send("plain prompt\r")
         until(lambda: len(api.bodies) >= 5, "plain request", pump=plain.pump)
         check(api.bodies[-1]["model"] == "second" and api.bodies[-1]["output_config"]["effort"] == "low",
-              "plain terminal arrow selections apply", str(api.bodies[-1])[:400])
+              "plain terminal picker selections apply", str(api.bodies[-1])[:400])
         plain.send("/exit\r")
         until(plain.exited, "plain interface exit", pump=plain.pump)
 
