@@ -1,4 +1,5 @@
 #include "completions.hpp"
+#include "image_context.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -27,7 +28,7 @@ Value user_content(Array parts) {
   std::string text;
   for (const auto& p : parts) {
     images = images || p["type"].as_str() != "text";
-    if (!text.empty()) text += "\n\n";  // gx's notes and instructions are separate blocks before the user's text
+    if (!text.empty()) text += "\n\n";  // pikachu's notes and instructions are separate blocks before the user's text
     text += p["text"].as_str();
   }
   return images ? Value(std::move(parts)) : Value(text);
@@ -72,6 +73,10 @@ void append_message(const Value& message, const CompletionsRequest& req, Array& 
       for (const Value& part : block["content"].items()) {
         if (!text.empty()) text += '\n';
         if (part["type"].as_str() == "image") {
+          if (!req.images) {
+            text += "[Image omitted: this model accepts text only. Use a text observation instead.]";
+            continue;
+          }
           text += "[image: in the message after the results]";
           parts.push_back(text_part("Image returned by tool call " + id + ":"));
           parts.push_back(image_part(part, req.images));
@@ -89,7 +94,8 @@ void append_message(const Value& message, const CompletionsRequest& req, Array& 
 Value completions_body(const CompletionsRequest& req, const std::string& instructions,
                        const Value& tools, const Array& history, size_t count) {
   Array messages{Value(Object{{"role", req.compat.system_role}, {"content", instructions}})};
-  for (size_t i = 0; i < std::min(count, history.size()); ++i) append_message(history[i], req, messages);
+  ImageContext context(history, req.images ? count : 0);
+  for (size_t i = 0; i < std::min(count, history.size()); ++i) append_message(context[i], req, messages);
   if (req.summarize) {
     const Value summary = summary_request();
     messages.push_back(Value(Object{{"role", "user"}, {"content", summary["content"].at(0)["text"]}}));

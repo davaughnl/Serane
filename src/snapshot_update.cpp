@@ -3,6 +3,8 @@
 // returns ok = false, and the caller takes a full snapshot instead.
 #include "workspace.hpp"
 #include "tools.hpp"
+#include "shell_policy.hpp"
+#include "run_process.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -90,7 +92,7 @@ Snapshot update_snapshot(const Snapshot& base, const std::string& cwd, const Wat
   Snapshot snap = base;
   std::set<std::string> asked, dirs;
   for (const std::string& path : touched.paths) {
-    if (path.empty() || path.rfind(".git/", 0) == 0) continue;  // git's own files and gx's sync cookies
+    if (path.empty() || path.rfind(".git/", 0) == 0) continue;  // git's own files and pikachu's sync cookies
     if (cancel && cancel->load()) return {};
     struct stat st {};
     if (lstat((fs::path(cwd) / path).c_str(), &st) != 0) {

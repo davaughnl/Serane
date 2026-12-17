@@ -44,17 +44,17 @@ ModelInfo configured_model_info(const std::string& provider, const std::string& 
 // quarter of its contextWindow, so that a small local model is never asked for more than it can hold.
 // 0 if the model has neither, so the request should keep the API's own default where that is allowed.
 int configured_output_limit(const std::string& provider, const std::string& model, int requested);
-// Startup only, before agent threads: ACP may import GX_MODELS_FILE from the login shell.
+// Startup only, before agent threads: ACP may import PIKACHU_MODELS_FILE from the login shell.
 void reload_providers();
 
-// Applies ~/.gx-cli/models.json (or GX_MODELS_FILE). No workspace settings or executable values.
+// Applies ~/.pikachu/models.json (or PIKACHU_MODELS_FILE). No workspace settings or executable values.
 // Exposed separately so validation can be tested without altering the process-wide registry.
 bool merge_provider_config(std::vector<Provider>& list, const json::Value& config, std::string& error);
 bool load_provider_config(std::vector<Provider>& list, std::string& error);
 
-// Sets up cfg for a provider: `id`, else $GX_PROVIDER, else Anthropic if it has a key, else the only
+// Sets up cfg for a provider: `id`, else $PIKACHU_PROVIDER, else Anthropic if it has a key, else the only
 // one that is signed in. It never guesses between several, since that decides who gets the user's code.
-// An empty `model` means $GX_MODEL or the provider's default.
+// An empty `model` means $PIKACHU_MODEL or the provider's default.
 // Without need_key, a provider with a public model list works without one.
 bool set_provider(Config& cfg, const std::string& id, const std::string& model, std::string& error, bool need_key = true);
 

@@ -18,8 +18,10 @@ namespace ax {
 
 struct Usage {
   int64_t input = 0, output = 0, cache_read = 0, cache_write = 0;
+  int64_t reasoning = 0;  // the part of `output` spent thinking, where the API says; already in `output`
   Usage& operator+=(const Usage& o) {
     input += o.input, output += o.output, cache_read += o.cache_read, cache_write += o.cache_write;
+    reasoning += o.reasoning;
     return *this;
   }
 };
@@ -44,6 +46,7 @@ class StreamAccumulator {
   std::map<size_t, std::string> input_errors;  // tool_use index -> parse error
   std::string stop_reason;
   Usage usage;
+  double completion_seconds = 0;  // server-reported generation time, when supplied
   Usage compaction_usage;  // spent on writing summaries; billed too, but not part of `usage`
   std::string error_type, error_message;  // from an SSE `error` event
   bool got_content = false;
@@ -51,6 +54,10 @@ class StreamAccumulator {
 
  private:
   json::Value* block(size_t i);
+  void invalid(std::string message);
+  void response_item(size_t index, const json::Value& item);
+  std::set<size_t> open_blocks_;
+  std::map<size_t, std::string> emitted_, item_ids_;
   void handle_responses(const std::string& type, const json::Value& ev);
   void finish_responses(const json::Value& response);
   void handle_completions(const json::Value& event);

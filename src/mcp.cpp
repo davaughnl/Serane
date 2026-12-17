@@ -41,7 +41,7 @@ std::string read_text(const fs::path& p) {
 
 std::string ax_dir() {
   const char* home = std::getenv("HOME");
-  return home ? std::string(home) + "/.gx-cli" : ".gx-cli";
+  return home ? std::string(home) + "/.pikachu" : ".pikachu";
 }
 
 // ${VAR} and ${VAR:-default}
@@ -83,7 +83,7 @@ std::string short_hash(const std::string& s) {
 }
 
 Value client_info() {
-  return Value(Object{{"name", "gx"}, {"version", GX_VERSION}});
+  return Value(Object{{"name", "pikachu"}, {"version", PIKACHU_VERSION}});
 }
 
 // MCP content blocks -> Messages API tool_result content blocks.
@@ -408,7 +408,7 @@ bool McpClient::connect(const std::string& cwd, std::string& error, const std::a
       if (m == "ping") peer->respond(*id, Value(Object{}));
       else if (m == "roots/list")
         peer->respond(*id, Value(Object{{"roots", Value(Array{Value(Object{{"uri", root}, {"name", "workspace"}})})}}));
-      else peer->respond_error(*id, -32601, "method not supported by gx: " + m);
+      else peer->respond_error(*id, -32601, "method not supported by pikachu: " + m);
     });
   }
 
@@ -497,7 +497,7 @@ ToolResult McpClient::call(const std::string& tool, const json::Value& args, con
     return {"MCP error" + (r.code ? " " + std::to_string(r.code) : std::string()) + ": " + r.message, true, Value()};
   }
   if (r.result["resultType"].as_str() == "input_required")
-    return {"The MCP server asked for user input, which gx does not support yet.", true, Value()};
+    return {"The MCP server asked for user input, which pikachu does not support yet.", true, Value()};
   if (raw) *raw = r.result;
   std::string plain;
   Value content = convert_content(r.result, plain);

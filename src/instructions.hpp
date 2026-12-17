@@ -32,6 +32,8 @@ class Instructions {
 
  private:
   void load_dirs(const std::string& dir, Loaded& out);  // from the root down to dir
+  // For a file at path; whole if the model just saw or wrote all of it.
+  void load_for(const std::string& path, bool whole, Loaded& out);
 
   std::string cwd_, root_;  // symlinks resolved; root_ is the repository's, or cwd
   bool due_ = true;

@@ -1,6 +1,8 @@
 #include "workspace.hpp"
 #include "tools.hpp"
 #include "digest.hpp"
+#include "run_process.hpp"
+#include "shell_policy.hpp"
 
 #include <sys/stat.h>
 #include <filesystem>
@@ -20,6 +22,14 @@ bool skipped_dir(const std::string& name) {
   return heavy.count(name) || name.rfind("build", 0) == 0 || name.rfind("cmake-build-", 0) == 0;
 }
 
+}
+
+bool in_dependency_dir(const std::string& path) {
+  static const std::set<std::string> kDirs = {"node_modules", "bower_components", ".venv", "venv", "__pycache__",
+                                              "site-packages", ".tox", ".gradle", ".cache", ".git", "Pods",
+                                              "DerivedData", "vendor"};
+  for (const auto& part : fs::path(path).parent_path()) if (kDirs.count(part.string())) return true;
+  return false;
 }
 
 namespace {

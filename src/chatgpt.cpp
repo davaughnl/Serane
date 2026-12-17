@@ -26,6 +26,8 @@
 #include "http.hpp"
 #include "rpc.hpp"
 #include "tools.hpp"
+#include "file_io.hpp"
+#include "run_process.hpp"
 
 namespace ax {
 
@@ -46,7 +48,7 @@ constexpr long kHttpMs = 30000;
 
 // Tests use a local server in place of OpenAI's. Nothing but this machine is accepted.
 std::string test_server() {
-  const char* url = std::getenv("GX_TEST_CHATGPT");
+  const char* url = std::getenv("PIKACHU_TEST_CHATGPT");
   return url && std::strncmp(url, "http://127.0.0.1:", 17) == 0 ? url : "";
 }
 
@@ -124,7 +126,7 @@ bool has_scope(const std::string& scopes, const std::string& scope) {
 // outlive the session, so signing in again doesn't register ax again.
 class Store {
  public:
-  Store() : dir_(expand_home("~/.gx-cli")) {
+  Store() : dir_(expand_home("~/.pikachu")) {
     if (dir_[0] != '/') return;
     mkdir(dir_.c_str(), 0700);
     // Refresh tokens can be used once, so only one ax may use one at a time.
@@ -260,7 +262,7 @@ std::string request_line(int fd) {
 }
 
 void respond(int fd, const char* status, const std::string& text) {
-  const std::string body = "<!doctype html><meta charset=utf-8><title>gx</title><p>" + text;
+  const std::string body = "<!doctype html><meta charset=utf-8><title>pikachu</title><p>" + text;
   const std::string out = std::string("HTTP/1.1 ") + status +
                           "\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: "
                           "no-referrer\r\nConnection: close\r\nContent-Length: " +
@@ -297,7 +299,7 @@ bool wait_for_callback(int server, const std::string& state, Value& params, std:
       }
     }
     const bool ours = got["state"].as_str() == state;
-    if (ours) respond(fd, "200 OK", "You can close this tab and go back to gx.");
+    if (ours) respond(fd, "200 OK", "You can close this tab and go back to pikachu.");
     else respond(fd, "404 Not Found", "Not found.");
     close(fd);
     if (ours) {
@@ -454,7 +456,7 @@ std::string chatgpt_base_url() {
 bool chatgpt_signed_in() {
   std::string text;
   Value v;
-  return current_text(expand_home("~/.gx-cli/chatgpt.json"), text) && json::try_parse(text, v) &&
+  return current_text(expand_home("~/.pikachu/chatgpt.json"), text) && json::try_parse(text, v) &&
          !v["session"]["refresh_token"].as_str().empty();
 }
 
@@ -468,7 +470,7 @@ bool chatgpt_token(std::string& token, std::string& error, const std::string& re
   }
   Value session = store.data["session"];
   if (session["refresh_token"].as_str().empty()) {
-    error = "not signed in to ChatGPT; run `gx login`";
+    error = "not signed in to ChatGPT; run `pikachu login`";
     return false;
   }
   token = session["access_token"].as_str();
@@ -488,7 +490,7 @@ bool chatgpt_token(std::string& token, std::string& error, const std::string& re
         store.data.set("session", Value());
         std::string ignored;
         store.save(ignored);
-        error = "your ChatGPT sign-in has ended; run `gx login` to sign in again";
+        error = "your ChatGPT sign-in has ended; run `pikachu login` to sign in again";
         return false;
       }
     if (left > 0 && rejected.empty()) {  // it still works for now
@@ -502,12 +504,12 @@ bool chatgpt_token(std::string& token, std::string& error, const std::string& re
   store.data.set("session", session);
   // The old refresh token no longer works, so the new one must not be lost.
   if (!store.save(error)) {
-    error = "couldn't save the ChatGPT sign-in (" + error + "); you may need to run `gx login` again";
+    error = "couldn't save the ChatGPT sign-in (" + error + "); you may need to run `pikachu login` again";
     return false;
   }
   token = session["access_token"].as_str();
   if (!has_scope(session["scope"].as_str(), kPlanScope)) {
-    error = "gx is no longer allowed to use your ChatGPT plan; run `gx login` to allow it again";
+    error = "pikachu is no longer allowed to use your ChatGPT plan; run `pikachu login` to allow it again";
     return false;
   }
   return true;
@@ -521,7 +523,7 @@ int chatgpt_login() {
     if (store.data["host_id"].as_str().empty()) {
       store.data.set("host_id", new_host_id());
       if (!store.save(error)) {
-        std::fprintf(stderr, "gx: %s\n", error.c_str());
+        std::fprintf(stderr, "pikachu: %s\n", error.c_str());
         return 1;
       }
     }
@@ -532,7 +534,7 @@ int chatgpt_login() {
   }  // don't hold the lock while the user is in the browser
 
   auto fail = [&](const std::string& why) {
-    std::fprintf(stderr, "gx: couldn't sign in: %s\n", visible(why).c_str());
+    std::fprintf(stderr, "pikachu: couldn't sign in: %s\n", visible(why).c_str());
     return g_cancel.load() ? 130 : 1;
   };
   int port = 0;
@@ -542,7 +544,7 @@ int chatgpt_login() {
   const std::string state = base64url(random_bytes(32)), nonce = base64url(random_bytes(32)),
                     verifier = base64url(random_bytes(48));
   Params params = {{"client_id", first ? kNewClient : client_id}};
-  if (first) params.emplace_back("agent_name_hint", "gx");
+  if (first) params.emplace_back("agent_name_hint", "pikachu");
   params.insert(params.end(), {{"ext_agent_host_id", host_id},
                                {"response_type", "code"},
                                {"redirect_uri", redirect},
@@ -580,7 +582,7 @@ int chatgpt_login() {
             {{"grant_type", "authorization_code"}, {"client_id", client_id}, {"code", back["code"].as_str()},
              {"code_verifier", verifier}, {"redirect_uri", redirect}, {"resource", kResource}},
             reply, code, error)) {
-    if (code == "invalid_client") error += " (to register gx again, delete ~/.gx-cli/chatgpt.json)";
+    if (code == "invalid_client") error += " (to register pikachu again, delete ~/.pikachu/chatgpt.json)";
     return fail(error);
   }
   Value session(Object{});
@@ -619,12 +621,12 @@ int chatgpt_login() {
   std::string ignored;
   if (!allowed) {
     revoke(session["refresh_token"].as_str(), client_id, ignored);
-    return fail("you signed in, but didn't let gx use your ChatGPT plan. Run `gx login` to allow it, or use an API key");
+    return fail("you signed in, but didn't let pikachu use your ChatGPT plan. Run `pikachu login` to allow it, or use an API key");
   }
   const std::string& email = claims["email"].as_str();
   std::printf("Signed in to ChatGPT%s.\n", email.empty() ? "" : (" as " + visible(email)).c_str());
   if (first) std::puts("You're using your ChatGPT plan: requests count towards its limits, not an OpenAI API bill.");
-  std::printf("Manage usage: %s\nTo use it: gx -p chatgpt\n", kUsage);
+  std::printf("Manage usage: %s\nTo use it: pikachu -p chatgpt\n", kUsage);
   return 0;
 }
 
@@ -632,7 +634,7 @@ int chatgpt_logout() {
   std::string error;
   Store store;
   if (!store.locked()) {
-    std::fprintf(stderr, "gx: couldn't lock %s\n", store.path().c_str());
+    std::fprintf(stderr, "pikachu: couldn't lock %s\n", store.path().c_str());
     return 1;
   }
   const std::string token = store.data["session"]["refresh_token"].as_str();
@@ -644,12 +646,12 @@ int chatgpt_logout() {
   std::string why;
   store.data.set("session", Value());
   if (!store.save(why)) {
-    std::fprintf(stderr, "gx: couldn't delete the sign-in: %s\n", why.c_str());
+    std::fprintf(stderr, "pikachu: couldn't delete the sign-in: %s\n", why.c_str());
     return 1;
   }
   std::puts("Signed out of ChatGPT.");
   if (!revoked)
-    std::printf("OpenAI didn't confirm it (%s). To make sure, disconnect gx in ChatGPT's settings.\n", visible(error).c_str());
+    std::printf("OpenAI didn't confirm it (%s). To make sure, disconnect pikachu in ChatGPT's settings.\n", visible(error).c_str());
   return revoked ? 0 : 1;
 }
 

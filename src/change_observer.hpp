@@ -68,7 +68,7 @@ class ChangeObserver {
   std::function<void(const std::string&)> path_listener_;
   void start_watcher();
   bool watch_ = true, watcher_tried_ = false;
-  bool verify_ = false;  // GX_WATCH_VERIFY: compare every update with a full snapshot, abort on a mismatch (tests)
+  bool verify_ = false;  // PIKACHU_WATCH_VERIFY: compare every update with a full snapshot, abort on a mismatch (tests)
   Stats stats_;
   Snapshot cross_check(Snapshot updated, const std::atomic<bool>* cancel);
 };

@@ -49,7 +49,7 @@ WakeHub::WakeHub(Clock clock) : clock_(clock ? std::move(clock) : Clock(steady_m
       fcntl(fd, F_SETFD, FD_CLOEXEC);
       fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     }
-  if (const char* v = std::getenv("GX_WAKE_MIN_EVERY_S"))  // tests only
+  if (const char* v = std::getenv("PIKACHU_WAKE_MIN_EVERY_S"))  // tests only
     min_every_s_ = std::max(1, std::atoi(v));
 }
 

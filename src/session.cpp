@@ -17,6 +17,7 @@
 
 #include "rpc.hpp"
 #include "tools.hpp"
+#include "tags.hpp"
 
 namespace ax {
 
@@ -35,7 +36,7 @@ constexpr const char* kIncompleteExt = ".incomplete";  // the file is missing re
 
 // A folder that only this user can use, or "" if there is none.
 std::string sessions_dir(bool make, std::string& error) {
-  const std::string home = expand_home("~/.gx-cli");
+  const std::string home = expand_home("~/.pikachu");
   const std::string dir = home + "/sessions";
   if (home[0] != '/') {
     error = "HOME isn't set";
@@ -202,6 +203,10 @@ bool apply(const Value& r, SavedSession& s) {
     s.model = r["model"].as_str();
     s.effort = r["effort"].as_str();
     s.gap = r["gap"].as_bool();
+  } else if (type == "settings") {
+    if (!r["model"].is_string() || !r["effort"].is_string()) return false;
+    s.model = r["model"].as_str();
+    s.effort = r["effort"].as_str();
   } else {
     return false;
   }
@@ -219,7 +224,7 @@ void read_header(const Value& r, SessionInfo& info) {
 
 // Removes what ax added for the model, and the code that marks it.
 std::string without_notes(std::string text, const std::string& code) {
-  for (const char* tag : {"ax-note", "ax-instructions", "ax-tools"}) {
+  for (const char* tag : {kNoteTag, kInstructionsTag, kToolsTag}) {
     const std::string open = "<" + std::string(tag) + " " + code + ">", close = "</" + std::string(tag) + " " + code + ">";
     for (size_t from = text.find(open); from != std::string::npos; from = text.find(open, from)) {
       const size_t to = text.find(close, from);
@@ -328,7 +333,7 @@ bool load(int fd, int64_t limit, SavedSession& s, Chat* chat, int64_t& end, std:
       problem = "line " + std::to_string(count) + " is damaged";
     } else if (count == 1) {
       if (r["type"].as_str() != "session") problem = "it isn't a session file";
-      else if (r["version"].as_num() != kVersion) problem = "it was saved by a different version of gx";
+      else if (r["version"].as_num() != kVersion) problem = "it was saved by a different version of pikachu";
       s.cwd = r["cwd"].as_str();
       s.provider = r["provider"].as_str();
       s.model = r["model"].as_str();
@@ -430,7 +435,7 @@ bool SessionLog::open(const std::string& id, SavedSession& s, std::string& error
   };
   if (fchmod(fd_, 0600) != 0) return fail("cannot open session " + id + ": " + std::strerror(errno));
   if (flock(fd_, LOCK_EX | LOCK_NB) != 0)
-    return fail(errno == EWOULDBLOCK ? "session " + id + " is open in another gx"
+    return fail(errno == EWOULDBLOCK ? "session " + id + " is open in another pikachu"
                                      : "cannot lock session " + id + ": " + std::strerror(errno));
   // It may have been marked while we waited for the lock.
   struct stat st {}, named {};
@@ -468,7 +473,7 @@ bool SessionLog::fork(const std::string& id, size_t turns, bool ours, SavedSessi
   if (turns == 0) turns = count;
   const bool whole = turns == count;
   if (whole && in_use && (!unfinished_results(s).empty() || (!s.messages.empty() && s.messages.back()["role"].as_str() == "user")))
-    return fail("session " + id + " is in the middle of a turn in another gx; wait for it, or keep fewer turns");
+    return fail("session " + id + " is in the middle of a turn in another pikachu; wait for it, or keep fewer turns");
   const int64_t cut = whole ? end : chat.turns[turns].start;
 
   // Everything after the first line is copied as it is, so all of it is exactly what was sent before.
@@ -618,9 +623,9 @@ Array unfinished_results(const SavedSession& s) {
       continue;
     }
     const char* text = s.started.count(id) || s.gap
-                           ? "Outcome unknown: gx stopped before this call's result was saved. It may have finished, stopped "
+                           ? "Outcome unknown: pikachu stopped before this call's result was saved. It may have finished, stopped "
                              "partway or never started. Check what it did before running it again."
-                           : "Not run: gx stopped before this call started.";
+                           : "Not run: pikachu stopped before this call started.";
     out.push_back(Value(Object{{"type", "tool_result"}, {"tool_use_id", id}, {"content", text}, {"is_error", true}}));
   }
   return out;

@@ -1,4 +1,4 @@
-// Saved conversations: one append-only file of JSON lines each, in ~/.gx-cli/sessions.
+// Saved conversations: one append-only file of JSON lines each, in ~/.pikachu/sessions.
 //
 //   session  (line 1) what `ax -r` lists: version, cwd, provider, title, ...
 //   setup    (line 2) the system prompt and tools, which must be the same after resuming

@@ -1,4 +1,4 @@
-// The feedback layer: notes gx appends to tool results so the model learns
+// The feedback layer: notes pikachu appends to tool results so the model learns
 // what happened without spending turns finding out (SPEC.md, F1-F4 and "Event bus").
 //   F1  after write_file / edit_file: a parse-only syntax check of that file
 //   F2  around mutating calls: which workspace files were created, modified, deleted
@@ -101,7 +101,7 @@ class Feedback {
   std::vector<std::string> pending_stale_;  // read files found changed before the current call
   std::set<std::string> touched_reads_;     // read files the current observation found changed
   std::map<std::string, FileStamp> pending_checks_;
-  std::set<std::string> reported_skips_;
+  std::set<std::string> failing_;  // files whose last check failed, so the fix gets confirmed
   size_t dropped_checks_ = 0;
   bool repeated_ = false;
   Metrics metrics_;

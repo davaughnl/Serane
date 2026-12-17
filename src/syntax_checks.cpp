@@ -1,6 +1,8 @@
 #include "syntax_checks.hpp"
 #include "tools.hpp"
 #include "json.hpp"
+#include "path_policy.hpp"
+#include "run_process.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -140,7 +142,7 @@ std::string summarize_diagnostics(const std::string& out, const std::string& lab
     }
   }
   if (n_errors == 0) return "";
-  std::string s = "[gx check] " + label + ": " + std::to_string(n_errors) + " error" + (n_errors == 1 ? "" : "s");
+  std::string s = "[pikachu check] " + label + ": " + std::to_string(n_errors) + " error" + (n_errors == 1 ? "" : "s");
   s += "\n" + join(errors, "\n");
   if (n_errors > errors.size()) s += "\n… " + std::to_string(n_errors - errors.size()) + " more";
   return s;
@@ -149,7 +151,7 @@ std::string summarize_diagnostics(const std::string& out, const std::string& lab
 CheckResult check_c_family(SyntaxChecks& checks, const std::string& path, const std::string& ext, const std::string& cwd,
                            const std::atomic<bool>* cancel, long timeout_ms) {
   const auto& db = checks.compile_database(cwd);
-  if (db.empty()) return {CheckStatus::Skipped, "[gx check] skipped: no compile_commands.json entries"};
+  if (db.empty()) return {CheckStatus::Skipped, "[pikachu check] skipped: no compile_commands.json entries"};
   const SyntaxChecks::CompileEntry* entry = nullptr;
   for (const auto& e : db)
     if (e.file == path) { entry = &e; break; }
@@ -184,18 +186,18 @@ CheckResult check_c_family(SyntaxChecks& checks, const std::string& path, const 
                : "";
   auto t0 = std::chrono::steady_clock::now();
   ProcResult r = run_process(argv, entry->directory.empty() ? cwd : entry->directory, timeout_ms, cancel);
-  if (r.interrupted) return {CheckStatus::Cancelled, "[gx check] cancelled"};
-  if (r.timed_out) return {CheckStatus::TimedOut, "[gx check] timed out"};
+  if (r.interrupted) return {CheckStatus::Cancelled, "[pikachu check] cancelled"};
+  if (r.timed_out) return {CheckStatus::TimedOut, "[pikachu check] timed out"};
   if (!r.spawn_error.empty() || r.code == 127)
-    return {CheckStatus::Skipped, "[gx check] skipped: checker unavailable"};
+    return {CheckStatus::Skipped, "[pikachu check] skipped: checker unavailable"};
   if (r.code == 0) {
     double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     char buf[64];
-    std::snprintf(buf, sizeof buf, "[gx check] syntax ok (%s -fsyntax-only, %.1fs)", comp.c_str(), s);
+    std::snprintf(buf, sizeof buf, "[pikachu check] syntax ok (%s -fsyntax-only, %.1fs)", comp.c_str(), s);
     return {CheckStatus::Passed, buf + caveat};
   }
   std::string summary = summarize_diagnostics(r.output, comp + " -fsyntax-only");
-  if (summary.empty()) summary = "[gx check] " + comp + " -fsyntax-only failed:\n" + clip_note(r.output);
+  if (summary.empty()) summary = "[pikachu check] " + comp + " -fsyntax-only failed:\n" + clip_note(r.output);
   return {CheckStatus::Failed, summary + caveat};
 }
 
@@ -203,11 +205,11 @@ CheckResult check_c_family(SyntaxChecks& checks, const std::string& path, const 
 
 CheckResult check_json(const std::string& path) {
   std::string text;
-  if (!read_text(path, text)) return {CheckStatus::Skipped, "[gx check] skipped: file cannot be read"};
+  if (!read_text(path, text)) return {CheckStatus::Skipped, "[pikachu check] skipped: file cannot be read"};
   std::string error;
   json::Value v;
-  if (json::try_parse(text, v, &error)) return {CheckStatus::Passed, "[gx check] valid JSON"};
-  return {CheckStatus::Failed, "[gx check] invalid JSON: " + clip_note(error, 300)};
+  if (json::try_parse(text, v, &error)) return {CheckStatus::Passed, "[pikachu check] valid JSON"};
+  return {CheckStatus::Failed, "[pikachu check] invalid JSON: " + clip_note(error, 300)};
 }
 
 struct ToolCheck {
@@ -276,17 +278,17 @@ static CheckResult run_check(SyntaxChecks& checks, const std::string& abs_path, 
   if (ext == ".json") return check_json(abs_path);
   if (is_c_family(ext)) return check_c_family(checks, abs_path, ext, cwd, cancel, timeout_ms);
   ToolCheck tc;
-  if (!tool_check_for(ext, tc)) return {CheckStatus::Skipped, "[gx check] skipped: no parse-only checker for " +
+  if (!tool_check_for(ext, tc)) return {CheckStatus::Skipped, "[pikachu check] skipped: no parse-only checker for " +
       (ext.empty() ? std::string("files without an extension") : ext)};
   std::string rel = fs::path(abs_path).lexically_relative(cwd).string();
   tc.argv.push_back(rel.empty() || rel.rfind("..", 0) == 0 ? abs_path : "./" + rel);  // "./": never parsed as an option
   ProcResult r = run_process(tc.argv, cwd, timeout_ms, cancel);
-  if (r.interrupted) return {CheckStatus::Cancelled, "[gx check] cancelled"};
-  if (r.timed_out) return {CheckStatus::TimedOut, "[gx check] timed out"};
+  if (r.interrupted) return {CheckStatus::Cancelled, "[pikachu check] cancelled"};
+  if (r.timed_out) return {CheckStatus::TimedOut, "[pikachu check] timed out"};
   if (!r.spawn_error.empty() || r.code == 127)
-    return {CheckStatus::Skipped, "[gx check] skipped: checker unavailable"};
-  if (r.code == 0) return {CheckStatus::Passed, std::string("[gx check] syntax ok (") + tc.label + ")"};
-  return {CheckStatus::Failed, std::string("[gx check] ") + tc.label + " reports a syntax error:\n" + clip_note(r.output)};
+    return {CheckStatus::Skipped, "[pikachu check] skipped: checker unavailable"};
+  if (r.code == 0) return {CheckStatus::Passed, std::string("[pikachu check] syntax ok (") + tc.label + ")"};
+  return {CheckStatus::Failed, std::string("[pikachu check] ") + tc.label + " reports a syntax error:\n" + clip_note(r.output)};
 }
 
 const char* check_status_name(CheckStatus status) {
@@ -315,8 +317,8 @@ CheckResult SyntaxChecks::run(const std::string& path, const std::string& cwd,
                               const std::atomic<bool>* cancel, long timeout_ms) {
   const auto start = std::chrono::steady_clock::now();
   const auto version = stamp_of(path);
-  CheckResult result = sensitive_file(path, cwd) ? CheckResult{CheckStatus::Skipped, "[gx check] skipped: sensitive or outside-workspace path"}
-                       : cancel && cancel->load() ? CheckResult{CheckStatus::Cancelled, "[gx check] cancelled"}
+  CheckResult result = sensitive_file(path, cwd) ? CheckResult{CheckStatus::Skipped, "[pikachu check] skipped: sensitive or outside-workspace path"}
+                       : cancel && cancel->load() ? CheckResult{CheckStatus::Cancelled, "[pikachu check] cancelled"}
                                                : run_check(*this, path, cwd, cancel, timeout_ms);
   result.version = version;
   result.workspace_dependent = is_c_family(lower_ext(path)) &&
@@ -324,7 +326,7 @@ CheckResult SyntaxChecks::run(const std::string& path, const std::string& cwd,
   result.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
   if (stamp_of(path) != version) {
     result.status = CheckStatus::Stale;
-    result.note = "[gx check] stale: file changed while the checker ran; check again";
+    result.note = "[pikachu check] stale: file changed while the checker ran; check again";
   }
   return result;
 }

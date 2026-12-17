@@ -1,13 +1,14 @@
 // The orchestrator's side of the `task` tool: checks the call, runs the group, and reports what changed.
 #include "agent.hpp"
 #include "task_group.hpp"
+#include "tags.hpp"
 
 namespace ax {
 using json::Value;
 
 ToolResult Agent::run_tasks(const json::Value& input) {
   if (!cfg_.team || cfg_.policy)
-    return {"Not run: team mode is off in this session. Do the work yourself, or ask the user to start gx with --team.", true,
+    return {"Not run: team mode is off in this session. Do the work yourself, or ask the user to start pikachu with --team.", true,
             Value()};
   TaskRequest request;
   std::string error;
@@ -21,7 +22,7 @@ ToolResult Agent::run_tasks(const json::Value& input) {
   feedback_.after("task", input, notes, cancel_, cfg_.feedback, true);
   hide_code(res.text);
   const size_t start = notes.text.find_first_not_of('\n');
-  if (start != std::string::npos) append_note(res, tagged("ax-note", notes.text.substr(start)));
+  if (start != std::string::npos) append_note(res, tagged(kNoteTag, notes.text.substr(start)));
   return res;
 }
 

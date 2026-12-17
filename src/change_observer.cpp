@@ -62,7 +62,7 @@ ChangeObserver::Observation ChangeObserver::close(const std::atomic<bool>* cance
 }
 
 ChangeObserver::ChangeObserver(std::string cwd, EventBus& bus)
-    : cwd_(std::move(cwd)), bus_(&bus), verify_(std::getenv("GX_WATCH_VERIFY") != nullptr) {}
+    : cwd_(std::move(cwd)), bus_(&bus), verify_(std::getenv("PIKACHU_WATCH_VERIFY") != nullptr) {}
 
 Snapshot ChangeObserver::current(const std::atomic<bool>* cancel) {
   start_watcher();  // before the first full snapshot, so nothing falls between them
@@ -91,8 +91,8 @@ Snapshot ChangeObserver::cross_check(Snapshot updated, const std::atomic<bool>* 
   std::string paths;
   for (const auto* list : {&cs.created, &cs.modified, &cs.deleted})
     for (const auto& p : *list) paths += " " + p;
-  // Only tests set GX_WATCH_VERIFY: stop, so that no test can pass over a wrong report.
-  std::fprintf(stderr, "gx watch mismatch:%s\n", paths.c_str());
+  // Only tests set PIKACHU_WATCH_VERIFY: stop, so that no test can pass over a wrong report.
+  std::fprintf(stderr, "pikachu watch mismatch:%s\n", paths.c_str());
   std::abort();
 }
 

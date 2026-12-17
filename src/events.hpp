@@ -1,4 +1,4 @@
-// What gx observes in the workspace, as typed events (SPEC.md, "Event bus").
+// What pikachu observes in the workspace, as typed events (SPEC.md, "Event bus").
 // Observers (the read ledger, the change observer, process news) publish; handlers turn events into
 // evidence and notes. Later sources (a file watcher) and delivery points (waking an idle agent) plug in
 // here instead of into the agent loop.

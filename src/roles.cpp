@@ -1,4 +1,5 @@
 #include "roles.hpp"
+#include "tools.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -75,7 +76,7 @@ bool read_role(const std::string& name, const Value& v, const std::string& where
     for (const Value& item : t->items()) {
       if (!item.is_string() || !child_tools().count(item.as_str())) {
         error = where + ".tools: " + (item.is_string() ? "\"" + visible(item.as_str()) + "\"" : std::string("an entry")) +
-                " isn't one of read_file, write_file, edit_file, bash";
+                " isn't one of search, read_file, write_file, edit_file, bash";
         return false;
       }
       if (std::find(role.tools.begin(), role.tools.end(), item.as_str()) != role.tools.end()) {
@@ -126,12 +127,12 @@ bool read_role(const std::string& name, const Value& v, const std::string& where
 }  // namespace
 
 const std::set<std::string>& child_tools() {
-  static const std::set<std::string> kTools = {"read_file", "write_file", "edit_file", "bash"};
+  static const std::set<std::string> kTools = {"search", "read_file", "write_file", "edit_file", "apply_patch", "bash", "exec"};
   return kTools;
 }
 
 bool writes(const Role& role) {
-  return std::any_of(role.tools.begin(), role.tools.end(), [](const std::string& t) { return t == "write_file" || t == "edit_file"; });
+  return std::any_of(role.tools.begin(), role.tools.end(), [](const std::string& t) { return is_file_write_tool(t); });
 }
 
 const Role* TeamConfig::find(const std::string& name) const {
@@ -149,7 +150,7 @@ TeamConfig builtin_team() {
   Role worker;
   worker.name = "worker";
   worker.description = "Implements one scoped task, writing only the files it is given.";
-  worker.tools = {"read_file", "write_file", "edit_file", "bash"};
+  worker.tools = {"read_file", "write_file", "edit_file", "apply_patch", "bash", "exec"};
   worker.source = "built-in";
   team.roles = {orchestrator, worker};
   return team;
@@ -202,12 +203,12 @@ bool merge_team_file(TeamConfig& team, const json::Value& file, const std::strin
   return true;
 }
 
-std::string project_team_file(const std::string& cwd) { return cwd + "/.gx-cli/team.json"; }
+std::string project_team_file(const std::string& cwd) { return cwd + "/.pikachu/team.json"; }
 
 bool load_team(const std::string& cwd, bool project_ok, TeamConfig& team, std::string& skipped, std::string& error) {
   team = builtin_team();
-  const char* custom = std::getenv("GX_TEAM_FILE");
-  const std::string user = custom && *custom ? expand_home(custom) : expand_home("~/.gx-cli/team.json");
+  const char* custom = std::getenv("PIKACHU_TEAM_FILE");
+  const std::string user = custom && *custom ? expand_home(custom) : expand_home("~/.pikachu/team.json");
   const std::string project = project_team_file(cwd);
   std::error_code ec;
   const bool same = fs::equivalent(user, project, ec);
@@ -229,9 +230,9 @@ bool load_team(const std::string& cwd, bool project_ok, TeamConfig& team, std::s
 
 bool team_enabled(std::optional<bool> flag, const TeamConfig& team, bool& on, std::string& error) {
   if (flag) { on = *flag; return true; }
-  if (const char* e = std::getenv("GX_TEAM"); e && *e) {
+  if (const char* e = std::getenv("PIKACHU_TEAM"); e && *e) {
     const std::string v = e;
-    if (v != "on" && v != "off") { error = "GX_TEAM must be on or off"; return false; }
+    if (v != "on" && v != "off") { error = "PIKACHU_TEAM must be on or off"; return false; }
     on = v == "on";
     return true;
   }
@@ -259,7 +260,7 @@ bool child_config(const Config& base, const Role& role, const std::string& provi
   if (!p.empty() || !m.empty()) {
     const std::string id = p.empty() ? base.provider : p;
     std::string chosen = m;
-    // Not $GX_MODEL: that is the main session's choice, which may be another provider's model.
+    // Not $PIKACHU_MODEL: that is the main session's choice, which may be another provider's model.
     if (chosen.empty()) {
       const Provider* found = find_provider(id);
       if (!found) { error = "unknown provider " + id; return false; }

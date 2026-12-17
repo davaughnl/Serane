@@ -1,0 +1,381 @@
+#include "ui/bridge.hpp"
+
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+
+#include <climits>
+#include <cstdio>
+#include <cstring>
+
+#include "repl.hpp"
+#include "tools.hpp"
+#include "ui/view.hpp"
+#include "wakes.hpp"
+
+namespace ax::ui {
+
+namespace {
+Tone tone_of(const char* style) {
+  if (!style) return Tone::Plain;
+  if (!std::strcmp(style, ansi::dim)) return Tone::Muted;
+  if (!std::strcmp(style, ansi::yellow)) return Tone::Warn;
+  if (!std::strcmp(style, ansi::red)) return Tone::Error;
+  if (!std::strcmp(style, ansi::green)) return Tone::Good;
+  if (!std::strcmp(style, ansi::bold)) return Tone::Strong;
+  return Tone::Plain;
+}
+
+// What a turn that didn't finish normally says, or "" if it says nothing more.
+std::string why(const std::string& stop) {
+  if (stop == "end_turn" || stop == "error" || stop == "denied") return "";  // errors are reported as they happen
+  if (stop == "cancelled") return "stopped";
+  if (stop == "max_tokens") return "the reply was cut off: it hit max_tokens";
+  if (stop == "model_context_window_exceeded") return "the reply was cut off: the context window is full";
+  if (stop == "max_turns") return "stopped after --max-turns requests";
+  return "stopped: " + stop;
+}
+
+std::string first_line(const std::string& s) { return s.substr(0, s.find('\n')); }
+}  // namespace
+
+void Bridge::turn_end(const TurnStats& stats) {
+  if (!stats.generation_requests) return;
+  char label[128];
+  std::snprintf(label, sizeof label, "%.1f tok/s mean · %d measured", stats.generation_rate_sum / stats.generation_requests,
+                stats.generation_requests);
+  post([text = std::string(label)](Screen& s) { s.note({{text, Tone::Good}}); });
+}
+
+Bridge::Bridge(Repl& repl)
+    : repl_(repl), cwd_(repl.agent().config().cwd), index_(std::make_unique<FileIndex>(cwd_)) {
+  if (pipe(wake_) == 0)
+    for (int fd : wake_) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK), fcntl(fd, F_SETFD, FD_CLOEXEC);
+  refresh();
+  repl_.present_choices = [this](Choices choices) {
+    post([choices = std::move(choices)](Screen& screen) mutable { screen.choose(std::move(choices)); });
+  };
+}
+
+Bridge::~Bridge() {
+  stop();
+  repl_.present_choices = {};
+  for (int fd : wake_)
+    if (fd >= 0) close(fd);
+}
+
+void Bridge::start(std::function<void()> first) {
+  if (thread_.joinable()) return;
+  first_ = std::move(first);
+  thread_ = std::thread([this] { work(); });
+}
+
+void Bridge::stop() {
+  stopping_ = true;
+  g_cancel.store(true);
+  asked_.notify_all();
+  wake_up();
+  if (thread_.joinable()) thread_.join();
+  index_.reset();
+}
+
+std::shared_ptr<const std::vector<std::string>> Bridge::files() {
+  if (!index_) return nullptr;
+  return index_->files([this] { wake_screen(); });
+}
+
+void Bridge::wake_screen() {
+  if (view_) view_->post([](Screen&) {});
+}
+
+void Bridge::wake_up() {
+  if (wake_[1] >= 0) (void)!::write(wake_[1], "x", 1);
+}
+
+void Bridge::post(std::function<void(Screen&)> f) {
+  flush();  // what was printed before this comes before it
+  if (view_) view_->post(std::move(f));
+}
+
+void Bridge::print(std::string_view text, const char* style) {
+  if (style && !std::strcmp(style, ansi::markdown))
+    return post([t = std::string(text)](Screen& s) { s.reply(t); });  // post() puts what came before first
+  std::lock_guard<std::mutex> g(mu_);
+  const Tone t = tone_of(style);
+  if (!printed_.empty() && printed_.back().tone == t) printed_.back().text += text;
+  else printed_.push_back({std::string(text), t});
+}
+
+void Bridge::flush() {
+  std::vector<Styled> pieces;
+  {
+    std::lock_guard<std::mutex> g(mu_);
+    pieces.swap(printed_);
+  }
+  if (pieces.empty() || !view_) return;
+  if (in_command_) view_->post([pieces](Screen& s) { s.command_output(pieces); });
+  else view_->post([pieces](Screen& s) { s.note(pieces); });
+}
+
+void Bridge::refresh() {
+  const Config& cfg = repl_.agent().config();
+  std::lock_guard<std::mutex> g(mu_);
+  name_ = cfg.provider;
+  model_ = cfg.model;
+  detail_ = cfg.effort == "default" ? "" : cfg.effort;
+}
+
+std::vector<std::string> Bridge::unsent() {
+  std::lock_guard<std::mutex> g(mu_);
+  std::vector<std::string> out(queue_.begin(), queue_.end());
+  queue_.clear();
+  return out;
+}
+
+// ---- the interface's thread ----
+
+std::string Bridge::name() const {
+  std::lock_guard<std::mutex> g(mu_);
+  return name_;
+}
+
+std::string Bridge::model() const {
+  std::lock_guard<std::mutex> g(mu_);
+  return model_;
+}
+
+std::string Bridge::detail() const {
+  std::lock_guard<std::mutex> g(mu_);
+  return detail_;
+}
+
+std::vector<Command> Bridge::commands() const {
+  std::vector<Command> out;
+  for (const CommandInfo& c : session_commands()) out.push_back({c.name, c.about});
+  return out;
+}
+
+void Bridge::submit(const std::string& text) {
+  {
+    std::lock_guard<std::mutex> g(mu_);
+    queue_.push_back(text);
+  }
+  wake_up();
+}
+
+std::vector<std::string> Bridge::queued() const {
+  std::lock_guard<std::mutex> g(mu_);
+  return {queue_.begin(), queue_.end()};
+}
+
+std::vector<std::string> Bridge::take_back() { return unsent(); }
+
+void Bridge::answer(Answer a, const std::string& feedback) {
+  {
+    std::lock_guard<std::mutex> g(ask_mu_);
+    answered_ = true;
+    answer_ = a;
+    feedback_ = feedback;
+  }
+  asked_.notify_all();
+}
+
+void Bridge::cancel() {
+  g_cancel.store(true);
+  asked_.notify_all();
+}
+
+// ---- the agent's thread ----
+
+void Bridge::work() {
+  if (first_) first_();
+  flush();
+  post([](Screen& s) { s.status(); });
+  while (!stopping_) {
+    std::string input;
+    if (next(input)) {
+      handle(input);
+      continue;
+    }
+    // Looked up each time: /resume and /fork replace the agent, and its rules with it.
+    WakeHub* hub = repl_.agent().wakes();
+    if (hub && hub->has_fired() && (hub->may_wake() || hub->just_paused())) {
+      if (!hub->may_wake()) {
+        post([n = repl_.agent().config().max_wakes](Screen& s) {
+          s.note({{"wake rules fired, but " + std::to_string(n) + " woken turns ran in a row: they wait for your next message",
+                   Tone::Warn}});
+        });
+        continue;
+      }
+      const std::string note = hub->take_fired();
+      if (note.empty()) continue;
+      const std::string what = first_line(note.substr(std::min<size_t>(2, note.size())));
+      hub->woke();
+      turn("↻ woken: " + what + (note.find('\n') == std::string::npos ? "" : " (and more)"),
+           [&] { return repl_.agent().run_woken_turn(note); });
+      continue;
+    }
+    wait(hub);
+  }
+}
+
+void Bridge::wait(WakeHub* hub) {
+  pollfd fds[2] = {{wake_[0], POLLIN, 0}, {hub ? hub->fd() : -1, POLLIN, 0}};
+  const long timeout = hub ? hub->timeout_ms() : -1;
+  if (hub && hub->has_fired()) return;  // the timeout may have made something due
+  poll(fds, 2, timeout < 0 || timeout > INT_MAX ? -1 : static_cast<int>(timeout));
+  char buf[64];
+  for (const pollfd& p : fds)
+    if (p.fd >= 0 && (p.revents & POLLIN))
+      while (::read(p.fd, buf, sizeof buf) > 0) {}
+}
+
+bool Bridge::next(std::string& out) {
+  std::lock_guard<std::mutex> g(mu_);
+  out.clear();
+  while (!queue_.empty()) {
+    const bool command = is_command(queue_.front());
+    if (command && !out.empty()) break;
+    out += (out.empty() ? "" : "\n\n") + queue_.front();
+    queue_.pop_front();
+    if (command) break;
+  }
+  return !out.empty();
+}
+
+void Bridge::handle(const std::string& input) {
+  if (!is_command(input)) return turn(input, [&] { return repl_.agent().run_user_turn(input); });
+  const bool clear = input == "/clear";
+  if (!clear) post([input](Screen& s) { s.command_start(input); });
+  bool quit = false;
+  in_command_ = true;
+  repl_.command(input, quit);
+  if (clear) {
+    std::lock_guard<std::mutex> g(mu_);
+    printed_.clear();
+  }
+  flush();
+  in_command_ = false;
+  refresh();
+  post([clear, quit, used = repl_.agent().context_tokens(), size = repl_.agent().context_window()](Screen& s) {
+    if (clear) s.cleared();
+    s.context(used, size);
+    s.status();
+    if (quit) s.quit();
+  });
+}
+
+void Bridge::turn(const std::string& shown, const std::function<std::string()>& run) {
+  g_cancel.store(false);
+  post([shown](Screen& s) {
+    s.user(shown);
+    s.turn_start();
+  });
+  const std::string stop = run();
+  started_.clear();
+  std::string back;
+  if (stop != "end_turn")  // nothing is sent by itself: what was waiting goes back in the prompt
+    for (const std::string& m : unsent()) back += (back.empty() ? "" : "\n") + m;
+  post([why = why(stop), back, used = repl_.agent().context_tokens(), size = repl_.agent().context_window()](Screen& s) {
+    s.context(used, size);
+    s.turn_end(why);
+    s.draft(back);
+  });
+  g_cancel.store(false);
+}
+
+ToolCall Bridge::describe(const std::string& id, const std::string& name, const json::Value& input) const {
+  ToolCall call{id, name, tool_summary(name, input), {}};
+  std::string tool;
+  json::Value tool_input;
+  if (name == "read_file") call.verb = "read";
+  else if (name == "bash") call.verb = "run";
+  else if (name == "write_file" || name == "edit_file") {
+    call.verb = name == "write_file" ? "write" : "edit";
+    call.target = input["path"].as_str();
+    call.diff = approval_details(name, input, cwd_);
+  } else if (name == "apply_patch") {
+    call.verb = "patch";
+    call.target = tool_summary(name, input);
+    call.diff = approval_details(name, input, cwd_);
+  } else if (name == "mcp" && unwrap_mcp(name, input, tool, tool_input)) {
+    call.verb = "mcp";
+    call.target = tool;
+  }
+  return call;
+}
+
+void Bridge::block_start(const std::string& type) {
+  if (type == "compaction") post([](Screen& s) { s.note({{"compacting the conversation…", Tone::Faint}}); });
+}
+
+void Bridge::text_delta(std::string_view text) {
+  flush();
+  if (view_) view_->post_text(text);
+}
+
+void Bridge::block_stop(const json::Value& b) {
+  if (b["type"].as_str() != "compaction") return;
+  const bool skipped = b["content"].is_null();
+  post([skipped](Screen& s) { s.note({{skipped ? "compaction skipped" : "context compacted", Tone::Faint}}); });
+}
+
+void Bridge::reply_discarded() {
+  post([](Screen& s) { s.discard_reply(); });
+}
+
+void Bridge::tool_start(const std::string& id, const std::string& name, const json::Value& input) {
+  started_[id] = std::chrono::steady_clock::now();
+  post([call = describe(id, name, input)](Screen& s) { s.tool_start(call); });
+}
+
+Frontend::Approval Bridge::approve(const std::string& id, const std::string& name, const json::Value& input,
+                                   const std::string& about, std::string& feedback) {
+  feedback.clear();
+  std::vector<DiffLine> details;
+  if (!is_file_write_tool(name)) {  // those already show their diff
+    details = approval_details(name, input, cwd_);
+    // A one-line command is shown in full already.
+    if (name == "bash" && input["command"].as_str().find('\n') == std::string::npos) details.clear();
+  }
+  if (!about.empty()) details.insert(details.begin(), {'~', about});
+  std::unique_lock<std::mutex> lk(ask_mu_);
+  answered_ = false;
+  post([id, always = always_label(name, input, cwd_), details](Screen& s) { s.approve(id, always, details); });
+  asked_.wait(lk, [&] { return answered_ || g_cancel.load() || stopping_.load(); });
+  if (!answered_) return Approval::Deny;
+  answered_ = false;
+  feedback = feedback_;
+  return answer_ == Answer::Allow ? Approval::Allow : answer_ == Answer::Always ? Approval::AllowAlways : Approval::Deny;
+}
+
+void Bridge::tool_end(const std::string& id, const std::string&, const json::Value&, const ToolResult& r) {
+  ToolDone done{r.is_error, 0, r.text};
+  if (auto it = started_.find(id); it != started_.end()) {
+    done.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - it->second).count();
+    started_.erase(it);
+  }
+  post([id, done](Screen& s) { s.tool_end(id, done); });
+}
+
+std::vector<std::string> Bridge::take_messages() {
+  std::vector<std::string> out;
+  {
+    std::lock_guard<std::mutex> g(mu_);
+    while (!queue_.empty() && !is_command(queue_.front())) out.push_back(queue_.front()), queue_.pop_front();
+  }
+  for (const std::string& m : out) post([m](Screen& s) { s.user(m); });
+  return out;
+}
+
+void Bridge::notice(Level level, const std::string& message) {
+  const Tone t = level == Level::Error ? Tone::Error : level == Level::Warn ? Tone::Warn : Tone::Faint;
+  post([t, m = (level == Level::Error ? "error: " : "") + message](Screen& s) { s.note({{m, t}}); });
+}
+
+void Bridge::files_changed(size_t files) {
+  const std::string n = std::to_string(files) + (files == 1 ? " file" : " files");
+  post([s = n + " changed · /undo puts " + (files == 1 ? "it" : "them") + " back"](Screen& sc) { sc.note({{s, Tone::Faint}}); });
+}
+
+}  // namespace ax::ui

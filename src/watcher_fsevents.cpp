@@ -24,7 +24,7 @@ namespace ax {
 namespace {
 constexpr size_t kMaxPending = 20000;  // beyond this a full snapshot is about as cheap: stop collecting
 constexpr auto kBarrierTimeout = std::chrono::milliseconds(250);
-constexpr const char* kCookie = "gx-sync-";
+constexpr const char* kCookie = "pikachu-sync-";
 
 constexpr FSEventStreamEventFlags kLost = kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped |
                                           kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged |
@@ -52,7 +52,7 @@ class FsEventsWatcher final : public Watcher {
     if (!realpath(cwd.c_str(), real)) return false;
     root_ = real;  // FSEvents reports resolved paths: /private/tmp, not /tmp
 
-    queue_ = dispatch_queue_create("gx.watch", DISPATCH_QUEUE_SERIAL);
+    queue_ = dispatch_queue_create("pikachu.watch", DISPATCH_QUEUE_SERIAL);
     CFStringRef path = CFStringCreateWithCString(nullptr, root_.c_str(), kCFStringEncodingUTF8);
     if (!path) return false;
     CFArrayRef paths = CFArrayCreate(nullptr, reinterpret_cast<const void**>(&path), 1, &kCFTypeArrayCallBacks);

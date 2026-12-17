@@ -1,6 +1,9 @@
 #include "stream.hpp"
 
 #include <algorithm>
+#include <cmath>
+
+#include "responses.hpp"
 
 namespace ax {
 
@@ -39,18 +42,26 @@ json::Value* StreamAccumulator::block(size_t i) {
   return i < blocks.size() ? &blocks[i] : nullptr;
 }
 
+void StreamAccumulator::invalid(std::string message) {
+  error_type = "invalid_response";
+  error_message = std::move(message);
+}
+
 void StreamAccumulator::handle(std::string_view event, std::string_view data) {
-  if (event == "ping" || data.empty()) return;
-  if (api_ == Api::OpenAICompletions && data == "[DONE]") return finish_completions();
-  json::Value ev;
-  if (!json::try_parse(data, ev)) {
-    if (api_ == Api::OpenAICompletions) {
-      error_type = "invalid_response";
-      error_message = "Chat Completions sent malformed JSON";
-    }
+  if (done || !error_type.empty() || event == "ping" || data.empty()) return;
+  if (data == "[DONE]") {
+    if (api_ == Api::OpenAICompletions) finish_completions();
     return;
   }
+  json::Value ev;
+  if (!json::try_parse(data, ev) || !ev.is_object()) return invalid("Malformed JSON stream event");
   const std::string& type = ev["type"].as_str();
+  if (api_ != Api::OpenAICompletions && type.empty()) return invalid("Missing stream event type");
+  if (type.starts_with("content_block_") || ev.find("output_index")) {
+    double index = ev[type.starts_with("content_block_") ? "index" : "output_index"].as_num(-1);
+    if (!std::isfinite(index) || index < 0 || index > 4095 || index != std::floor(index))
+      return invalid("Invalid stream block index");
+  }
   if (api_ == Api::OpenAIResponses) return handle_responses(type, ev);
   if (api_ == Api::OpenAICompletions) return handle_completions(ev);
 
@@ -59,19 +70,21 @@ void StreamAccumulator::handle(std::string_view event, std::string_view data) {
     read_compaction_usage(ev["message"]["usage"], compaction_usage);
   } else if (type == "content_block_start") {
     size_t i = static_cast<size_t>(ev["index"].as_num());
-    if (blocks.size() <= i) {
-      blocks.resize(i + 1);
-      partial_json_.resize(i + 1);
-    }
-    blocks[i] = ev["content_block"];
+    if (i != blocks.size() || ev["content_block"]["type"].as_str().empty()) return invalid("Invalid block start");
+    open_blocks_.insert(i);
+    blocks.push_back(ev["content_block"]);
+    partial_json_.emplace_back();
     got_content = true;
     if (cb_.on_block_start) cb_.on_block_start(blocks[i]);
   } else if (type == "content_block_delta") {
     size_t i = static_cast<size_t>(ev["index"].as_num());
     json::Value* b = block(i);
-    if (!b) return;
+    if (!b || !open_blocks_.count(i)) return invalid("Event outside an open block");
     const json::Value& d = ev["delta"];
     const std::string& dt = d["type"].as_str();
+    const auto& kind = (*b)["type"].as_str();
+    if ((kind == "tool_use" || kind == "server_tool_use") &&
+        (dt != "input_json_delta" || !d["partial_json"].is_string())) return invalid("Malformed tool delta");
     if (dt == "text_delta") {
       const std::string& t = d["text"].as_str();
       append_field(*b, "text", t);
@@ -94,7 +107,7 @@ void StreamAccumulator::handle(std::string_view event, std::string_view data) {
   } else if (type == "content_block_stop") {
     size_t i = static_cast<size_t>(ev["index"].as_num());
     json::Value* b = block(i);
-    if (!b) return;
+    if (!b || !open_blocks_.erase(i)) return invalid("Unexpected block stop");
     const std::string& bt = (*b)["type"].as_str();
     if ((bt == "tool_use" || bt == "server_tool_use") && !partial_json_[i].empty()) {
       // Strict parse: a truncated or malformed input must not run.
@@ -115,17 +128,60 @@ void StreamAccumulator::handle(std::string_view event, std::string_view data) {
     read_usage(ev["usage"], usage);
     read_compaction_usage(ev["usage"], compaction_usage);
   } else if (type == "message_stop") {
+    if (!open_blocks_.empty()) return invalid("Stream ended with unfinished blocks");
+    std::set<std::string> ids;
+    for (const auto& b : blocks) {
+      if (b["type"].as_str() != "tool_use") continue;
+      if (b["id"].as_str().empty() || !ids.insert(b["id"].as_str()).second ||
+          b["name"].as_str().empty() || !b["input"].is_object()) return invalid("Invalid tool block");
+      if (stop_reason != "tool_use" && stop_reason != "refusal" && stop_reason != "max_tokens" &&
+          stop_reason != "model_context_window_exceeded") return invalid("Unexpected tool stop reason");
+    }
     done = true;
   } else if (type == "error") {
     error_type = ev["error"]["type"].as_str();
+    if (error_type.empty()) error_type = "api_error";
     error_message = ev["error"]["message"].as_str();
   }
+}
+
+static const char* kind_of(const json::Value& item) {
+  const std::string& t = item["type"].as_str();
+  return t == "message" ? "text" : t == "reasoning" ? "thinking" : t == "function_call" || t == "custom_tool_call" ? "tool_use" : "other";
+}
+
+void StreamAccumulator::response_item(size_t i, const json::Value& item) {
+  using namespace json;
+  if (item["type"].as_str().empty()) return invalid("Missing output item type");
+  const char* kind = kind_of(item);
+  got_content = true;
+  Value block(Object{{"type", kind}});
+  if (shown_.emplace(i, false).second && cb_.on_block_start) cb_.on_block_start(block);
+  if (item["type"].as_str() == "message") {
+    std::string text;
+    for (const auto& part : item["content"].items()) text += part["text"].as_str() + part["refusal"].as_str();
+    auto& sent = emitted_[i];
+    if (!text.starts_with(sent)) return invalid("Final output differs from streamed text");
+    if (text.size() > sent.size() && cb_.on_delta) cb_.on_delta("text", std::string_view(text).substr(sent.size()));
+    sent = std::move(text);
+  }
+  if (!done_items_.count(i) && cb_.on_block_stop) cb_.on_block_stop(block);
+  done_items_[i] = item;
 }
 
 void StreamAccumulator::handle_responses(const std::string& type, const json::Value& ev) {
   using json::Object;
   using json::Value;
   const size_t i = static_cast<size_t>(ev["output_index"].as_num());
+  if (type == "response.output_item.added" || type == "response.output_item.done" ||
+      type == "response.output_text.delta" || type == "response.refusal.delta") {
+    if (!ev.find("output_index") || done_items_.count(i)) return invalid("Unexpected output item event");
+  }
+  const auto& id = ev["item_id"].as_str().empty() ? ev["item"]["id"].as_str() : ev["item_id"].as_str();
+  if (!id.empty()) {
+    if (item_ids_.count(i) && item_ids_[i] != id) return invalid("Output item changed identity");
+    item_ids_[i] = id;
+  }
   auto start = [&](const char* kind) {
     got_content = true;
     if (shown_.emplace(i, false).second && cb_.on_block_start) cb_.on_block_start(Value(Object{{"type", kind}}));
@@ -134,13 +190,9 @@ void StreamAccumulator::handle_responses(const std::string& type, const json::Va
     start(kind);
     if (text.empty()) return;
     shown_[i] = true;
+    if (std::string_view(kind) == "text") emitted_[i] += text;
     if (cb_.on_delta) cb_.on_delta(kind, text);
   };
-  auto kind_of = [](const Value& item) {
-    const std::string& t = item["type"].as_str();
-    return t == "message" ? "text" : t == "reasoning" ? "thinking" : t == "function_call" ? "tool_use" : "other";
-  };
-
   if (type == "response.output_item.added") {
     start(kind_of(ev["item"]));
   } else if (type == "response.output_text.delta" || type == "response.refusal.delta") {
@@ -150,15 +202,12 @@ void StreamAccumulator::handle_responses(const std::string& type, const json::Va
   } else if (type == "response.reasoning_summary_part.added") {
     if (auto it = shown_.find(i); it != shown_.end() && it->second) show("thinking", "\n\n");
   } else if (type == "response.output_item.done") {
-    const Value& item = ev["item"];
-    const char* kind = kind_of(item);
-    start(kind);
-    if (item["type"].as_str() == "message" && !shown_[i])  // it came all at once
-      for (const Value& c : item["content"].items()) show("text", c["text"].as_str() + c["refusal"].as_str());
-    done_items_[i] = item;
-    if (cb_.on_block_stop) cb_.on_block_stop(Value(Object{{"type", kind}}));
+    response_item(i, ev["item"]);
   } else if (type == "response.completed" || type == "response.incomplete") {
+    if (!ev["response"].is_object() || (ev["response"].find("output") && !ev["response"]["output"].is_array()))
+      return invalid("Malformed final response");
     finish_responses(ev["response"]);
+    if (!error_type.empty()) return;
     const std::string& reason = ev["response"]["incomplete_details"]["reason"].as_str();
     if (type == "response.incomplete")
       stop_reason = reason == "max_output_tokens" ? "max_tokens" : reason == "content_filter" ? "refusal" : "incomplete";
@@ -185,11 +234,41 @@ void StreamAccumulator::finish_responses(const json::Value& response) {
     usage.cache_write = num(u["input_tokens_details"]["cache_write_tokens"]);
     usage.input = std::max<int64_t>(0, num(u["input_tokens"]) - usage.cache_read - usage.cache_write);
     usage.output = num(u["output_tokens"]);
+    usage.reasoning = num(u["output_tokens_details"]["reasoning_tokens"]);
   }
 
+  if (!error_type.empty()) return;
+  size_t index = 0;
+  std::map<std::string, size_t> slots;
+  for (const auto& [slot, id] : item_ids_)
+    if (!slots.emplace(id, slot).second) return invalid("Duplicate output item identity");
+  std::set<size_t> used_slots;
+  std::set<std::string> final_ids;
+  for (const auto& item : response["output"].items()) {
+    size_t target = index++;
+    const auto& id = item["id"].as_str();
+    if (!id.empty()) {
+      if (!final_ids.insert(id).second) return invalid("Duplicate response item");
+      if (auto slot = slots.find(id); slot != slots.end()) target = slot->second;
+      if (item_ids_.count(target) && item_ids_[target] != id) return invalid("Conflicting response items");
+    }
+    if (!used_slots.insert(target).second) return invalid("Ambiguous output slot");
+    if (auto old = done_items_.find(target); old != done_items_.end()) {
+      if (old->second["type"].as_str() != item["type"].as_str()) return invalid("Conflicting item types");
+      if (item["type"].as_str() == "function_call" || item["type"].as_str() == "custom_tool_call") {
+        for (const char* key : {"name", "call_id", "arguments", "input"})
+          if (old->second[key].as_str() != item[key].as_str()) return invalid("Conflicting function call");
+      }
+    }
+    response_item(target, item);
+    if (!error_type.empty()) return;
+  }
+  for (const auto& [slot, shown] : shown_)
+    if (!done_items_.count(slot)) return invalid("Unfinished response item");
+  std::set<std::string> ids;
   items.clear();
   for (auto& [i, item] : done_items_) items.push_back(item);
-  if (items.empty()) items = response["output"].items();
+
   blocks.clear();
   input_errors.clear();
   bool calls = false, refused = false;
@@ -208,15 +287,32 @@ void StreamAccumulator::finish_responses(const json::Value& response) {
       blocks.push_back(Value(Object{{"type", "thinking"}, {"thinking", text}}));
     } else if (type == "function_call") {
       calls = true;
+      const auto& id = item["call_id"].as_str();
+      if (id.empty() || !ids.insert(id).second || item["name"].as_str().empty() ||
+          !item["arguments"].is_string()) return invalid("Invalid function call");
+      if (item.find("status") && item["status"].as_str() != "completed")
+        input_errors[blocks.size()] = "function call was not completed";
       const std::string& args = item["arguments"].as_str();
       Value input(Object{});
       std::string err;
       if (args.empty() || !json::try_parse(args, input, &err) || !input.is_object()) {
-        // A tool without parameters may come without arguments.
-        if (!args.empty()) input_errors[blocks.size()] = (err.empty() ? "input is not a JSON object" : err) + " | raw: " + args.substr(0, 300);
+        input_errors[blocks.size()] = (err.empty() ? "input is not a JSON object" : err) + " | raw: " + args.substr(0, 300);
         input = Value(Object{});
         item.set("arguments", "{}");  // it has to be valid to be sent back
       }
+      blocks.push_back(Value(Object{{"type", "tool_use"}, {"id", item["call_id"]}, {"name", item["name"]}, {"input", std::move(input)}}));
+    } else if (type == "custom_tool_call") {
+      // A freeform tool's raw text: in history it is the input's one parameter (see freeform_parameter).
+      calls = true;
+      const auto& id = item["call_id"].as_str();
+      if (id.empty() || !ids.insert(id).second || item["name"].as_str().empty() || !item["input"].is_string())
+        return invalid("Invalid custom tool call");
+      if (item.find("status") && item["status"].as_str() != "completed")
+        input_errors[blocks.size()] = "custom tool call was not completed";
+      const std::string parameter(freeform_parameter(item["name"].as_str()));
+      Value input(Object{});
+      if (parameter.empty()) input_errors[blocks.size()] = "this tool takes JSON input, not raw text";
+      else input.set(parameter, item["input"]);
       blocks.push_back(Value(Object{{"type", "tool_use"}, {"id", item["call_id"]}, {"name", item["name"]}, {"input", std::move(input)}}));
     }
   }

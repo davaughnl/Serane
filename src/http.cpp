@@ -132,7 +132,7 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
   curl_easy_setopt(curl_, CURLOPT_TCP_KEEPALIVE, 1L);
   curl_easy_setopt(curl_, CURLOPT_TCP_NODELAY, 1L);
   curl_easy_setopt(curl_, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(curl_, CURLOPT_USERAGENT, "gx/" GX_VERSION);
+  curl_easy_setopt(curl_, CURLOPT_USERAGENT, "pikachu/" PIKACHU_VERSION);
 
   CURLcode rc = curl_easy_perform(curl_);
   long status = 0;

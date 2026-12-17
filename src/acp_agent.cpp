@@ -2,6 +2,7 @@
 // messages only; diagnostics go to stderr.
 #include <unistd.h>
 
+#include <cctype>
 #include <condition_variable>
 #include <cstdio>
 #include <filesystem>
@@ -12,8 +13,10 @@
 #include <thread>
 
 #include "acp.hpp"
+#include "patch.hpp"
 
 #include "provider.hpp"
+#include "file_io.hpp"
 
 namespace ax {
 
@@ -31,18 +34,22 @@ std::string relative(const std::string& path, const std::string& cwd) {
 }
 
 std::string tool_kind(const std::string& name) {
+  if (name == "search") return "search";
   if (name == "read_file") return "read";
   if (name == "mcp") return "search";
-  if (name == "write_file" || name == "edit_file") return "edit";
+  if (is_file_write_tool(name)) return "edit";
   if (name == "bash" || name == "process") return "execute";
   return "other";
 }
 
 std::string tool_title(const std::string& name, const Value& in, const std::string& cwd) {
   const std::string& p = in["path"].as_str();
+  if (name == "browser" || name == "computer") return name + " " + tool_summary(name, in);
+  if (name == "search") return "Search " + tool_summary(name, in);
   if (name == "read_file") return "Read " + relative(p, cwd);
   if (name == "write_file") return "Write " + relative(p, cwd);
   if (name == "edit_file") return "Edit " + relative(p, cwd);
+  if (name == "apply_patch") return "Patch " + tool_summary(name, in);
   if (name == "bash") return "`" + tool_summary(name, in) + "`";
   if (name == "process") return "Process " + tool_summary(name, in);
   if (name == "mcp") return "MCP tools: " + tool_summary(name, in);
@@ -55,13 +62,19 @@ std::string tool_title(const std::string& name, const Value& in, const std::stri
   return name;
 }
 
-Value config_options(const Config& c) {
+Value config_options(const Config& c, const std::vector<std::string>& discovered = {}) {
   Array models;
   bool listed = false;
   const Provider* provider = find_provider(c.provider);
-  for (const auto& model : provider ? provider->models : std::vector<ProviderModel>{}) {
-    models.push_back(Value(Object{{"value", model.id}, {"name", model.id}}));
-    if (c.model == model.id) listed = true;
+  std::vector<std::string> ids = discovered;
+  if (ids.empty() && provider)
+    for (const auto& model : provider->models) ids.push_back(model.id);
+  for (const auto& id : ids) {
+    const auto suffix = id.find("  (translated from ");
+    const std::string value = id.substr(0, suffix);
+    if (value.empty()) continue;
+    models.push_back(Value(Object{{"value", value}, {"name", id}}));
+    if (c.model == value) listed = true;
   }
   if (!listed) models.push_back(Value(Object{{"value", c.model}, {"name", c.model}}));
   Array efforts;
@@ -75,13 +88,14 @@ Value config_options(const Config& c) {
   });
 }
 
-Value modes(bool yolo) {
-  return Value(Object{
-      {"availableModes",
-       Value(Array{Value(Object{{"id", "ask"}, {"name", "Ask"}, {"description", "Ask before changes; only reading is automatic"}}),
-                   Value(Object{{"id", "yolo"}, {"name", "Yolo"}, {"description", "Run every tool without asking"}})})},
-      {"currentModeId", yolo ? "yolo" : "ask"},
-  });
+Value modes(ApprovalMode current) {
+  Array available;
+  for (const ApprovalModeInfo& m : approval_modes()) {
+    std::string title = m.name;
+    title[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(title[0])));
+    available.push_back(Value(Object{{"id", m.name}, {"name", title}, {"description", m.about}}));
+  }
+  return Value(Object{{"availableModes", Value(std::move(available))}, {"currentModeId", approval_mode_name(current)}});
 }
 
 // ACP prompt content -> Messages API user content.
@@ -115,6 +129,13 @@ Array approval_content(const std::string& name, const Value& in, const std::stri
                          {"newText", visible(in["content"].as_str())}})};
   }
   Array out;
+  if (name == "apply_patch") {
+    for (const PatchPreview& f : patch_previews(in, cwd))
+      out.push_back(Value(Object{{"type", "diff"}, {"path", f.path},
+                                 {"oldText", f.exists ? Value(visible(f.before)) : Value()},
+                                 {"newText", f.deleted ? std::string() : visible(f.after)}}));
+    if (!out.empty()) return out;
+  }
   if (name == "edit_file") {
     if (in["replace_all"].as_bool(false))
       out.push_back(Value(Object{{"type", "content"}, {"content", Value(Object{{"type", "text"}, {"text", "Replaces every occurrence:"}})}}));
@@ -154,8 +175,14 @@ class AcpFrontend : public Frontend {
              {"kind", tool_kind(name)},
              {"status", "pending"},
              {"rawInput", input}};
-    std::string path = tool_path(ToolContext{cwd_, nullptr}, name, input);
-    if (!path.empty()) u.emplace_back("locations", Value(Array{Value(Object{{"path", path}})}));
+    Array locations;
+    for (const std::string& path : tool_paths(ToolContext{cwd_, nullptr}, name, input))
+      locations.push_back(Value(Object{{"path", path}}));
+    if (locations.empty())
+      if (std::string path = tool_path(ToolContext{cwd_, nullptr}, name, input); !path.empty())
+        locations.push_back(Value(Object{{"path", path}}));
+    if (!locations.empty()) u.emplace_back("locations", Value(std::move(locations)));
+    if (name == "apply_patch") patch_before_[id] = patch_previews(input, cwd_);  // so the end can show diffs
     update(Value(std::move(u)));
   }
 
@@ -194,10 +221,34 @@ class AcpFrontend : public Frontend {
 
   void tool_end(const std::string& id, const std::string& name, const Value& in, const ToolResult& r) override {
     Array content;
+    struct Forget {  // whatever happens below
+      std::map<std::string, std::vector<PatchPreview>>& m;
+      const std::string& id;
+      ~Forget() { m.erase(id); }
+    } forget{patch_before_, id};
     std::string path = tool_path(ToolContext{cwd_, nullptr}, name, in);
     if (!r.is_error && name == "edit_file") {
       content.push_back(Value(Object{{"type", "diff"}, {"path", path}, {"oldText", in["old_string"].as_str()},
                                      {"newText", in["new_string"].as_str()}}));
+    } else if (name == "apply_patch" && !r.changes.empty()) {
+      const std::vector<PatchPreview> before = std::move(patch_before_[id]);
+      auto find = [&](const std::string& path, bool moved) -> const PatchPreview* {
+        for (const PatchPreview& p : before)
+          if ((moved ? p.moved_from : p.path) == path) return &p;
+        return nullptr;
+      };
+      for (const FileChange& c : r.changes) {
+        std::string now;
+        if (c.deleted) {
+          if (find(c.path, true)) continue;  // a move: shown with its new path
+          content.push_back(Value(Object{{"type", "content"}, {"content", Value(Object{{"type", "text"}, {"text", "Deleted " + relative(c.path, cwd_)}})}}));
+        } else if (current_text(c.path, now)) {
+          const PatchPreview* p = find(c.path, false);
+          content.push_back(Value(Object{{"type", "diff"}, {"path", c.path},
+                                         {"oldText", p && p->exists ? Value(p->before) : Value()}, {"newText", now}}));
+        }
+      }
+      if (r.is_error) content.push_back(Value(Object{{"type", "content"}, {"content", Value(Object{{"type", "text"}, {"text", r.text}})}}));
     } else if (!r.is_error && name == "write_file") {
       content.push_back(Value(Object{{"type", "diff"}, {"path", path}, {"oldText", nullptr},
                                      {"newText", in["content"].as_str()}}));
@@ -226,6 +277,7 @@ class AcpFrontend : public Frontend {
   void update(Value u) { peer_.notify("session/update", Value(Object{{"sessionId", sid_}, {"update", std::move(u)}})); }
 
  private:
+  std::map<std::string, std::vector<PatchPreview>> patch_before_;  // apply_patch calls: their files as they were
   void chunk(const char* kind, std::string_view text) {
     if (text.empty()) return;
     update(Value(Object{{"sessionUpdate", kind}, {"content", Value(Object{{"type", "text"}, {"text", text}})}}));
@@ -251,6 +303,7 @@ struct Session {
   std::mutex mu;
   Config pending;
   bool has_pending = false;
+  std::vector<std::string> models;  // provider results, guarded by mu
 };
 
 std::string new_session_id() {
@@ -261,10 +314,10 @@ std::string new_session_id() {
 }
 
 // Signing in happens in a terminal, so it's only offered to clients that can open one, which they say with
-// `auth.terminal`. They run this program as they did to start it, with `args` added: `gx acp login`.
+// `auth.terminal`. They run this program as they did to start it, with `args` added: `pikachu acp login`.
 Array auth_methods(const Value& params, std::string provider) {
   if (!params["clientCapabilities"]["auth"]["terminal"].as_bool()) return {};
-  if (const char* name = std::getenv("GX_PROVIDER"); provider.empty() && name) provider = name;
+  if (const char* name = std::getenv("PIKACHU_PROVIDER"); provider.empty() && name) provider = name;
   const Provider* p = find_provider(provider);
   if (!provider.empty() && (!p || std::string(p->id) != "chatgpt")) return {};  // it wouldn't help
   return {Value(Object{{"id", "chatgpt"},
@@ -326,7 +379,7 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
                                          {"promptCapabilities",
                                           Value(Object{{"image", false}, {"audio", false}, {"embeddedContext", true}})},
                                          {"mcpCapabilities", Value(Object{{"http", true}, {"sse", false}})}})},
-                           {"agentInfo", Value(Object{{"name", "gx"}, {"title", "gx"}, {"version", GX_VERSION}})},
+                           {"agentInfo", Value(Object{{"name", "pikachu"}, {"title", "pikachu"}, {"version", PIKACHU_VERSION}})},
                            {"authMethods", Value(auth_methods(params, provider_id))},
                        }));
     } else if (method == "authenticate") {
@@ -354,19 +407,31 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
         if (f.project && !project_trusted(cwd)) continue;
         for (auto& c : f.servers) servers.push_back(std::move(c));
       }
-      for (const auto& w : warnings) std::fprintf(stderr, "gx: %s\n", w.c_str());
+      for (const auto& w : warnings) std::fprintf(stderr, "pikachu: %s\n", w.c_str());
       s->mcp = std::make_unique<McpManager>();
       s->mcp->start(std::move(servers), cwd);
       s->fe = std::make_unique<AcpFrontend>(peer, s->id, cwd, &s->cancel);
       s->agent = std::make_unique<Agent>(cfg, s->fe.get(), s->mcp.get(), &s->cancel);
       s->fe->set_agent(s->agent.get());
-      Value result(Object{{"sessionId", s->id}, {"modes", modes(cfg.yolo)}, {"configOptions", config_options(cfg)}});
+      Value result(Object{{"sessionId", s->id}, {"modes", modes(cfg.approvals)}, {"configOptions", config_options(cfg)}});
+      Session* created = s.get();
       {
         std::lock_guard<std::mutex> g(mu);
         sessions[s->id] = std::move(s);
       }
       std::string sid = result["sessionId"].as_str();
       peer.respond(id, std::move(result));
+      // Do not block session startup on the provider's model endpoint.
+      std::thread([created, cfg]() {
+        std::vector<std::string> models;
+        std::string error;
+        if (!list_models(cfg, models, error) || models.empty()) return;
+        std::lock_guard<std::mutex> g(created->mu);
+        created->models = std::move(models);
+        const Config& current = created->has_pending ? created->pending : created->agent->config();
+        created->fe->update(Value(Object{{"sessionUpdate", "config_option_update"},
+                                         {"configOptions", config_options(current, created->models)}}));
+      }).detach();
       peer.notify("session/update",
                   Value(Object{{"sessionId", sid},
                                {"update", Value(Object{{"sessionUpdate", "available_commands_update"},
@@ -385,7 +450,7 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
             Config& c = s->agent->config();
             c.model = s->pending.model;
             c.effort = s->pending.effort;
-            c.yolo = s->pending.yolo;
+            c.approvals = s->pending.approvals;
             s->has_pending = false;
           }
         }
@@ -406,12 +471,13 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
         s->busy = false;
         const Usage& u = s->fe->last_.usage;
         const int64_t in = u.input + u.cache_read + u.cache_write;
-        peer.respond(id, Value(Object{{"stopReason", stop},
-                                      {"usage", Value(Object{{"inputTokens", in},
-                                                             {"outputTokens", u.output},
-                                                             {"cachedReadTokens", u.cache_read},
-                                                             {"cachedWriteTokens", u.cache_write},
-                                                             {"totalTokens", in + u.output}})}}));
+        Value usage(Object{{"inputTokens", in},
+                           {"outputTokens", u.output},
+                           {"cachedReadTokens", u.cache_read},
+                           {"cachedWriteTokens", u.cache_write},
+                           {"totalTokens", in + u.output}});
+        if (u.reasoning > 0) usage.set("thoughtTokens", u.reasoning);  // only where the API reports it
+        peer.respond(id, Value(Object{{"stopReason", stop}, {"usage", std::move(usage)}}));
         s->fe->last_ = {};
       }).detach();
     } else if (method == "session/cancel") {
@@ -426,9 +492,10 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
       }
       if (method == "session/set_mode") {
         const std::string& m = params["modeId"].as_str();
-        if (m != "ask" && m != "yolo") return peer.respond_error(id, -32602, "unknown mode: " + m);
-        s->pending.yolo = m == "yolo";
-        if (!s->busy) s->agent->config().yolo = s->pending.yolo;
+        ApprovalMode mode;
+        if (!parse_approval_mode(m, mode)) return peer.respond_error(id, -32602, "unknown mode: " + m);
+        s->pending.approvals = mode;
+        if (!s->busy) s->agent->config().approvals = mode;
         peer.respond(id, Value(Object{}));
         s->fe->update(Value(Object{{"sessionUpdate", "current_mode_update"}, {"currentModeId", m}}));
       } else {
@@ -437,7 +504,7 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
         if (key == "model" && !val.empty()) s->pending.model = val;
         else if (key == "effort" && !val.empty()) s->pending.effort = val;
         else return peer.respond_error(id, -32602, "unknown config option: " + key);
-        peer.respond(id, Value(Object{{"configOptions", config_options(s->pending)}}));
+        peer.respond(id, Value(Object{{"configOptions", config_options(s->pending, s->models)}}));
       }
     } else if (idp) {
       peer.respond_error(id, -32601, "method not found: " + method);

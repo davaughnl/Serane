@@ -1,7 +1,7 @@
 // Shrinking what the model reads again and again: lines worth keeping from long
 // output, and folding older tool results once the prompt cache makes that pay.
 // After caveman's "aged tool output" compaction (github.com/JuliusBrussee/caveman,
-// Apache-2.0), rewritten for gx.
+// Apache-2.0), rewritten for pikachu.
 #pragma once
 
 #include <cstdint>
@@ -14,7 +14,7 @@ namespace ax {
 bool notable_line(std::string_view line);
 
 // The first marker of a folded result, so it isn't folded again.
-inline constexpr std::string_view kFoldedMark = "[gx folded this older result";
+inline constexpr std::string_view kFoldedMark = "[pikachu folded this older result";
 
 // An older tool result cut down to its first lines, the lines that mention errors, warnings or
 // test totals, and its last lines, with counts of what was left out, after `header`.

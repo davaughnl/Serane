@@ -216,9 +216,9 @@ bool merge_provider_config(std::vector<Provider>& list, const Value& config, std
 }
 
 bool load_provider_config(std::vector<Provider>& list, std::string& error) {
-  const char* override = std::getenv("GX_MODELS_FILE");
+  const char* override = std::getenv("PIKACHU_MODELS_FILE");
   const bool explicit_path = override && *override;
-  const std::string path = explicit_path ? expand_home(override) : expand_home("~/.gx-cli/models.json");
+  const std::string path = explicit_path ? expand_home(override) : expand_home("~/.pikachu/models.json");
   std::error_code ec;
   const bool exists = std::filesystem::exists(path, ec);
   if (!exists && !ec && !explicit_path) return true;

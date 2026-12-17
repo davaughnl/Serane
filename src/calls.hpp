@@ -1,9 +1,9 @@
-// Code mode: lets a command that gx runs call MCP tools, so that a script can combine calls and
+// Code mode: lets a command that pikachu runs call MCP tools, so that a script can combine calls and
 // filter large results before the model sees them.
 //
-// `gx mcp call`, in the command, asks the gx that started it to make the call, so approvals and
+// `pikachu mcp call`, in the command, asks the pikachu that started it to make the call, so approvals and
 // everything else work as for the model's own calls. Each command gets a socket of its own, in a folder
-// only the user can use, and a random key. Both stop working when gx stops waiting for the command.
+// only the user can use, and a random key. Both stop working when pikachu stops waiting for the command.
 #pragma once
 
 #include <atomic>
@@ -19,10 +19,10 @@
 
 namespace ax {
 
-// $GX_CALLS if there couldn't be a server.
+// $PIKACHU_CALLS if there couldn't be a server.
 constexpr const char* kNoCalls = "unavailable";
 
-// How `gx mcp call` exits.
+// How `pikachu mcp call` exits.
 enum CallExit { kCallOk = 0, kCallFailed = 1, kCallUsage = 2, kCallNotRun = 3, kCallUnknown = 4 };
 
 class CallServer {
@@ -37,7 +37,7 @@ class CallServer {
   CallServer(const CallServer&) = delete;
   CallServer& operator=(const CallServer&) = delete;
 
-  std::string address() const { return path_ + ":" + key_; }  // for the command, in $GX_CALLS
+  std::string address() const { return path_ + ":" + key_; }  // for the command, in $PIKACHU_CALLS
   bool waiting() const;
   void handle_next(const Handler& handler);
   bool used() const { return used_; }
@@ -64,7 +64,7 @@ class CallServer {
 // `left_out` says what else there was.
 std::string mcp_data(const json::Value& result, std::string& left_out);
 
-// `gx mcp call <args>`. Returns the exit status.
+// `pikachu mcp call <args>`. Returns the exit status.
 int run_mcp_call(int argc, char** argv);
 
 }  // namespace ax

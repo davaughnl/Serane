@@ -34,7 +34,7 @@ struct McpConfigFile {
   std::vector<McpServerConfig> servers;
 };
 
-// Reads ~/.gx-cli/mcp.json and <cwd>/.mcp.json ({"mcpServers": {...}} or {"servers": {...}}).
+// Reads ~/.pikachu/mcp.json and <cwd>/.mcp.json ({"mcpServers": {...}} or {"servers": {...}}).
 std::vector<McpConfigFile> load_mcp_config(const std::string& cwd, std::vector<std::string>& warnings);
 // Parses one config text (exposed for tests and ACP-provided servers).
 std::vector<McpServerConfig> parse_mcp_config(const std::string& text, const std::string& source,

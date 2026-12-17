@@ -48,7 +48,7 @@ struct SpawnSpec {
   bool new_session = false;  // no controlling terminal; also a new process group
   std::string tty;           // with new_session: the terminal to control. The fds must be open on it
   // Also pass on providers' API keys. Only for programs that sign in with them: anything else could
-  // leak them. Without this, only the ones in `env` or named in $GX_PASS_KEYS are passed on.
+  // leak them. Without this, only the ones in `env` or named in $PIKACHU_PASS_KEYS are passed on.
   bool keep_keys = false;
 };
 

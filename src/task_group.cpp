@@ -1,4 +1,5 @@
 #include "task_group.hpp"
+#include "patch.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -12,6 +13,7 @@
 #include <thread>
 
 #include "agent.hpp"
+#include "shell_policy.hpp"
 
 namespace ax {
 namespace {
@@ -183,10 +185,13 @@ std::string ToolPolicy::refuse(const std::string& name, const json::Value& input
   if (name == "bash" && !is_read_only_command(input["command"].as_str()))
     return "Not run: in a task, shell commands may only read (no builds, installs, redirects or file changes). Say in your "
            "report what should be run; the orchestrator runs builds and tests after the group.";
-  if (name == "write_file" || name == "edit_file") {
-    const std::string path = canonical(input["path"].as_str(), cwd);
-    for (const std::string& f : files)
-      if (!path.empty() && inside(path, f)) return "";
+  if (is_file_write_tool(name)) {
+    std::vector<std::string> paths = name == "apply_patch" ? patch_paths(input) : std::vector<std::string>{input["path"].as_str()};
+    auto allowed = [&](const std::string& given) {
+      const std::string path = canonical(given, cwd);
+      return !path.empty() && std::any_of(files.begin(), files.end(), [&](const std::string& f) { return inside(path, f); });
+    };
+    if (!paths.empty() && std::all_of(paths.begin(), paths.end(), allowed)) return "";
     return "Not run: task " + task + " may only change the files it was given. If another file must change, say so in your "
            "report.";
   }
@@ -349,7 +354,7 @@ ToolResult run_task_group(const TaskRequest& request, const TeamConfig& team, co
     auto policy = std::make_shared<ToolPolicy>();
     policy->task = t.id;
     for (const std::string& tool : role.tools)
-      if (!t.files.empty() || (tool != "write_file" && tool != "edit_file")) policy->tools.insert(tool);
+      if (!t.files.empty() || !is_file_write_tool(tool)) policy->tools.insert(tool);
     policy->files = t.files;
     c->cfg.policy = policy;
     c->brief = task_brief(request, t, role);

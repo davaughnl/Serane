@@ -11,8 +11,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include <vector>
 
+#include "approvals.hpp"
 #include "compaction.hpp"
 #include "catalog.hpp"
 #include "api.hpp"
@@ -30,6 +30,13 @@
 namespace ax {
 
 class McpManager;
+class McpClient;
+class ReadBatch;
+struct ToolTraits {
+  bool may_change = true;
+  bool parallel_read = false;
+  bool approval = true;
+};
 struct TeamConfig;
 struct ToolPolicy;
 
@@ -48,12 +55,13 @@ struct Config {
   std::string effort = "high";
   int max_tokens = 64000;
   int max_turns = 0;           // model requests per prompt (0 = no limit)
-  bool yolo = false;           // skip approval prompts
+  ApprovalMode approvals = default_approval_mode();  // what runs without asking
   bool show_thinking = true;   // request summarized thinking
   bool fallbacks = true;       // server-side refusal fallbacks
   bool auto_compact = true;    // summarize earlier messages when the context gets large
   CompactionPolicy compact_at;  // when: a share of the context window (50%), or a fixed number of tokens
-  bool tool_previews = false;  // smaller previews for recognized large tool outputs
+  bool browser = false, computer_use = false;  // session-scoped first-party automation helpers
+  bool tool_previews = true;  // smaller previews for recognized large tool outputs
   bool feedback = true;        // syntax checks, change reports and stale-file notes on tool results
   bool watch = true;           // bring change reports up to date from a native file watcher (macOS)
   bool wakes = false;          // offer the wake tool and let events start turns (interactive terminal only)
@@ -84,6 +92,8 @@ struct TurnStats {
   Usage usage;
   int requests = 0;  // model requests, retries included
   double seconds = 0;
+  double generation_rate_sum = 0;
+  int generation_requests = 0;
   std::string stop_reason;  // see run_turn
 };
 
@@ -142,10 +152,13 @@ class Agent {
   // end_turn | max_tokens | max_turns | refusal | denied | cancelled | error, or another
   // reason from the API, such as model_context_window_exceeded. Only end_turn is success.
   std::string run_turn(const std::string& text);
+  // A message the user typed: files and folders it names as @path go with it (see mentions.hpp).
+  std::string run_user_turn(const std::string& text);
   std::string run_turn(json::Array user_content);
   // A turn started by wake rules that fired, not by the user (see wakes.hpp). note: what fired.
   std::string run_woken_turn(const std::string& note);
   WakeHub* wakes() { return wakes_.get(); }  // null unless cfg.wakes
+  void stop_automation();
   void clear();  // also stops its processes
   // Whether this conversation has begun, so its tools are fixed until clear().
   bool started() const { return tools_ready_ || resumed_ || !messages_.empty(); }
@@ -173,8 +186,12 @@ class Agent {
   Undo& undo() { return undo_; }
   Processes& processes() { return processes_; }
   Config& config() { return cfg_; }
+  void save_settings();  // remember interactive model and effort changes
   const Usage& totals() const { return totals_; }
   int64_t context_tokens() const { return context_tokens_; }
+  int64_t context_window() const { return window_; }  // 0 if it isn't known
+  // Where output and approvals go from now on. Not during a turn.
+  void set_frontend(Frontend* frontend) { fe_ = frontend; }
 
  private:
   // Why the API won't accept a request, if resending it as it is can't help.
@@ -224,7 +241,7 @@ class Agent {
   std::string build_body(size_t count, bool compact_now, bool warm = false);
   bool starts_with_summary() const;
   size_t unaccepted() const;  // index of the first message the API hasn't replied to
-  bool needs_approval(const std::string& name, const json::Value& input) const;
+  ToolTraits classify(const std::string& name, const json::Value& input) const;
   bool fallbacks() const;
   std::string process_news(bool flush_checks = false);
   // Where notes reach the model: after a tool result (the last of a response also gets the syntax checks),
@@ -236,8 +253,32 @@ class Agent {
   void append_feedback_state();
   bool feedback_pending_ = false;
   std::string saved_feedback_;
-  int64_t tool_attempts_ = 0, tool_executions_ = 0;
-  ToolResult execute(const std::string& name, const json::Value& input, bool back_to_back);
+  int64_t tool_attempts_ = 0, tool_executions_ = 0, parallel_reads_ = 0, tool_ms_ = 0;
+  struct RequestTiming {
+    std::chrono::steady_clock::time_point start;
+    int64_t first_delta = -1, first_text = -1, first_tool = -1;
+    void mark(int64_t& field) {
+      if (field < 0) field = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - start).count();
+    }
+  } timing_;
+  ToolResult execute(const std::string& name, const json::Value& input, bool back_to_back,
+                     const ToolTraits& traits, ReadBatch& batch, size_t index);
+  // The tool calls of one model response, run in order; an exec script's calls share its caller's.
+  struct CallRun {
+    std::string* did;     // what tools may have changed this turn, in case it has to be undone
+    size_t* listed;       // how many of those
+    ReadBatch* batch;     // reads running alongside
+    bool stop = false;    // the user interrupted or declined: run nothing more
+    bool after_bash = false, after_save = false;  // the last call ran bash, and the files were saved after it
+  };
+  // One call, as the model made it: refusals, approval, undo, the tool and feedback. schedule_reads may
+  // start the reads that follow a read.
+  ToolResult run_call(const std::string& id, const std::string& name, const json::Value& input, CallRun& run,
+                      size_t index, const std::function<void()>& schedule_reads = {}, bool nested = false);
+  // The `exec` tool: a script whose tools.<name>(...) calls each go through run_call. See agent_exec.cpp.
+  ToolResult run_exec(const std::string& id, const json::Value& input, CallRun& run);
+  json::Object script_store_;  // what exec scripts store() for later ones
   ToolResult run_tasks(const json::Value& input);  // the `task` tool; see agent_team.cpp
   std::string refuse(const std::string& name, const json::Value& input) const;  // why it can't run, or ""
   std::string report(const Instructions::Loaded& loaded);  // tells the user; returns the text, tagged
@@ -250,6 +291,9 @@ class Agent {
   Config cfg_;
   Frontend* fe_;
   McpManager* mcp_;
+  std::map<std::string, std::unique_ptr<McpClient>> automation_;
+  bool prepare_automation(json::Array& defs);
+  std::string check_automation(const std::string& name, const json::Value& input) const;
   std::atomic<bool>* cancel_;
   HttpClient http_;
   json::Value system_;
@@ -278,6 +322,8 @@ class Agent {
   json::Array messages_;
   std::set<std::string> always_allow_;
   Usage totals_;
+  double generation_rate_sum_ = 0;
+  int generation_requests_ = 0;
   int64_t context_tokens_ = 0;
   // Prompt caching, whatever the provider: the prompt tokens of the last request, which the next one should
   // mostly read from the cache. 0 when the history or the request's settings have changed since.
@@ -304,7 +350,7 @@ class Agent {
   std::string request_effort() const;
   void mark_effort(json::Value& prompt);  // on a new prompt, if the effort has changed since the last one
   void append_messages(std::string& out, size_t count) const;  // Messages API, with effort changes
-  // Cache warming: while gx waits for the user, the last request is sent again with no output shortly before
+  // Cache warming: while pikachu waits for the user, the last request is sent again with no output shortly before
   // its cache entry expires, while what that saves on average is worth more than it costs (see start_warming).
   struct Warmer;
   std::unique_ptr<Warmer> warmer_;

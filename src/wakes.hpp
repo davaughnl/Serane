@@ -1,5 +1,5 @@
 // Waking an idle agent (SPEC.md, "Wakes"): the model asks, with the `wake` tool, to be woken when a
-// background process ends or prints something, when files change, or at a time. While gx waits for
+// background process ends or prints something, when files change, or at a time. While pikachu waits for
 // the user's next message, a rule that fires starts a turn by itself.
 //
 // Sources call in from any thread (process reader threads, the FSEvents queue): everything is behind
@@ -44,7 +44,7 @@ class WakeHub {
 
   // The main thread, at turn boundaries and while idle.
   int fd() const { return pipe_[0]; }  // readable when something fired
-  // gx waits for the user (true) or runs a turn (false). Ending a turn settles what fired during it:
+  // pikachu waits for the user (true) or runs a turn (false). Ending a turn settles what fired during it:
   // told(id) says whether the model already heard that process end, and then its rule is dropped.
   void set_idle(bool idle, const std::function<bool(int)>& told = {});
   // Milliseconds until the next deadline (-1: none). Moves rules that are due into what fired.

@@ -1,12 +1,16 @@
 #include "term_ui.hpp"
 
+#include "choices.hpp"
+
 #include <poll.h>
 #include <termios.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "composer.hpp"
 
@@ -61,7 +65,13 @@ ReadResult read_line(std::string& line, const IdleWait* wait) {
   }
 }
 
-bool can_ask_user() { return isatty(STDIN_FILENO); }
+namespace {
+std::atomic<bool> g_screen_owned{false};
+}  // namespace
+
+bool can_ask_user() { return isatty(STDIN_FILENO) && !g_screen_owned.load(); }
+
+void set_screen_owned(bool owned) { g_screen_owned.store(owned); }
 
 void discard_pending_input() {
   if (isatty(STDIN_FILENO)) tcflush(STDIN_FILENO, TCIFLUSH);
@@ -106,9 +116,25 @@ void Term::out(std::string_view s) {
   if (s.empty()) return;
   std::lock_guard<std::recursive_mutex> g(mu_);
   const std::string safe = visible(s);
+  last_ = safe.back();
+  if (sink_) return sink_(safe, style_);
   std::fwrite(safe.data(), 1, safe.size(), stdout);
   std::fflush(stdout);
+}
+
+void Term::reply(std::string_view s) {
+  std::lock_guard<std::recursive_mutex> g(mu_);
+  if (!sink_) return out(s);
+  const std::string safe = visible(s);
+  if (safe.empty()) return;
   last_ = safe.back();
+  sink_(safe, ansi::markdown);
+}
+
+void Term::set_sink(Sink sink) {
+  std::lock_guard<std::recursive_mutex> g(mu_);
+  sink_ = std::move(sink);
+  style_ = nullptr;
 }
 
 void Term::diff(const std::vector<DiffLine>& lines) {
@@ -123,13 +149,15 @@ void Term::diff(const std::vector<DiffLine>& lines) {
 }
 
 void Term::style(const char* code) {
-  if (!color_) return;
   std::lock_guard<std::recursive_mutex> g(mu_);
+  style_ = std::strcmp(code, ansi::reset) == 0 ? nullptr : code;
+  if (!color_ || sink_) return;
   std::fputs(code, stdout);
 }
 
 void Term::control(const std::string& codes) {
   std::lock_guard<std::recursive_mutex> g(mu_);
+  if (sink_) return;
   std::fwrite(codes.data(), 1, codes.size(), stdout);
   std::fflush(stdout);
 }
@@ -210,7 +238,7 @@ void TerminalFrontend::block_stop(const json::Value& b) {
 void TerminalFrontend::reply_discarded() {
   end_thinking();
   t_.ensure_newline();
-  t_.styled(ansi::yellow, "[the reply was cut off; ignore it, gx is asking again]\n");
+  t_.styled(ansi::yellow, "[the reply was cut off; ignore it, pikachu is asking again]\n");
 }
 
 void TerminalFrontend::tool_start(const std::string&, const std::string& name, const json::Value& input) {
@@ -237,29 +265,19 @@ Frontend::Approval TerminalFrontend::approve(const std::string&, const std::stri
   if (!about.empty()) t_.styled(ansi::dim, "  " + visible(about) + "\n");
   t_.diff(approval_details(name, input, ""));
   discard_pending_input();
-  for (;;) {
-    t_.styled(ansi::yellow, "  allow " + name + "? ");
-    t_.styled(ansi::dim, std::string("[y]es") + (scope.empty() ? "" : "  [a]lways for " + scope) +
-                             "  [n]o, or type feedback: ");
-    std::string ans;
-    ReadResult r = read_line(ans);
-    t_.mark_line_start();
-    if (r == ReadResult::Interrupted) {
-      g_cancel.store(true);  // Ctrl-C at the prompt cancels the turn
-      t_.out("\n");
-      return Approval::Deny;
-    }
-    if (r != ReadResult::Line) {
-      t_.out("\n");
-      return Approval::Deny;
-    }
-    if (ans == "y" || ans == "Y" || ans == "yes") return Approval::Allow;
-    if (!scope.empty() && (ans == "a" || ans == "A" || ans == "always")) return Approval::AllowAlways;
-    if (ans == "n" || ans == "N" || ans == "no") return Approval::Deny;
-    if (ans.find_first_not_of(" \t") == std::string::npos) continue;  // Enter alone never approves
-    feedback = ans;
-    return Approval::Deny;
-  }
+  Choices choices{"  allow " + name + "?"};
+  choices.items.push_back({"Yes", "", "y", 'y'});
+  if (!scope.empty()) choices.items.push_back({"Yes, and don't ask again", "for " + scope, "a", 'a'});
+  choices.items.push_back({"No", "", "n", 'n'});
+  choices.items.push_back({"No, and tell pikachu what to do instead", "", "tell", 0});
+  choices.typed = static_cast<long>(choices.items.size() - 1);
+  choices.typed_prompt = "or type what to do instead: ";
+  const Picked pick = pick_in_terminal(t_, choices);
+  if (pick.command == "y") return Approval::Allow;
+  if (pick.command == "a") return Approval::AllowAlways;
+  if (pick.interrupted) g_cancel.store(true);  // Ctrl-C at the question cancels the turn
+  feedback = pick.command == "tell" ? pick.text : "";
+  return Approval::Deny;  // no, esc or ctrl-c
 }
 
 void TerminalFrontend::tool_end(const std::string&, const std::string&, const json::Value&, const ToolResult& r) {
@@ -287,7 +305,7 @@ std::vector<std::string> TerminalFrontend::take_messages() {
 
 void TerminalFrontend::files_changed(size_t files) {
   t_.styled(ansi::dim, "  " + std::to_string(files) + (files == 1 ? " file" : " files") + " changed · " +
-                           (composer_ ? "/undo" : "gx undo") + " puts " + (files == 1 ? "it" : "them") + " back\n");
+                           (composer_ ? "/undo" : "pikachu undo") + " puts " + (files == 1 ? "it" : "them") + " back\n");
 }
 
 const std::atomic<bool>* TerminalFrontend::send_now() const { return composer_ ? &composer_->send_now : nullptr; }
@@ -308,6 +326,11 @@ void TerminalFrontend::turn_end(const TurnStats& s) {
                 fmt_tokens(s.usage.cache_read).c_str(), fmt_tokens(s.usage.cache_write).c_str(), cached,
                 fmt_tokens(s.usage.output).c_str());
   t_.styled(ansi::dim, line);
+  if (s.generation_requests) {
+    std::snprintf(line, sizeof line, "  %.1f tok/s mean · %d measured\n",
+                  s.generation_rate_sum / s.generation_requests, s.generation_requests);
+    t_.styled(ansi::green, line);
+  }
 }
 
 }  // namespace ax

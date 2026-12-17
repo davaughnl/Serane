@@ -46,6 +46,8 @@ struct Registry {
       {"groq", "Groq", "GROQ_API_KEY", "GROQ_BASE_URL", "https://api.groq.com/openai/v1", "", Api::OpenAICompletions,
        {{"openai/gpt-oss-120b", 131072, 65536, true}, {"openai/gpt-oss-20b", 131072, 65536, true}},
        true, {"max_completion_tokens", "system", true, true, false}},
+      {"cerebras", "Cerebras", "CEREBRAS_API_KEY", "CEREBRAS_BASE_URL", "https://api.cerebras.ai/v1", "", Api::OpenAICompletions,
+       {{"inkling-2-small", 0, 0, true}}, true, {"max_tokens", "system", true, true, false}},
   };
   std::string error;
   std::vector<std::string> builtin_keys;
@@ -97,6 +99,7 @@ ModelInfo configured_model_info(const std::string& provider, const std::string& 
         // Per-message effort is an Anthropic beta, and so is a warming request with no output.
         info.effort_updates = false;
         info.cache.input_price = 0;
+        info.price = Price{};  // another provider's models aren't billed at Anthropic's prices
       }
       if (!p->messages.cache_control) info.cache.short_ttl = info.cache.long_ttl = 0;
     }
@@ -129,14 +132,14 @@ std::vector<std::string> provider_variables() {
   std::vector<std::string> out = provider_keys();
   for (const Provider& p : providers())
     if (!p.base_env.empty()) out.push_back(p.base_env);
-  out.push_back("GX_MODELS_FILE");
+  out.push_back("PIKACHU_MODELS_FILE");
   return out;
 }
 
 bool set_provider(Config& cfg, const std::string& id, const std::string& model, std::string& error, bool need_key) {
   if (!registry().error.empty()) { error = registry().error; return false; }
   std::string name = id;
-  if (name.empty() && env("GX_PROVIDER")) name = env("GX_PROVIDER");
+  if (name.empty() && env("PIKACHU_PROVIDER")) name = env("PIKACHU_PROVIDER");
   const Provider* p = name.empty() ? nullptr : find_provider(name);
   std::string ids;
   for (const Provider& q : providers()) ids += (ids.empty() ? "" : ", ") + std::string(q.id);
@@ -153,15 +156,15 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
       p = &q;
     }
     if (found.find(',') != std::string::npos) {
-      error = "more than one provider is set up (" + found + "); choose one with -p or GX_PROVIDER";
+      error = "more than one provider is set up (" + found + "); choose one with -p or PIKACHU_PROVIDER";
       return false;
     }
   }
   if (!p) {
-    error = "no model provider is set up. Run `gx login` to use a ChatGPT plan, or set ";
+    error = "no model provider is set up. Run `pikachu login` to use a ChatGPT plan, or set ";
     for (const Provider& q : providers())
       if (!q.key_env.empty() && q.id != "opencode-go") error += q.key_env + ", ";
-    error += "or use another agent's sign-in: gx -a codex, grok, opencode, claude";
+    error += "or use another agent's sign-in: pikachu -a codex, grok, opencode, claude";
     return false;
   }
 
@@ -190,7 +193,7 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
     cfg.models_url.clear();
     while (!cfg.base_url.empty() && cfg.base_url.back() == '/') cfg.base_url.pop_back();
   }
-  cfg.model = !model.empty() ? model : env("GX_MODEL") ? env("GX_MODEL") : p->models[0].id;
+  cfg.model = !model.empty() ? model : env("PIKACHU_MODEL") ? env("PIKACHU_MODEL") : p->models[0].id;
   cfg.api_key.clear();
   cfg.auth_token.clear();
   cfg.get_token = nullptr;
@@ -198,7 +201,7 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
     cfg.base_url = chatgpt_base_url();
     cfg.get_token = chatgpt_token;
     if (!chatgpt_signed_in()) {
-      error = "not signed in to ChatGPT; run `gx login`";
+      error = "not signed in to ChatGPT; run `pikachu login`";
       return false;
     }
     return true;

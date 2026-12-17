@@ -1,5 +1,7 @@
 #include "responses.hpp"
 
+#include <algorithm>
+
 namespace ax {
 
 namespace {
@@ -27,24 +29,51 @@ Value without(const Value& item, std::string_view key) {
   return Value(std::move(out));
 }
 
+Value function_tool(const Value& t) {
+  return Value(Object{{"type", "function"},
+                      {"name", t["name"]},
+                      {"description", t["description"]},
+                      {"parameters", t["input_schema"]},
+                      // Left out, the API may rewrite the schema and make optional fields required.
+                      {"strict", false}});
+}
+
+// The model writes the parameter's text as the whole input. Its description says what that text is.
+Value custom_tool(const Value& t, const Value& parameter) {
+  std::string what = parameter["description"].as_str();
+  if (!what.empty() && what[0] >= 'A' && what[0] <= 'Z') what[0] = static_cast<char>(what[0] - 'A' + 'a');
+  return Value(Object{{"type", "custom"},
+                      {"name", t["name"]},
+                      {"description", t["description"].as_str() + "\n\nThe input is " + what + ", as raw text, not JSON."},
+                      {"format", Value(Object{{"type", "text"}})}});
+}
+
 }  // namespace
+
+std::string_view freeform_parameter(std::string_view tool) {
+  if (tool == "apply_patch") return "patch";
+  if (tool == "exec") return "code";
+  return "";
+}
 
 Value responses_body(const ResponsesRequest& req, const std::string& instructions, const Value& tools) {
   Array defs;
-  for (const Value& t : tools.items())
-    defs.push_back(Value(Object{{"type", "function"},
-                                {"name", t["name"]},
-                                {"description", t["description"]},
-                                {"parameters", t["input_schema"]},
-                                // Left out, the API may rewrite the schema and make optional fields required.
-                                {"strict", false}}));
+  for (const Value& t : tools.items()) {
+    const std::string_view free = req.custom_tools ? freeform_parameter(t["name"].as_str()) : "";
+    const Value* parameter = free.empty() ? nullptr : t["input_schema"]["properties"].find(std::string(free));
+    defs.push_back(parameter ? custom_tool(t, *parameter) : function_tool(t));
+  }
   Object body{{"model", req.model},
               {"stream", true},
               {"store", false},
               {"include", Value(Array{Value("reasoning.encrypted_content")})}};
   if (!instructions_in_input(req.model)) body.emplace_back("instructions", instructions);
+  const bool any_tools = !defs.empty();
   body.emplace_back("tools", Value(std::move(defs)));
   if (req.summarize) body.emplace_back("tool_choice", "none");
+  // Independent calls in one response save a round trip each; ChatGPT's backend wants it asked for.
+  const bool extra_sets = std::any_of(req.extra.begin(), req.extra.end(), [](const auto& kv) { return kv.first == "parallel_tool_calls"; });
+  if (any_tools && !req.summarize && !extra_sets) body.emplace_back("parallel_tool_calls", true);
   if (!req.cache_key.empty()) body.emplace_back("prompt_cache_key", req.cache_key);
   for (const auto& [k, v] : req.extra) body.emplace_back(k, v);
   if (req.effort != "default") {
@@ -67,22 +96,41 @@ Value developer_item(const std::string& text) {
   return Value(Object{{"type", "message"}, {"role", "developer"}, {"content", Value(Array{text_part(text)})}});
 }
 
-void append_input_items(const Value& message, const std::string& model, Array& out) {
+// A call the history has in one form, written in the form this request offers its tool in. Converted items
+// lose their id, which belongs to the other form.
+Value InputWriter::call_item(const Value& item) {
+  const std::string& type = item["type"].as_str();
+  const std::string free(freeform_parameter(item["name"].as_str()));
+  if (type == "custom_tool_call" && !custom_tools_ && !free.empty()) {
+    const std::string args = Value(Object{{free, item["input"]}}).dump();
+    return Value(Object{{"type", "function_call"}, {"call_id", item["call_id"]}, {"name", item["name"]}, {"arguments", args}});
+  }
+  if (type == "function_call" && custom_tools_ && !free.empty()) {
+    Value args;
+    if (json::try_parse(item["arguments"].as_str(), args) && args[free].is_string())
+      return Value(Object{{"type", "custom_tool_call"}, {"call_id", item["call_id"]}, {"name", item["name"]}, {"input", args[free]}});
+  }
+  return item;
+}
+
+void InputWriter::append(const Value& message, Array& out) {
   const Value& content = message["content"];
   if (message["role"].as_str() == "assistant") {
     if (content.at(0)["type"].as_str() == "compaction") {
       out.push_back(user_item({text_part(content.at(0)["content"].as_str())}));
       return;
     }
-    const bool same_model = message["model"].as_str() == model;
+    const bool same_model = message["model"].as_str() == model_;
     for (const Value& item : message["items"].items()) {
       if (item["type"].as_str() == "reasoning") {
         // Without its encrypted content, a reasoning item only refers to something the API didn't store.
         if (same_model && !item["encrypted_content"].as_str().empty()) out.push_back(item);
-      } else {
-        // An item's id ties it to the reasoning before it.
-        out.push_back(same_model ? item : without(item, "id"));
+        continue;
       }
+      // An item's id ties it to the reasoning before it.
+      Value written = call_item(same_model ? item : without(item, "id"));
+      if (written["type"].as_str() == "custom_tool_call") custom_calls_.insert(written["call_id"].as_str());
+      out.push_back(std::move(written));
     }
     return;
   }
@@ -109,7 +157,8 @@ void append_input_items(const Value& message, const std::string& model, Array& o
         }
       }
       if (b["is_error"].as_bool()) text = "[failed]\n" + text;  // there is no error flag
-      out.push_back(Value(Object{{"type", "function_call_output"}, {"call_id", id}, {"output", text}}));
+      const char* kind = custom_calls_.count(id) ? "custom_tool_call_output" : "function_call_output";
+      out.push_back(Value(Object{{"type", kind}, {"call_id", id}, {"output", text}}));
     }
   }
   if (!parts.empty()) out.push_back(user_item(std::move(parts)));

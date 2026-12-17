@@ -1,0 +1,82 @@
+// What the pixel interface needs from whatever does the work, and what it is told back.
+// The view only draws and takes input; the backend decides what a message or a command does.
+#pragma once
+#include <string>
+#include <vector>
+
+#include "tools.hpp"  // DiffLine
+#include "choices.hpp"
+#include "diff.hpp"
+
+namespace ax::ui {
+
+struct ToolCall {
+  std::string id, verb, target;  // such as "read" and "src/main.cpp"
+  std::vector<DiffLine> diff;
+};
+
+struct ToolDone {
+  bool failed = false;
+  double seconds = 0;
+  std::string output;
+};
+
+enum class Tone { Plain, Muted, Faint, Strong, Warn, Error, Good };
+struct Styled {
+  std::string text;
+  Tone tone = Tone::Plain;
+};
+
+// What happens, as it happens. Called on the interface's thread: other threads use View::post().
+class Screen {
+ public:
+  virtual ~Screen() = default;
+  virtual void user(const std::string& text) = 0;  // a message the model now has
+  // A command being run, and what it says. Output goes under the latest command.
+  virtual void command_start(const std::string& text) = 0;
+  virtual void command_output(const std::vector<Styled>& pieces) = 0;
+  virtual void turn_start() = 0;
+  virtual void text(const std::string& delta) = 0;
+  virtual void reply(const std::string& text) = 0;  // a whole reply from before, such as a saved chat's
+  virtual void discard_reply() = 0;  // the reply so far was cut off, and is being asked for again
+  virtual void tool_start(const ToolCall& call) = 0;
+  // `always`: what answering "always" would cover, or "" if it can't be offered. `details`: everything
+  // being approved, if the call's diff doesn't show it already.
+  virtual void approve(const std::string& id, const std::string& always, const std::vector<DiffLine>& details) = 0;
+  virtual void tool_end(const std::string& id, const ToolDone& result) = 0;
+  virtual void note(const std::vector<Styled>& pieces) = 0;
+  virtual void context(long used, long size) = 0;
+  virtual void turn_end(const std::string& why) = 0;  // "" if it finished normally
+  virtual void draft(const std::string& text) = 0;    // put back in the prompt, as it wasn't sent
+  virtual void cleared() = 0;                         // the conversation started again
+  virtual void status() = 0;                          // what the backend says about itself changed
+  virtual void choose(Choices choices) = 0;
+  virtual void quit() = 0;
+};
+
+enum class Answer { Allow, Always, Deny };
+
+struct Command {
+  std::string name, about;  // such as "/undo", "undo the last turn's changes"
+};
+
+class Backend {
+ public:
+  virtual ~Backend() = default;
+  // For the header and footer. Read on the interface's thread.
+  virtual std::string name() const = 0;   // who does the work, such as "anthropic"
+  virtual std::string model() const = 0;
+  virtual std::string detail() const = 0;  // such as the effort, or ""
+  virtual std::vector<Command> commands() const = 0;
+  // A message, or a command. While a turn runs it waits, and the model may get it during the turn.
+  virtual void submit(const std::string& text) = 0;
+  virtual std::vector<std::string> queued() const = 0;  // waiting, oldest first
+  virtual std::vector<std::string> take_back() = 0;     // and forget them
+  virtual void answer(Answer a, const std::string& feedback) = 0;
+  virtual void cancel() = 0;
+  // The folder's files, relative to it, for @ mentions: null while they're still being listed (the screen is
+  // woken when they are). Read on the interface's thread.
+  virtual std::shared_ptr<const std::vector<std::string>> files() { return nullptr; }
+};
+
+}  // namespace ax::ui

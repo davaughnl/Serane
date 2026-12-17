@@ -46,9 +46,9 @@ bool apply_team(Config& cfg, const TeamConfig& team, std::optional<bool> flag, T
 }
 
 void print_team(Term& term, const TeamConfig& team, const Config& cfg, bool on) {
-  term.out(std::string("team mode is ") + (on ? "on" : "off (turn it on with --team, GX_TEAM=on or \"enabled\": true)") + "\n");
+  term.out(std::string("team mode is ") + (on ? "on" : "off (turn it on with --team, PIKACHU_TEAM=on or \"enabled\": true)") + "\n");
   for (const std::string& line : team_lines(team, cfg)) term.out(line + "\n");
-  if (team.files.empty()) term.styled(ansi::dim, "no team.json: add roles in ~/.gx-cli/team.json or ./.gx-cli/team.json\n");
+  if (team.files.empty()) term.styled(ansi::dim, "no team.json: add roles in ~/.pikachu/team.json or ./.pikachu/team.json\n");
 }
 
 bool team_command(const std::string& input, Agent& agent, Term& term) {

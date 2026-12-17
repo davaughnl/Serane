@@ -99,7 +99,7 @@ void print_sessions(Term& term, const std::vector<SessionInfo>& sessions, size_t
     term.out("\n");
   }
   if (sessions.size() > n)
-    term.styled(ansi::dim, "    and " + std::to_string(sessions.size() - n) + " older ones: gx sessions\n");
+    term.styled(ansi::dim, "    and " + std::to_string(sessions.size() - n) + " older ones: pikachu sessions\n");
 }
 
 bool print_chat(Term& term, const ChatRef& ref, std::string& error) {
@@ -126,7 +126,7 @@ bool print_chat(Term& term, const ChatRef& ref, std::string& error) {
       } else if (item.kind == Chat::Item::Message) {
         term.prompt(item.text);
       } else if (item.kind == Chat::Item::Reply) {
-        term.out(item.text);
+        term.reply(item.text);
         term.ensure_newline();
       } else {
         term.styled(ansi::cyan, "● ");

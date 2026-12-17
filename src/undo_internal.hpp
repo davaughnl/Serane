@@ -217,7 +217,7 @@ class Undo::Lock {
       close(fd_);
       fd_ = -1;
       if ((why != EWOULDBLOCK && why != EINTR) || !wait || std::chrono::steady_clock::now() > end || (cancel && cancel->load())) {
-        error = why == EWOULDBLOCK ? "another gx is using this project's saved files" : std::strerror(why);
+        error = why == EWOULDBLOCK ? "another pikachu is using this project's saved files" : std::strerror(why);
         return;
       }
       if (const int fd = ::open(wanted.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600); fd >= 0) close(fd);

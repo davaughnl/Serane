@@ -27,11 +27,15 @@ void StreamAccumulator::completion_text(const char* kind, const std::string& tex
       ? completion_block(kind) : found->second;
   completion_text_blocks_[kind] = index;
   const char* field = std::string_view(kind) == "thinking" ? "thinking" : "text";
-  blocks[index].set(field, blocks[index][field].as_str() + text);
+  Value* content = blocks[index].find(field);
+  if (!content) content = &blocks[index].set(field, "");
+  content->str_mut().append(text);
   if (cb_.on_delta) cb_.on_delta(kind, text);
 }
 
 void StreamAccumulator::handle_completions(const Value& event) {
+  const double seconds = event["time_info"]["completion_time"].as_num();
+  if (std::isfinite(seconds) && seconds > 0) completion_seconds = seconds;
   if (event["error"].is_object()) {
     const Value& e = event["error"];
     error_type = e["code"].as_str();
@@ -52,10 +56,11 @@ void StreamAccumulator::handle_completions(const Value& event) {
     usage.cache_read = std::min(usage.cache_read, prompt);
     usage.input = prompt - usage.cache_read;
     usage.output = number(u["completion_tokens"]);
+    usage.reasoning = number(u["completion_tokens_details"]["reasoning_tokens"]);
   }
   if (done) return;
   for (const Value& choice : event["choices"].items()) {
-    if (choice["index"].as_num() != 0) continue;  // gx requests one choice
+    if (choice["index"].as_num() != 0) continue;  // pikachu requests one choice
     if (completion_terminal_) continue;
     const Value& delta = choice["delta"].is_object() ? choice["delta"] : choice["message"];
     completion_text("thinking", delta["reasoning_content"].as_str() + delta["reasoning"].as_str());
@@ -64,7 +69,12 @@ void StreamAccumulator::handle_completions(const Value& event) {
       completion_text("text", delta["refusal"].as_str());
       stop_reason = "refusal";
     }
+    if (delta.find("tool_calls") && !delta["tool_calls"].is_null() && !delta["tool_calls"].is_array())
+      return invalid("Expected an array of tool calls");
     for (const Value& call : delta["tool_calls"].items()) {
+      const auto& function = call["function"];
+      if (!function.is_object() || (function.find("arguments") && !function["arguments"].is_string()))
+        return invalid("Malformed function delta");
       const double n = call["index"].as_num(-1);
       if (!std::isfinite(n) || n < 0 || n > 4095 || std::floor(n) != n) {
         error_type = "invalid_tool_call";
@@ -107,7 +117,7 @@ void StreamAccumulator::finish_completions() {
     Value input(Object{});
     std::string error;
     const std::string& raw = partial_json_[index];
-    if ((!raw.empty() && !json::try_parse(raw, input, &error)) || !input.is_object()) {
+    if (!json::try_parse(raw, input, &error) || !input.is_object()) {
       input_errors[index] = "invalid tool arguments: " + (error.empty() ? "expected a JSON object" : error);
       input = Value(Object{});
     }

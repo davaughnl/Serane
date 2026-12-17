@@ -1,6 +1,6 @@
 // "Sign in with ChatGPT": uses the plan's allowance through the OpenAI API, for locally run apps
 // (developers.openai.com/siwc/token-sharing-open-source). It doesn't read or share Codex's own
-// sign-in. ax registers itself as a public client, and keeps the session in ~/.gx-cli/chatgpt.json,
+// sign-in. ax registers itself as a public client, and keeps the session in ~/.pikachu/chatgpt.json,
 // readable only by the user.
 #pragma once
 

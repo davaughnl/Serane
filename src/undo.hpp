@@ -1,6 +1,6 @@
 // Saves the files in a project around everything that may change them, so any of it can be undone.
 //
-// They are saved as commits in a git repository of ax's own, one per project, in ~/.gx-cli/undo. The
+// They are saved as commits in a git repository of ax's own, one per project, in ~/.pikachu/undo. The
 // project's repository, if it has one, is only read: its index, commits, branches and hooks are left
 // alone. Files are saved exactly as they are: the project's .gitattributes can't convert them or run
 // filters, and no git configuration but ax's is used for saving.
@@ -59,7 +59,7 @@ class Undo {
   // too much in all. Does nothing if another ax is using this project's saves.
   bool clean_up(std::string& error);
 
-  // How much may be kept. $GX_UNDO_GB and $GX_UNDO_DAYS change it.
+  // How much may be kept. $PIKACHU_UNDO_GB and $PIKACHU_UNDO_DAYS change it.
   struct Limits {
     int64_t total = 0, project = 0;  // bytes
     int64_t seconds = 0;

@@ -1,5 +1,5 @@
 // Team mode: roles, which provider and model fills each, and what each may use (see docs/subagents.md).
-// Off unless --team, GX_TEAM=on or "enabled": true in a team.json turns it on.
+// Off unless --team, PIKACHU_TEAM=on or "enabled": true in a team.json turns it on.
 #pragma once
 
 #include <optional>
@@ -43,13 +43,13 @@ TeamConfig builtin_team();
 // instructionsFile paths are relative to. False, with the file and field in `error`, if anything is invalid.
 bool merge_team_file(TeamConfig& team, const json::Value& file, const std::string& path, const std::string& dir,
                      std::string& error);
-// ~/.gx-cli/team.json (or $GX_TEAM_FILE), then ./.gx-cli/team.json if `project_ok`. `skipped` names a project file
+// ~/.pikachu/team.json (or $PIKACHU_TEAM_FILE), then ./.pikachu/team.json if `project_ok`. `skipped` names a project file
 // that exists but was left out.
 bool load_team(const std::string& cwd, bool project_ok, TeamConfig& team, std::string& skipped, std::string& error);
 std::string project_team_file(const std::string& cwd);
 
-// Whether team mode is on: `flag` (--team / --no-team) if set, else $GX_TEAM, else the files. False with
-// `error` if GX_TEAM has another value.
+// Whether team mode is on: `flag` (--team / --no-team) if set, else $PIKACHU_TEAM, else the files. False with
+// `error` if PIKACHU_TEAM has another value.
 bool team_enabled(std::optional<bool> flag, const TeamConfig& team, bool& on, std::string& error);
 
 // The orchestrator's provider and model for the main session: -p / -m win, then the orchestrator role.
@@ -63,7 +63,7 @@ bool child_config(const Config& base, const Role& role, const std::string& provi
 // Checks every role's provider before a conversation starts, so a bad one is found early.
 bool check_team(const TeamConfig& team, const Config& base, std::string& error);
 
-// One line per role, for `gx team` and /team. Each says whether its provider is ready.
+// One line per role, for `pikachu team` and /team. Each says whether its provider is ready.
 std::vector<std::string> team_lines(const TeamConfig& team, const Config& base);
 
 }  // namespace ax

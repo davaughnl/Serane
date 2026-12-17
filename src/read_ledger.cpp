@@ -1,12 +1,22 @@
 #include "read_ledger.hpp"
+#include "patch.hpp"
 
 #include <algorithm>
 
 namespace ax {
 
 std::string ReadLedger::refuse_write(const std::string& name, const json::Value& input) const {
+  if (name == "apply_patch") {
+    for (const std::string& p : patch_added_paths(input))
+      if (std::string no = refuse_replace(resolve_tool_path(ToolContext{cwd_, nullptr}, p), "use *** Update File"); !no.empty())
+        return no;
+    return "";
+  }
   if (name != "write_file") return "";
-  const std::string path = tool_path(ToolContext{cwd_, nullptr}, name, input);
+  return refuse_replace(tool_path(ToolContext{cwd_, nullptr}, name, input), "use edit_file");
+}
+
+std::string ReadLedger::refuse_replace(const std::string& path, const std::string& instead) const {
   if (path.empty()) return "";
   const FileStamp now = stamp_of(path);
   if (now.size <= 0) return "";  // nothing there to lose
@@ -18,17 +28,17 @@ std::string ReadLedger::refuse_write(const std::string& name, const json::Value&
     const Read& r = it->second;
     if (r.lines.size() == 1 && r.lines.begin()->first == 1 && r.lines.begin()->second == r.total)
       return "Not written: line " + std::to_string(r.cut_line) + " of " + rel(path) +
-             " is too long for read_file to show in full, so you haven't seen all of it. Use edit_file.";
+             " is too long for read_file to show in full, so you haven't seen all of it. Instead, " + instead + ".";
     std::string ranges;
     for (const auto& [first, last] : r.lines)
       ranges += (ranges.empty() ? "" : ", ") + std::to_string(first) + "-" + std::to_string(last);
     return "Not written: you have only read lines " + ranges + " of " + rel(path) + ", which has " +
-           std::to_string(r.total) + ". Read the rest with read_file first, then write it, or use edit_file.";
+           std::to_string(r.total) + ". Read the rest with read_file first, then write it, or " + instead + ".";
   }
   const std::string why = it == reads_.end() || same
                               ? " already exists and you haven't read its current content."
                               : " changed since you last read it.";
-  return "Not written: " + rel(path) + why + " Read it with read_file first, then write it, or use edit_file.";
+  return "Not written: " + rel(path) + why + " Read it with read_file first, then write it, or " + instead + ".";
 }
 
 bool ReadLedger::after_read(const std::string& path, ToolResult& result, bool notes) {
@@ -45,7 +55,7 @@ bool ReadLedger::after_read(const std::string& path, ToolResult& result, bool no
     if (covered && key != not_shown_) {
       repeat = true;
       not_shown_ = key;
-      result.text = "[gx] Not shown again: lines " + std::to_string(first) + "-" + std::to_string(last) + " of " + rel(path) +
+      result.text = "[pikachu] Not shown again: lines " + std::to_string(first) + "-" + std::to_string(last) + " of " + rel(path) +
                     " haven't changed since you read them earlier in this conversation, so they are above. If you "
                     "really need them again, make the same call once more.";
     }

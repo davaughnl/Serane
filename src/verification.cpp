@@ -81,7 +81,7 @@ void VerificationOutput::line(std::string_view s) {
 std::string VerificationHistory::report(const std::string& command, int exit_code, const VerificationOutput& output) {
   const auto old = previous_.find(command);
   if (output.findings_.empty() && output.tests_.empty() && old == previous_.end()) return "";
-  std::string note = "[gx verification] Exit " + std::to_string(exit_code);
+  std::string note = "[pikachu verification] Exit " + std::to_string(exit_code);
   if (!output.tests_.empty()) note += "; CTest: " + output.tests_;
   if (!output.findings_.empty()) {
     note += "; " + std::string(output.capped_ ? "at least " : "") + std::to_string(output.findings_.size()) + " distinct findings";

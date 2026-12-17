@@ -86,11 +86,11 @@ Value not_run(const char* why) {
   return Value(Object{{"exit", static_cast<int>(kCallNotRun)}, {"err", std::string("Not run: ") + why}});
 }
 
-constexpr const char* kStopped = "gx has stopped waiting for this command, so it can't call MCP tools any more.";
+constexpr const char* kStopped = "pikachu has stopped waiting for this command, so it can't call MCP tools any more.";
 
 }  // namespace
 
-// --- In gx
+// --- In pikachu
 
 std::unique_ptr<CallServer> CallServer::start(const std::string& dir, std::function<void()> notify) {
   std::unique_ptr<CallServer> s(new CallServer);
@@ -188,9 +188,9 @@ void CallServer::run() {
       } else {
         Value request;
         if (!json::try_parse(c.data, request) || !same_key(request["key"].as_str(), key_)) {
-          answer(c.fd, not_run("this isn't the command that gx is waiting for."));
+          answer(c.fd, not_run("this isn't the command that pikachu is waiting for."));
         } else if (request["version"].as_num() != kVersion) {
-          answer(c.fd, not_run("it was sent by a different version of gx. Use \"$GX_BIN\"."));
+          answer(c.fd, not_run("it was sent by a different version of pikachu. Use \"$PIKACHU_BIN\"."));
         } else {
           used_ = true;
           {
@@ -237,10 +237,10 @@ std::string mcp_data(const Value& result, std::string& left_out) {
 int run_mcp_call(int argc, char** argv) {
   signal(SIGPIPE, SIG_IGN);
   auto fail = [](int code, const std::string& why) {
-    std::fprintf(stderr, "gx mcp call: %s\n", why.c_str());
+    std::fprintf(stderr, "pikachu mcp call: %s\n", why.c_str());
     return code;
   };
-  const char* usage = "use: gx mcp call <tool> [<input as JSON>, or - to read it from stdin] [--raw]";
+  const char* usage = "use: pikachu mcp call <tool> [<input as JSON>, or - to read it from stdin] [--raw]";
   std::vector<std::string> args;
   bool raw = false;
   for (int i = 0; i < argc; ++i) {
@@ -264,13 +264,13 @@ int run_mcp_call(int argc, char** argv) {
     if (!input.is_object()) return fail(kCallUsage, std::string("the input must be a JSON object; ") + usage);
   }
 
-  const char* where = std::getenv("GX_CALLS");
+  const char* where = std::getenv("PIKACHU_CALLS");
   const std::string to = where ? where : "";
   const size_t colon = to.rfind(':');
   if (to == kNoCalls)
-    return fail(kCallNotRun, "Not run: gx couldn't set this up. If TMPDIR is a long path, start gx with a shorter one.");
+    return fail(kCallNotRun, "Not run: pikachu couldn't set this up. If TMPDIR is a long path, start pikachu with a shorter one.");
   if (colon == std::string::npos)
-    return fail(kCallNotRun, "Not run: this only works in a command that gx is running, without tty, if it has MCP servers.");
+    return fail(kCallNotRun, "Not run: this only works in a command that pikachu is running, without tty, if it has MCP servers.");
   const std::string request = Value(Object{{"version", kVersion}, {"key", to.substr(colon + 1)}, {"tool", args[0]},
                                            {"input", std::move(input)}, {"raw", raw}}).dump() + "\n";
   if (request.size() > kMaxRequest) return fail(kCallUsage, "the input is too large");
@@ -286,7 +286,7 @@ int run_mcp_call(int argc, char** argv) {
     if (n > 0) data.append(buf, static_cast<size_t>(n));
   Value reply;
   if (data.empty() || data.back() != '\n' || !json::try_parse(data, reply) || !reply["exit"].is_number())
-    return fail(kCallUnknown, "gx didn't answer, so the tool may or may not have run. Check before calling it again.");
+    return fail(kCallUnknown, "pikachu didn't answer, so the tool may or may not have run. Check before calling it again.");
 
   std::string out = reply["out"].as_str();
   if (!out.empty() && out.back() != '\n') out += "\n";

@@ -1,4 +1,5 @@
 #include "feedback.hpp"
+#include "shell_policy.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -75,7 +76,7 @@ void Feedback::clear() {
   state_.clear();
   checks_.clear();
   pending_checks_.clear();
-  reported_skips_.clear();
+  failing_.clear();
   touched_reads_.clear();
   metrics_ = {};
   dropped_checks_ = 0;
@@ -112,10 +113,19 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
   } else if ((name == "write_file" || name == "edit_file") && !result.is_error) {
     const bool was_stale = std::find(pending_stale_.begin(), pending_stale_.end(), path) != pending_stale_.end();
     if (was_stale && name == "edit_file")
-      notes.add(NoteKind::StaleRead, "[gx] " + rel(path) +
+      notes.add(NoteKind::StaleRead, "[pikachu] " + rel(path) +
                                          " had changed outside your tools since you read it; the edit matched the current content.");
     bus_.publish({EventKind::FileWritten, path});
     ledger_.after_write(path, name == "write_file", result.file_digest);
+  } else if (!result.changes.empty()) {  // apply_patch, also what it changed before it stopped
+    for (const FileChange& c : result.changes) {
+      if (!c.deleted) bus_.publish({EventKind::FileWritten, c.path});
+      ledger_.after_write(c.path, c.whole, c.digest);
+      if (c.deleted) {
+        state_.invalidate(c.path);
+        observer_.mark(c.path);
+      }
+    }
   } else if (observer_.is_open()) {
     add_changes(name, notes, cancel);
   }
@@ -131,7 +141,7 @@ void Feedback::add_changes(const std::string& name, NoteSink& notes, const std::
   touched_reads_.clear();
   const ChangeObserver::Observation seen = observer_.close(cancel);  // publishes the changes
   if (!seen.problem.empty())
-    notes.add(NoteKind::TrackingProblem, "[gx] File changes were not tracked for this call: " + seen.problem +
+    notes.add(NoteKind::TrackingProblem, "[pikachu] File changes were not tracked for this call: " + seen.problem +
                                              ". You won't be told again while this lasts, so check for changes yourself.");
   const ChangeSet& cs = seen.changes;
   if (cs.empty()) return;
@@ -149,7 +159,7 @@ void Feedback::add_changes(const std::string& name, NoteSink& notes, const std::
   add(cs.created, "new");  // created, or no longer ignored
   add(cs.deleted, "deleted");
   touched_reads_.clear();
-  std::string note = "[gx] " + std::to_string(total) + " file" + (total == 1 ? "" : "s") + " changed while this " +
+  std::string note = "[pikachu] " + std::to_string(total) + " file" + (total == 1 ? "" : "s") + " changed while this " +
                      (name == "bash" ? "command" : "call") + " ran" + (seen.reused ? " or just before it" : "") + ": " +
                      paths_note(items);
   if (total > items.size()) note += ", and " + std::to_string(total - items.size()) + " more";
@@ -163,10 +173,12 @@ void Feedback::add_stale(NoteSink& notes, const std::string& path, bool is_error
   pending_stale_.clear();
   if (!stale.empty())
     notes.add(NoteKind::StaleRead,
-              "[gx] Changed outside your tools since you last read them: " + paths_note(stale) + ". Re-read before editing.");
+              "[pikachu] Changed outside your tools since you last read them: " + paths_note(stale) + ". Re-read before editing.");
 }
 
 void Feedback::queue_check(const std::string& path) {
+  // Installed packages and caches aren't the model's code: checking them only crowds out its own files.
+  if (in_dependency_dir(relative_path(cwd_, path))) return;
   if (pending_checks_.size() < kMaxPendingChecks || pending_checks_.contains(path)) pending_checks_[path] = stamp_of(path);
   else ++dropped_checks_;
 }
@@ -197,8 +209,10 @@ void Feedback::add_checks(NoteSink& notes, const std::atomic<bool>* cancel) {
     metrics_.elapsed_ms += result.elapsed_ms;
     metrics_.skipped += result.status == CheckStatus::Skipped;
     metrics_.timed_out += result.status == CheckStatus::TimedOut;
-    // Unsupported types and missing tools are explained once per reason.
-    const bool show = result.status != CheckStatus::Skipped || reported_skips_.insert(result.note).second;
+    // Only failures reach the model, and the check that clears one: a passing or skipped check is noise that
+    // costs tokens and invites checking by hand. The state summary still has every result.
+    const bool failed = result.status == CheckStatus::Failed;
+    const bool show = failed ? (failing_.insert(path), true) : result.status == CheckStatus::Passed && failing_.erase(path);
     if (result.status != CheckStatus::Skipped) ++checked;
     if (result.workspace_dependent && revision.empty()) {
       ObservationTimer timer{metrics_.observation_ms};
@@ -214,10 +228,10 @@ void Feedback::add_checks(NoteSink& notes, const std::atomic<bool>* cancel) {
     }
   }
   if (!pending_checks_.empty())
-    notes.add(NoteKind::TrackingProblem, "[gx check] " + std::to_string(pending_checks_.size()) +
+    notes.add(NoteKind::TrackingProblem, "[pikachu check] " + std::to_string(pending_checks_.size()) +
                                              " files still await syntax checks (batch/time budget reached); verification is incomplete.");
   if (dropped_checks_) {
-    notes.add(NoteKind::TrackingProblem, "[gx check] Additional changed files exceeded the 128-file queue; verify the affected project explicitly.");
+    notes.add(NoteKind::TrackingProblem, "[pikachu check] Additional changed files exceeded the 128-file queue; verify the affected project explicitly.");
     dropped_checks_ = 0;
   }
 }

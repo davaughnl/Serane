@@ -25,6 +25,9 @@
 
 #include "term_ui.hpp"
 #include "tools.hpp"
+#include "run_process.hpp"
+#include "shell_policy.hpp"
+#include "file_io.hpp"
 
 
 namespace ax {
@@ -63,10 +66,10 @@ EnvList Undo::env() const {
                  {"GIT_NO_REPLACE_OBJECTS", "1"},
                  {"GIT_LITERAL_PATHSPECS", "1"},
                  {"GIT_ALLOW_PROTOCOL", "none"},
-                 {"GIT_AUTHOR_NAME", "ax"},
-                 {"GIT_AUTHOR_EMAIL", "ax@localhost"},
-                 {"GIT_COMMITTER_NAME", "ax"},
-                 {"GIT_COMMITTER_EMAIL", "ax@localhost"},
+                 {"GIT_AUTHOR_NAME", "pikachu"},
+                 {"GIT_AUTHOR_EMAIL", "pikachu@localhost"},
+                 {"GIT_COMMITTER_NAME", "pikachu"},
+                 {"GIT_COMMITTER_EMAIL", "pikachu@localhost"},
                  {"LC_ALL", "C"},
                  {"GIT_CONFIG_COUNT", std::to_string(config.size())}};
   if (!shallow_.empty()) out.emplace_back("GIT_SHALLOW_FILE", shallow_);
@@ -141,7 +144,7 @@ bool Undo::open(std::string& error) {
   }
   cwd_ = cwd.string();
   root_ = root.string();
-  dir_ = home_dir + "/.gx-cli/undo/" + saves_name(root);
+  dir_ = home_dir + "/.pikachu/undo/" + saves_name(root);
   return true;
 }
 
@@ -248,9 +251,9 @@ Undo::Limits Undo::limits() {
     return text && end != text && *end == '\0' && v > 0 && v < 1e6 ? v : normal;
   };
   Limits out;
-  out.total = static_cast<int64_t>(value("GX_UNDO_GB", 5) * (1 << 30));
+  out.total = static_cast<int64_t>(value("PIKACHU_UNDO_GB", 5) * (1 << 30));
   out.project = out.total / 5;
-  out.seconds = static_cast<int64_t>(value("GX_UNDO_DAYS", 30) * static_cast<double>(kDay));
+  out.seconds = static_cast<int64_t>(value("PIKACHU_UNDO_DAYS", 30) * static_cast<double>(kDay));
   return out;
 }
 

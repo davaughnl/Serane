@@ -18,10 +18,12 @@
 #include <mutex>
 #include <sstream>
 
+#include "choices.hpp"
 #include "acp.hpp"
 #include "composer.hpp"
 #include "term_ui.hpp"
 #include "undo.hpp"
+#include "file_io.hpp"
 
 namespace fs = std::filesystem;
 
@@ -46,7 +48,7 @@ void add_user_agents(std::vector<AcpAgentSpec>& out, const std::string& path) {
   if (text.empty()) return;
   Value v;
   if (!json::try_parse(text, v)) {
-    std::fprintf(stderr, "gx: %s: invalid JSON\n", path.c_str());
+    std::fprintf(stderr, "pikachu: %s: invalid JSON\n", path.c_str());
     return;
   }
   const Value* map = v.find("agents");
@@ -261,35 +263,12 @@ struct Client {
       return;
     }
     discard_pending_input();
-    std::string menu = "  ";
-    for (size_t i = 0; i < opts.size(); ++i) menu += "[" + std::to_string(i + 1) + "] " + opts.at(i)["name"].as_str() + "  ";
-    for (;;) {
-      term.styled(ansi::dim, menu + "› ");
-      std::string ans;
-      ReadResult r = read_line(ans);
-      term.mark_line_start();
-      if (r != ReadResult::Line) {
-        term.out("\n");
-        if (r == ReadResult::Interrupted) g_cancel = true;
-        return cancelled();
-      }
-      if (ans.find_first_not_of(" \t") == std::string::npos) continue;  // Enter alone never approves
-      size_t pick = 0;
-      if (std::isdigit(static_cast<unsigned char>(ans[0]))) {
-        pick = static_cast<size_t>(std::atoi(ans.c_str()));
-      } else {
-        char c = static_cast<char>(std::tolower(static_cast<unsigned char>(ans[0])));
-        for (size_t i = 0; i < opts.size() && !pick; ++i) {
-          const std::string& k = opts.at(i)["kind"].as_str();
-          if ((c == 'y' && k == "allow_once") || (c == 'a' && k == "allow_always") || (c == 'n' && k == "reject_once"))
-            pick = i + 1;
-        }
-      }
-      if (pick < 1 || pick > opts.size()) continue;
-      peer.respond(id, Value(Object{{"outcome", Value(Object{{"outcome", "selected"},
-                                                             {"optionId", opts.at(pick - 1)["optionId"]}})}}));
-      return;
-    }
+    Choices choices{"  choose"};
+    for (size_t i = 0; i < opts.size(); ++i) choices.items.push_back({opts.at(i)["name"].as_str(), "", std::to_string(i)});
+    const std::string pick = choose_in_terminal(term, choices);
+    if (pick.empty()) return cancelled();  // esc or ctrl-c
+    peer.respond(id, Value(Object{{"outcome", Value(Object{{"outcome", "selected"},
+                                                           {"optionId", opts.at(std::stoul(pick))["optionId"]}})}}));
   }
 
   bool auto_allow = false;  // -y
@@ -350,7 +329,7 @@ int run_interactive(const std::vector<std::string>& argv, const EnvList& env) {
   std::string err;
   pid_t pid = spawn_child(spec, err);
   if (pid < 0) {
-    std::fprintf(stderr, "gx: %s\n", err.c_str());
+    std::fprintf(stderr, "pikachu: %s\n", err.c_str());
     return 1;
   }
   int st = 0;
@@ -386,7 +365,7 @@ std::vector<AcpAgentSpec> acp_agents() {
   const char* home = std::getenv("HOME");
   if (home) {
     add_user_agents(out, std::string(home) + "/.gx/agents.json");
-    add_user_agents(out, std::string(home) + "/.gx-cli/agents.json");
+    add_user_agents(out, std::string(home) + "/.pikachu/agents.json");
   }
   return out;
 }
@@ -401,7 +380,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   if (!spec) {
     std::string ids;
     for (const auto& a : agents) ids += (ids.empty() ? "" : ", ") + a.id;
-    std::fprintf(stderr, "gx: unknown agent \"%s\" (known: %s)\n", agent_id.c_str(), ids.c_str());
+    std::fprintf(stderr, "pikachu: unknown agent \"%s\" (known: %s)\n", agent_id.c_str(), ids.c_str());
     return 2;
   }
   const std::vector<std::string>* launch = nullptr;
@@ -411,7 +390,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
       break;
     }
   if (!launch) {
-    std::fprintf(stderr, "gx: can't start %s: %s\n", spec->label.c_str(), spec->install_hint.c_str());
+    std::fprintf(stderr, "pikachu: can't start %s: %s\n", spec->label.c_str(), spec->install_hint.c_str());
     return 1;
   }
 
@@ -421,13 +400,13 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   std::vector<std::string> argv = *launch;
   argv[0] = expand_home(argv[0]);
   if (!spawn_process(argv, spec->env, cwd, proc, err, /*keep_keys=*/true)) {
-    std::fprintf(stderr, "gx: %s\n", err.c_str());
+    std::fprintf(stderr, "pikachu: %s\n", err.c_str());
     return 1;
   }
   auto tail = StderrTail::start(proc.err);
   RpcPeer peer(proc.out, proc.in);
   Client cl{term, peer, cwd};
-  cl.auto_allow = cfg.yolo;
+  cl.auto_allow = cfg.approvals == ApprovalMode::Yolo;
   peer.start([&](const Value& msg) {
     const std::string& m = msg["method"].as_str();
     const Value* id = msg.find("id");
@@ -442,7 +421,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
     } else if (m == "fs/read_text_file" || m == "fs/write_text_file") {
       cl.serve_fs(*id, m, p);
     } else {
-      peer.respond_error(*id, -32601, "gx does not support " + m);
+      peer.respond_error(*id, -32601, "pikachu does not support " + m);
     }
   });
 
@@ -461,7 +440,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
                    {"clientCapabilities", Value(Object{{"fs", Value(Object{{"readTextFile", true}, {"writeTextFile", true}})},
                                                        {"terminal", false},
                                                        {"auth", Value(Object{{"terminal", true}})}})},
-                   {"clientInfo", Value(Object{{"name", "gx"}, {"title", "gx"}, {"version", GX_VERSION}})}}),
+                   {"clientInfo", Value(Object{{"name", "pikachu"}, {"title", "pikachu"}, {"version", PIKACHU_VERSION}})}}),
       180000, &g_cancel);
   if (!init.ok) return fail("initialize: " + (init.message.empty() ? std::string("no response") : init.message));
   bool mcp_http = init.result["agentCapabilities"]["mcpCapabilities"]["http"].as_bool(false);
@@ -485,7 +464,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
     std::string ans;
     ReadResult rr = read_line(ans);
     term.mark_line_start();
-    if (rr != ReadResult::Line) return "sign-in cancelled; run `gx -a " + spec->id + "` in a terminal to sign in";
+    if (rr != ReadResult::Line) return "sign-in cancelled; run `pikachu -a " + spec->id + "` in a terminal to sign in";
     size_t pick = ans.empty() ? 1 : static_cast<size_t>(std::atoi(ans.c_str()));
     if (pick < 1 || pick > methods.size()) return "no sign-in method chosen";
     const Value& m = methods.at(pick - 1);
@@ -547,9 +526,9 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
 
   std::string last_stop = "error";
   std::function<void(const std::string&, bool)> run_prompt = [&](const std::string& text, bool retried) {
-    save_files({"", "", "changes gx didn't make"}, nullptr);
+    save_files({"", "", "changes pikachu didn't make"}, nullptr);
     Array content;
-    if (!note.empty()) content.push_back(Value(Object{{"type", "text"}, {"text", "[Note from gx, not the user: " + note + "]"}}));
+    if (!note.empty()) content.push_back(Value(Object{{"type", "text"}, {"text", "[Note from pikachu, not the user: " + note + "]"}}));
     content.push_back(Value(Object{{"type", "text"}, {"text", text}}));
     int64_t id = peer.begin("session/prompt",
                             Value(Object{{"sessionId", sid}, {"prompt", Value(std::move(content))}}));
@@ -605,7 +584,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
     }
     if (!changed.empty()) {
       term.styled(ansi::dim, "  " + std::to_string(changed.size()) + (changed.size() == 1 ? " file" : " files") + " changed · " +
-                                 (prompt.empty() ? "/undo" : "gx undo") + " puts " + (changed.size() == 1 ? "it" : "them") + " back\n");
+                                 (prompt.empty() ? "/undo" : "pikachu undo") + " puts " + (changed.size() == 1 ? "it" : "them") + " back\n");
       undo.tidy();
     }
   };
@@ -663,7 +642,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
       if (peer.closed()) return fail(spec->label + " exited");
       if (input == "/exit" || input == "/quit") break;
       if (input == "/help") {
-        term.out("gx commands: /undo  /redo  /restore [id]  /mode [id]  /model [id]  /exit — anything else is sent to " + spec->label + "\n");
+        term.out("pikachu commands: /undo  /redo  /restore [id]  /mode [id]  /model [id]  /exit — anything else is sent to " + spec->label + "\n");
         continue;
       }
       const std::string word = input.substr(0, input.find_first_of(" \t"));

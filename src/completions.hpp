@@ -13,7 +13,7 @@ struct CompletionsRequest {
   CompletionsOptions compat;
 };
 
-// Converts the canonical history and tools. Unsupported image input raises invalid_argument.
+// Converts the canonical history and tools. Unsupported user images raise invalid_argument. Tool images degrade to text.
 json::Value completions_body(const CompletionsRequest& req, const std::string& instructions,
                              const json::Value& tools, const json::Array& history, size_t count);
 

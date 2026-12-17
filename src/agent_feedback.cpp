@@ -1,16 +1,20 @@
 #include "agent.hpp"
+#include "agent_internal.hpp"
+#include "read_batch.hpp"
 #include "mcp.hpp"
 #include "calls.hpp"
+#include "tags.hpp"
 
 namespace ax {
 using json::Value;
 using json::Object;
 using json::Array;
 
-ToolResult Agent::execute(const std::string& name, const json::Value& input, bool back_to_back) {
+ToolResult Agent::execute(const std::string& name, const json::Value& input, bool back_to_back,
+                          const ToolTraits& traits, ReadBatch& batch, size_t index) {
   if (name == "task") return run_tasks(input);
   if (name == "wake") {
-    if (!wakes_) return {"Not run: wakes are only available in an interactive gx session.", true, Value()};
+    if (!wakes_) return {"Not run: wakes are only available in an interactive pikachu session.", true, Value()};
     if (const Value* id = input.find("process"); id && id->is_number() && !input["list"].as_bool() && !input.find("cancel") &&
                                                  !processes_.running(static_cast<int>(id->as_num())))
       return {"Not set: process " + std::to_string(static_cast<long long>(id->as_num())) +
@@ -24,29 +28,33 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
   if (is_builtin_tool(name)) {
     if (std::string no = refuse(name, input); !no.empty()) return {no, true, Value()};
     ToolContext ctx{cfg_.cwd, cancel_, &processes_, fe_->send_now(), {}, cfg_.feedback, cfg_.tool_previews};
-    if (name == "write_file") ctx.before_replace = [this, name, input] { return feedback_.refuse_write(name, input); };
+    if (name == "write_file" || name == "apply_patch") ctx.before_replace = [this, name, input] { return feedback_.refuse_write(name, input); };
     if (name == "bash" && mcp_on_demand_ && mcp_ && !mcp_->empty())
       ctx.on_call = [this](const Value& call) { return call_from_command(call); };
+    auto run = [&]() {
+      if (auto cached = batch.take(index)) return std::move(*cached);
+      return run_tool(name, input, ctx);
+    };
     // Logs grow all the time, so don't report them as files that changed.
     const std::string logs = processes_.log_dir();
     if (name == "read_file" && !logs.empty() && tool_path(ctx, name, input).rfind(logs + "/", 0) == 0)
     {
-      ToolResult res = run_tool(name, input, ctx);
+      ToolResult res = run();
       hide_code(res.text);
       return res;
     }
     feedback_.before(name, input, cfg_.feedback, back_to_back, false, cancel_);
-    ToolResult res = run_tool(name, input, ctx);
+    ToolResult res = run();
     ToolResult notes = res;  // kept apart, so they can be told from the tool's own output
     notes.text.clear();
     notes.content = Value();
     feedback_.after(name, input, notes, cancel_, cfg_.feedback, true);
-    // Lines the model already has: send only gx's word for that, not the lines as well.
+    // Lines the model already has: send only pikachu's word for that, not the lines as well.
     if (feedback_.repeated()) res.text.clear();
     hide_code(res.text);
     const size_t start = notes.text.find_first_not_of('\n');
     if (start != std::string::npos) {
-      std::string note = tagged("ax-note", notes.text.substr(start));
+      std::string note = tagged(kNoteTag, notes.text.substr(start));
       if (res.text.empty() && !res.content.is_array()) res.text = std::move(note);
       else append_note(res, note);
     }
@@ -59,10 +67,13 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
     hide_code(res.text);
     return res;
   }
-  if (mcp_ && mcp_->has_tool(name)) {
-    const McpTool* tool = mcp_->find(name);
-    feedback_.before(name, input, cfg_.feedback, false, !tool || !tool->read_only, cancel_);
-    ToolResult res = mcp_->call(name, input, *cancel_);
+  if (is_automation(name) || (mcp_ && mcp_->has_tool(name))) {
+    feedback_.before(name, input, cfg_.feedback, false, traits.may_change, cancel_);
+    ToolResult res = is_automation(name) ? automation_.at(name)->call(name, input, *cancel_)
+                                         : mcp_->call(name, input, *cancel_);
+    if (is_automation(name) && (cancel_->load() || res.text.starts_with("MCP error"))) {
+      stop_automation();  // terminate outstanding actions and obtain fresh references next turn
+    }
     ToolResult notes = res;
     notes.text.clear();
     notes.content = Value();
@@ -72,7 +83,7 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
       for (Value& b : res.content.items_mut())
         if (Value* text = b.find("text"); text && text->is_string()) hide_code(text->str_mut());
     shorten(res);
-    if (!notes.text.empty()) append_note(res, tagged("ax-note", notes.text));
+    if (!notes.text.empty()) append_note(res, tagged(kNoteTag, notes.text));
     return res;
   }
   return {"unknown tool: " + name, true, Value()};
@@ -99,8 +110,8 @@ std::vector<std::string> Agent::deliver(Boundary at) {
     if (!text.empty()) out.push_back(std::move(text));
   };
   if (at == Boundary::ToolResult || at == Boundary::LastToolResult) {
-    add(tagged("ax-note", process_news()));
-    if (cfg_.feedback && at == Boundary::LastToolResult) add(tagged("ax-note", feedback_.flush(cancel_)));
+    add(tagged(kNoteTag, process_news()));
+    if (cfg_.feedback && at == Boundary::LastToolResult) add(tagged(kNoteTag, feedback_.flush(cancel_)));
     save_feedback();
     add(mcp_news());
     return out;
@@ -117,7 +128,7 @@ std::vector<std::string> Agent::deliver(Boundary at) {
   const std::string tools = mcp_news();
   if (cfg_.instructions) add(report(instructions_.start()));
   add(tools);
-  add(tagged("ax-note", news));
+  add(tagged(kNoteTag, news));
   return out;
 }
 
@@ -136,7 +147,7 @@ void Agent::append_feedback_state() {
   const std::string summary = feedback_.summary();
   if (summary.empty()) return;
   Value message = messages_.back();
-  message.find("content")->items_mut().push_back(Value(Object{{"type", "text"}, {"text", tagged("ax-note", summary)}}));
+  message.find("content")->items_mut().push_back(Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, summary)}}));
   change(messages_.size() - 1, 1, {std::move(message)});
   save_feedback();
 }

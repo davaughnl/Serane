@@ -22,6 +22,8 @@ constexpr const char* cyan = "\x1b[36m";
 constexpr const char* red = "\x1b[31m";
 constexpr const char* yellow = "\x1b[33m";
 constexpr const char* green = "\x1b[32m";
+// Not a terminal code: marks text sent to a Term::Sink as a reply in markdown (see Term::reply).
+constexpr const char* markdown = "markdown";
 }  // namespace ansi
 
 enum class ReadResult { Line, Eof, Interrupted, Woken };
@@ -42,6 +44,9 @@ ReadResult read_prompt(std::string& out, class Term& term, const IdleWait* wait 
 void discard_pending_input();
 // Approvals need a person at a terminal.
 bool can_ask_user();
+// While an interface draws the whole screen and reads every key itself, nothing else may ask the user
+// by reading the terminal: can_ask_user() is false.
+void set_screen_owned(bool owned);
 
 // Thread-safe printer that tracks whether the cursor is at a line start.
 class Term {
@@ -57,12 +62,21 @@ class Term {
   void styled(const char* code, std::string_view s);
   // First few lines of `text`, indented under a tool call.
   void preview(const std::string& text, bool error, int max_lines = 4);
+  // A reply from the model, in markdown: printed as it is, or drawn as markdown by an interface with a sink.
+  void reply(std::string_view text);
   void prompt(const std::string& text);  // a message from the user that the terminal didn't echo
   bool color() const { return color_; }
   void mark_line_start() { last_ = '\n'; }
 
+  // Sends what would be printed here instead, with the style it would have (an ansi:: code, or null).
+  // For an interface that draws the screen itself. Control codes are dropped. Empty prints again.
+  using Sink = std::function<void(std::string_view text, const char* style)>;
+  void set_sink(Sink sink);
+
  private:
   std::recursive_mutex mu_;
+  Sink sink_;
+  const char* style_ = nullptr;
   bool color_;
   char last_ = '\n';
 };

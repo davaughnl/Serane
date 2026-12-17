@@ -25,6 +25,7 @@
 
 #include "term_ui.hpp"
 #include "tools.hpp"
+#include "file_io.hpp"
 
 
 namespace ax {
@@ -190,7 +191,7 @@ std::string Undo::write_file(const std::string& path, const File& f, const std::
     chmod(full.c_str(), ok ? perm : st.st_mode & 07777);
     return ok ? "" : error;
   }
-  const std::string tmp = full.substr(0, full.rfind('/')) + "/.ax-tmp-" + new_turn();
+  const std::string tmp = full.substr(0, full.rfind('/')) + "/.pikachu-tmp-" + new_turn();
   if (is_link(f.mode)) {
     if (symlink(content.c_str(), tmp.c_str()) != 0) return std::strerror(errno);
   } else {
@@ -333,7 +334,7 @@ bool Undo::revert(const std::vector<Point>& points, Result& result, std::string&
 bool Undo::undo(Result& result, std::string& error) {
   const auto held = lock(error);
   std::vector<Point> points;
-  if (!held || !save_locked({"", "", "changes gx didn't make"}, "outside", "", error, nullptr, nullptr) || !list_locked(points, error))
+  if (!held || !save_locked({"", "", "changes pikachu didn't make"}, "outside", "", error, nullptr, nullptr) || !list_locked(points, error))
     return false;
   std::reverse(points.begin(), points.end());
   std::vector<std::string> done;
@@ -368,7 +369,7 @@ bool Undo::undo(Result& result, std::string& error) {
 bool Undo::redo(Result& result, std::string& error) {
   const auto held = lock(error);
   std::vector<Point> points;
-  if (!held || !save_locked({"", "", "changes gx didn't make"}, "outside", "", error, nullptr, nullptr) || !list_locked(points, error))
+  if (!held || !save_locked({"", "", "changes pikachu didn't make"}, "outside", "", error, nullptr, nullptr) || !list_locked(points, error))
     return false;
   std::reverse(points.begin(), points.end());
   std::vector<Point> undone;
@@ -393,7 +394,7 @@ bool Undo::redo(Result& result, std::string& error) {
 bool Undo::restore(const std::string& id, bool preview, Result& result, std::string& error) {
   const auto held = lock(error);
   std::vector<Point> points;
-  if (!held || !save_locked({"", "", "changes gx didn't make"}, "outside", "", error, nullptr, nullptr) || !list_locked(points, error))
+  if (!held || !save_locked({"", "", "changes pikachu didn't make"}, "outside", "", error, nullptr, nullptr) || !list_locked(points, error))
     return false;
   const Point* target = nullptr;
   for (const Point& p : points) {
@@ -456,7 +457,7 @@ bool undo_command(Term& term, Undo& here, const std::string& name, const std::st
   if (name == "restore" && arg.empty()) {
     std::vector<Undo::Point> points;
     // Save first, so the list starts with how things are now.
-    if (!undo.save({"", "", "changes gx didn't make"}, error))
+    if (!undo.save({"", "", "changes pikachu didn't make"}, error))
       term.styled(ansi::yellow, "the current files aren't saved: " + error + "\n");
     if (!undo.list(points, error)) return fail();
     size_t shown = 0;
@@ -529,7 +530,7 @@ bool undo_command(Term& term, Undo& here, const std::string& name, const std::st
     if (name != "restore") term.styled(ansi::dim, "restore lists earlier saves, which have those files too\n");
   }
   if (!result.refs.empty()) {
-    term.styled(ansi::yellow, "git changed too. gx only changes files, but git usually keeps these commits for a while:\n");
+    term.styled(ansi::yellow, "git changed too. pikachu only changes files, but git usually keeps these commits for a while:\n");
     print_some(term, ansi::yellow, result.refs);
   }
   if (!ok) return fail();  // the files are back, but that couldn't be saved

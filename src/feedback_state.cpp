@@ -80,7 +80,7 @@ std::string FeedbackState::summary(const std::string& cwd) {
     const bool af = a->status == CheckStatus::Failed, bf = b->status == CheckStatus::Failed;
     return af != bf ? af : a->sequence > b->sequence;
   });
-  std::string note = "[gx feedback state] Latest recorded checks. Stale results require another check; syntax checks cover only parsing.";
+  std::string note = "[pikachu feedback state] Latest recorded checks. Stale results require another check; syntax checks cover only parsing.";
   size_t shown = 0;
   for (const auto* entry : ordered) {
     std::string label = entry->path.empty() ? entry->key.substr(std::min<size_t>(8, entry->key.size())) :

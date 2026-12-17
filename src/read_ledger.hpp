@@ -39,6 +39,8 @@ class ReadLedger {
   void clear();
 
  private:
+  // Why the file at path must not be replaced whole; `instead` says what to do then.
+  std::string refuse_replace(const std::string& path, const std::string& instead) const;
   struct Read {
     FileStamp stamp;
     bool stale = false;  // changed since, already reported

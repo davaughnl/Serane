@@ -55,9 +55,9 @@ class NoteBudget {
   static constexpr size_t kCheckNotes = 4000;    // stop running checks once their notes reach this
   static constexpr size_t kChecksAlone = 5000;   // checks rendered before they are added to other notes
   static constexpr std::string_view kSuffix =
-      "\n[gx] Further feedback omitted by the batch budget; inspect files/logs for full evidence.";
+      "\n[pikachu] Further feedback omitted by the batch budget; inspect files/logs for full evidence.";
   static constexpr std::string_view kBoundedSuffix =
-      "\n[gx] More feedback omitted; inspect the changed files and logs.";
+      "\n[pikachu] More feedback omitted; inspect the changed files and logs.";
 
   void reset() { remaining_ = kBatch; }
   size_t remaining() const { return remaining_; }
