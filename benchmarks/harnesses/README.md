@@ -5,6 +5,16 @@ Pikachu plus a landing and docs site ([prompt](prompt.md)). Each run is one sess
 of this repository, using **gpt-6.3-astra at medium effort**, on 2026-12-17. This folder holds every
 run's raw log and everything it wrote, so each number below can be recomputed.
 
+> [!NOTE]
+> **Yes, this is one task. One.** Each harness got a single run on a single prompt. I'm not some
+> Pro Max millionaire with tokens to burn on benchmarks. All I've got is a Codex Plus and a Claude Pro
+> subscription, and they have to last the month. So take these numbers as "interesting", not "science".
+>
+> **Got tokens to spare?** Please benchmark Pikachu: more tasks, more runs, other models, anything.
+> Then tell me where it's slow, dumb or wasteful and how to make it better. Open an issue or a PR with
+> your logs. To run the scripts on them, drop them into `logs/<run>/` and add a line to `RUNS` in
+> `analyze.py`.
+
 ![Comparison table](charts/table.svg)
 
 ![Cost and input tokens](charts/cost-and-input.svg)
@@ -59,7 +69,8 @@ quality: this benchmark measures cost and speed, not which result is better.
 
 ## Limits
 
-- **One run per harness.** Model sampling varies, so treat differences of a few percent as noise.
+- **One task, one run per harness** (see the note at the top). Model sampling varies, so treat
+  differences of a few percent as noise.
 - **fx's cost is an estimate.** Its log records input tokens without saying how many were cached. The
   table prices them at the cached share the other four runs had (95%). `results.json` also gives the
   range from all input cached ($2.91) to 90% cached ($5.12).
