@@ -1,6 +1,7 @@
 // Drawing the view: the conversation, the empty screen's wordmark, and the prompt with what's around it.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 #include "axtui/markdown.hpp"
 #include "axtui/text.hpp"

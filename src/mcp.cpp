@@ -1,6 +1,7 @@
 #include "mcp.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <unistd.h>
 
 #include <cctype>

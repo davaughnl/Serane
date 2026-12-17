@@ -2,6 +2,7 @@
 #include "read_only_commands.hpp"
 
 #include <cctype>
+#include <cstring>
 #include <map>
 #include <set>
 
