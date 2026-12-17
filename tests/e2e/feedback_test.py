@@ -168,8 +168,9 @@ def test_watcher():
           "watcher-backed change report lists modified, new and deleted files")
     check("changed while" not in results[1], "the model's own write is not reported as a change")
     check("new gen/more.txt" in results[2], "files in a folder that already exists are reported")
-    totals = usage_totals()
-    check(totals["incremental_snapshots"] > 0, f"snapshots were brought up to date from the watcher: {totals}")
+    if sys.platform == "darwin":  # the only watcher backend so far (FSEvents); elsewhere, full listings
+        totals = usage_totals()
+        check(totals["incremental_snapshots"] > 0, f"snapshots were brought up to date from the watcher: {totals}")
     api = run(calls, "--no-watch")
     check(usage_totals()["incremental_snapshots"] == 0, "--no-watch takes full listings only")
 
