@@ -4,6 +4,8 @@ A fast, minimal coding agent in C++20. One ~2.6 MB binary, no runtime, one depen
 can show images, it draws its interface with real pixels.
 Speaks MCP (client) and ACP (both directions). Roadmap: [SPEC.md](SPEC.md).
 
+[Embed in TypeScript or JavaScript](sdk/README.md) · [Run the landing page and docs locally](site/README.md)
+
 ```
 pikachu "add a --json flag to the CLI and update the tests"
 pikachu                      # interactive session, with the provider you have set up (see Providers)
