@@ -134,9 +134,12 @@ Node View::build(const Entry& e, size_t index) const {
 void View::relayout() {
   const float ch = font_->advance(), lh = font_->line_height();
   // All text shares these edges. Panels reach one character past them.
-  const float room = std::max(ch, static_cast<float>(size_.width()) - ch * 6);
+  const float room = std::max(ch, area_.w - ch * 6);
   view_.w = std::floor(std::min(room, kMaxCols * ch));
-  view_.x = std::floor((size_.width() - view_.w) / 2);
+  view_.x = std::floor(area_.x + (area_.w - view_.w) / 2);
+  if (view_.w != laid_w_)
+    for (Entry& e : entries_) e.stale = true;
+  laid_w_ = view_.w;
   float y = 0;
   for (size_t i = 0; i < entries_.size(); ++i) {
     Entry& e = entries_[i];
@@ -184,6 +187,7 @@ std::string View::doing() const {
 std::string View::hint(double now) const {
   if (now < quit_until_) return "ctrl-c again to quit";
   if (now < message_until_) return message_;
+  if (focus_) return focus_->hint();
   if (!approval_.empty()) return telling() ? "enter send   ↑↓ choose   esc stop" : "↑↓ choose   enter confirm   esc stop";
   if (choices_) return "";  // the picker says
   if (auto m = menu()) return m->files ? "↑↓ move   tab, enter choose   esc close" : "↑↓ move   tab complete   enter run   esc close";
@@ -338,13 +342,13 @@ Node View::picker() const {
 void View::paint_conversation(Paint& p, double dt) {
   Canvas& c = p.canvas;
   const float ch = font_->advance(), lh = font_->line_height();
-  const float W = static_cast<float>(size_.width());
+  const float W = area_.w;
   scroll_.fit(view_.h, content_h_);
   scroll_.step(dt, opt_.motion);
   const float scrolled = static_cast<float>(scroll_.y), limit = static_cast<float>(scroll_.limit());
   offset_ = std::max(0.f, std::floor(view_.h - content_h_));
   const float top = std::round(view_.y + offset_ - scrolled);
-  c.push_clip({0, view_.y, W, view_.h});
+  c.push_clip({area_.x, view_.y, W, view_.h});
   for (const Entry& e : entries_) {
     const float y = top + e.y;
     if (y + e.h < view_.y || y > view_.bottom()) continue;
@@ -363,8 +367,8 @@ void View::paint_conversation(Paint& p, double dt) {
   const int edge = static_cast<int>(lh * 1.2f);
   for (int i = 0; i < edge; ++i) {
     const float a = 1 - static_cast<float>(i) / edge;
-    if (scrolled > 1) c.rect({0, view_.y + i, W, 1}, t_.bg.alpha(a));
-    if (scrolled < limit - 1) c.rect({0, view_.bottom() - 1 - i, W, 1}, t_.bg.alpha(a));
+    if (scrolled > 1) c.rect({area_.x, view_.y + i, W, 1}, t_.bg.alpha(a));
+    if (scrolled < limit - 1) c.rect({area_.x, view_.bottom() - 1 - i, W, 1}, t_.bg.alpha(a));
   }
   c.pop_clip();
 
@@ -374,7 +378,7 @@ void View::paint_conversation(Paint& p, double dt) {
     jump_ = col({axtui::text(s, approval_.empty() ? t_.fg : t_.amber)}).pad(ch * 1.2f, lh * 0.1f).fill(mix(t_.bg, t_.fg, 0.12f), lh);
     const float w = (text_cols(s) + 2.4f) * ch;
     const float h = layout(jump_, *font_, w);
-    jump_at_ = {std::round((W - w) / 2), view_.bottom() - h, w, h};
+    jump_at_ = {std::round(area_.x + (W - w) / 2), view_.bottom() - h, w, h};
     paint(jump_, p, jump_at_.x, jump_at_.y);
   }
 }
@@ -418,6 +422,7 @@ double View::frame(Canvas& c, double now) {
   const float ch = font_->advance(), lh = font_->line_height();
   const float H = static_cast<float>(size_.height());
   c.clear(t_.bg);
+  place_panels();
   relayout();
 
   // Header.
@@ -452,12 +457,13 @@ double View::frame(Canvas& c, double now) {
   paint(head, p, view_.x, welcome ? view_.h + head_y : head_y);
   if (welcome) {
     const float hero = std::min(view_.h, std::round(view_.h * 0.5f + lh * 7));
-    const bool landing = paint_hero(p, {0, 0, static_cast<float>(size_.width()), hero}, now);
+    const bool landing = paint_hero(p, {area_.x, 0, area_.w, hero}, now);
     if (opt_.motion) soon(landing ? 0 : 1.0 / 12);
   }
   paint_conversation(p, dt);
   if (std::fabs(scroll_.target - scroll_.y) > 0.5) soon(0);
   paint(bottom_, p, view_.x - ch, bottom_y_);
+  if (paint_panels(p, now)) soon(1 / 30.0);
 
   if (!approval_.empty() && approval_seen_ < 0) approval_seen_ = now;
   if (running_ && approval_.empty()) soon(opt_.motion ? 1 / 30.0 : 1);

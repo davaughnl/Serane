@@ -1,12 +1,15 @@
 // What the pixel interface needs from whatever does the work, and what it is told back.
 // The view only draws and takes input; the backend decides what a message or a command does.
 #pragma once
+#include <ctime>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "tools.hpp"  // DiffLine
 #include "choices.hpp"
 #include "diff.hpp"
+#include "git_changes.hpp"
 
 namespace ax::ui {
 
@@ -60,6 +63,16 @@ struct Command {
   std::string name, about;  // such as "/undo", "undo the last turn's changes"
 };
 
+// The saved conversations in this folder, for the sidebar.
+struct Conversation {
+  std::string id, title, detail;  // detail: such as the model
+  std::time_t used = 0;
+};
+struct Conversations {
+  std::vector<Conversation> items;  // the most recently used first
+  std::string current;              // the id of the one open now, or "" if it isn't saved yet
+};
+
 class Backend {
  public:
   virtual ~Backend() = default;
@@ -77,6 +90,15 @@ class Backend {
   // The folder's files, relative to it, for @ mentions: null while they're still being listed (the screen is
   // woken when they are). Read on the interface's thread.
   virtual std::shared_ptr<const std::vector<std::string>> files() { return nullptr; }
+
+  // What the side panels show. Each is null until first read, and is read again in the background
+  // after turns and commands, or when asked with reload(); the screen is woken when it's ready.
+  // Read on the interface's thread.
+  virtual std::shared_ptr<const Conversations> conversations() { return nullptr; }
+  virtual std::shared_ptr<const GitChanges> changes() { return nullptr; }
+  // One changed file's diff: null while it's being read, and asked for again when `file` is another one.
+  virtual std::shared_ptr<const FileDiff> diff(const ChangedFile&) { return nullptr; }
+  virtual void reload() {}
 };
 
 }  // namespace ax::ui

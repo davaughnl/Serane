@@ -77,6 +77,8 @@ void Bridge::stop() {
   wake_up();
   if (thread_.joinable()) thread_.join();
   index_.reset();
+  std::lock_guard<std::mutex> g(screen_mu_);
+  view_ = nullptr;
 }
 
 std::shared_ptr<const std::vector<std::string>> Bridge::files() {
@@ -85,6 +87,7 @@ std::shared_ptr<const std::vector<std::string>> Bridge::files() {
 }
 
 void Bridge::wake_screen() {
+  std::lock_guard<std::mutex> g(screen_mu_);
   if (view_) view_->post([](Screen&) {});
 }
 
@@ -122,6 +125,7 @@ void Bridge::refresh() {
   std::lock_guard<std::mutex> g(mu_);
   name_ = cfg.provider;
   model_ = cfg.model;
+  current_ = repl_.agent().session_id();
   detail_ = cfg.effort == "default" ? "" : cfg.effort;
 }
 
@@ -249,14 +253,20 @@ void Bridge::handle(const std::string& input) {
   if (!clear) post([input](Screen& s) { s.command_start(input); });
   bool quit = false;
   in_command_ = true;
+  const std::string before = repl_.agent().session_id();
   repl_.command(input, quit);
-  if (clear) {
+  // A conversation opened with /resume or /fork replaces the one on the screen.
+  const std::string after = repl_.agent().session_id();
+  const bool switched = !clear && !after.empty() && after != before && (input.rfind("/resume", 0) == 0 || input.rfind("/fork", 0) == 0);
+  if (clear || switched) {
     std::lock_guard<std::mutex> g(mu_);
     printed_.clear();
   }
   flush();
   in_command_ = false;
   refresh();
+  reload();
+  if (switched) show_chat(after);
   post([clear, quit, used = repl_.agent().context_tokens(), size = repl_.agent().context_window()](Screen& s) {
     if (clear) s.cleared();
     s.context(used, size);
@@ -273,6 +283,8 @@ void Bridge::turn(const std::string& shown, const std::function<std::string()>& 
   });
   const std::string stop = run();
   started_.clear();
+  refresh();
+  reload();
   std::string back;
   if (stop != "end_turn")  // nothing is sent by itself: what was waiting goes back in the prompt
     for (const std::string& m : unsent()) back += (back.empty() ? "" : "\n") + m;
@@ -374,6 +386,7 @@ void Bridge::notice(Level level, const std::string& message) {
 }
 
 void Bridge::files_changed(size_t files) {
+  reload();
   const std::string n = std::to_string(files) + (files == 1 ? " file" : " files");
   post([s = n + " changed · /undo puts " + (files == 1 ? "it" : "them") + " back"](Screen& sc) { sc.note({{s, Tone::Faint}}); });
 }
