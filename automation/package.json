@@ -1,0 +1,6 @@
+{
+  "name": "pikachu-browser",
+  "private": true,
+  "version": "0.1.0",
+  "dependencies": { "playwright-core": "1.66.0" }
+}
