@@ -1,14 +1,22 @@
-# Local website
+# Pikachu documentation
 
-Use Node 20+, npm and Python 3. From the repo root:
+A React documentation site built with Vite. Requires Node.js 20.19+ or 22.12+.
+
+From the repository root:
 
 ```sh
 npm ci --prefix site
-npm start --prefix site
+npm run dev --prefix site
 ```
 
-Open http://127.0.0.1:4173. `npm run build --prefix site` alone generates
-static pages in `site/dist` with local fonts, illustration and search.
-Edit `pages.js` for docs content and rebuild after changes. No API keys,
-agent process or remote services needed. Run `npm test --prefix site` to
-build and check page links, section anchors and static assets.
+Open the URL printed by Vite. Edit `pages.js` for documentation content and
+`src/` for React components. Styles live in `style.css`.
+
+```sh
+npm run build --prefix site
+npm run preview --prefix site
+npm test --prefix site
+```
+
+The production build is written to `site/dist`: one page that holds every
+section of `pages.js`. Govi Sans (text) and Govi Mono (code and labels), both OFL, live in `fonts/`.

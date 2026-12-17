@@ -3,12 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.js",
-    "test": "npm run build && node --test links.test.js",
-    "start": "npm run build && python3 -m http.server 4173 --bind 127.0.0.1 --directory dist"
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "start": "vite --host 127.0.0.1",
+    "test": "npm run build && node --test links.test.js"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "5.3.0",
-    "@fontsource-variable/geist-mono": "5.3.0"
+    "@vitejs/plugin-react": "^6.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.4"
   }
 }
