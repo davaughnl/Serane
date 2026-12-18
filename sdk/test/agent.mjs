@@ -19,6 +19,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     result(id, { sessionId: String(++count) });
   } else if (method === "session/prompt") {
     const { sessionId, prompt: [{ text }] } = params;
+    if (text === "missing") { send({ id }); continue; }
+    if (text === "both") { send({ id, result: null, error: { code: -32000, message: "oops" } }); continue; }
+    if (text === "bad error") { send({ id, error: null }); continue; }
     if (text === "exit") process.exit(1);
     if (text === "error") {
       send({ id, error: { code: -32000, message: "oops" } });
