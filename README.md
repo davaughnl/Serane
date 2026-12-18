@@ -6,6 +6,24 @@ Speaks MCP (client) and ACP (both directions). Roadmap: [SPEC.md](SPEC.md).
 
 [Embed in TypeScript or JavaScript](sdk/README.md) · [Run the landing page and docs locally](site/README.md)
 
+### Install
+
+```
+brew install govijr/tap/pikachu
+```
+
+or, without Homebrew (into `~/.local`, no sudo; set `PIKACHU_INSTALL_VERSION` for a specific version):
+
+```
+curl -fsSL https://raw.githubusercontent.com/govijr/Pikachu/master/install.sh | sh
+```
+
+Releases are for macOS 13+ (Apple silicon and Intel) and Linux (x86_64 and arm64; static, so any distribution).
+Run `brew upgrade pikachu` or the same command again to update. Otherwise, [build from source](#build).
+
+**Windows:** not supported natively, since running commands, the terminal interface and approvals are written for
+POSIX systems. Use [WSL](https://learn.microsoft.com/windows/wsl/install) and the Linux install above.
+
 ```
 pikachu "add a --json flag to the CLI and update the tests"
 pikachu                      # interactive session, with the provider you have set up (see Providers)
