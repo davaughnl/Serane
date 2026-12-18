@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { Pikachu, RpcError } from "@pikachu/sdk";
+import { Pikachu, RpcError } from "@govijr/pikachu-sdk";
 
 async function connect(t) {
   const client = await Pikachu.connect({

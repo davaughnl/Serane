@@ -1,39 +1,21 @@
 # Pikachu for Node.js
 
-ESM, Node 20+, zero runtime dependencies. This private package drives the C++ agent over
-ACP v1 (JSON-RPC lines on stdio). No native addon or bundled executable. Build on macOS
-or Linux with CMake 3.20+, a C++20 compiler and libcurl development files. The default
-build downloads QuickJS; add `-DPIKACHU_EXEC=OFF` at configure time to omit it.
+A Node.js SDK for the [Pikachu coding agent](https://github.com/govijr/Pikachu). It drives a separately installed `pikachu` executable over ACP v1 (JSON-RPC over stdio). The SDK is ESM, requires Node.js 20 or later, and has no runtime dependencies or native addon.
 
-From the repository root:
+## Install
 
 ```sh
-cmake -S . -B build
-cmake --build build -j
-export PATH="$PWD/build:$PATH"
-npm ci --prefix sdk
-npm run build --prefix sdk
-npm test --prefix sdk
-PIKACHU_TEST_BINARY="$PWD/build/pikachu" npm test --prefix sdk
+npm install @govijr/pikachu-sdk
 ```
 
-The first test command uses a scripted executable; the second also runs a native
-turn with a loopback model and a JS MCP tool. Neither needs credentials.
-For real prompts [configure a provider](../docs/providers.md), e.g. set
-`OPENAI_API_KEY` in your shell and `export PIKACHU_PROVIDER=openai`.
+Install and configure the [Pikachu CLI](https://github.com/govijr/Pikachu#quick-start) separately and make sure `pikachu` is on your `PATH`. The SDK does not include the executable. Configure a [model provider](https://github.com/govijr/Pikachu/blob/master/docs/providers.md) before starting a session. TypeScript consumers also need `@types/node`.
 
-```sh
-node sdk/examples/chat.mjs "Explain this project"
-node sdk/examples/tools.mjs
-npm run build:examples --prefix sdk
-node sdk/dist/examples/session.js
-```
+## Use
 
-From your app, `npm install /absolute/path/to/ax/sdk` **after building**. Use an
-`.mjs` file or `"type": "module"`; TypeScript consumers should install `@types/node`.
+Use an `.mjs` file or set `"type": "module"` in your project. The example below uses the OpenAI provider; set `OPENAI_API_KEY` first.
 
 ```ts
-import { Pikachu } from "@pikachu/sdk";
+import { Pikachu } from "@govijr/pikachu-sdk";
 
 const client = await Pikachu.connect({ provider: "openai", model: "gpt-6.2-sol" });
 try {
@@ -50,6 +32,20 @@ try {
   await client.close();
 }
 ```
+
+## Development
+
+From the repository root:
+
+```sh
+cmake -S . -B build
+cmake --build build -j
+npm ci --prefix sdk
+npm test --prefix sdk
+PIKACHU_TEST_BINARY="$PWD/build/pikachu" npm test --prefix sdk
+```
+
+The first test uses a scripted executable; the second also runs a native turn with a loopback model and a JavaScript MCP tool. Neither needs credentials. See the [examples](https://github.com/govijr/Pikachu/tree/master/sdk/examples) for more.
 
 ## Contract and limits
 
@@ -75,10 +71,14 @@ try {
   wait for the prompt to settle before reuse. Already-aborted signals reject immediately.
   `await client.close()` rejects pending requests, closes stdin and waits for exit,
   escalating to TERM then KILL if necessary.
-- [Application tools](examples/tools.mjs) are [stdio MCP servers](examples/warehouse.mjs)
+- [Application tools](https://github.com/govijr/Pikachu/blob/master/sdk/examples/tools.mjs) are [stdio MCP servers](https://github.com/govijr/Pikachu/blob/master/sdk/examples/warehouse.mjs)
   (`name`, `command`, `args`, `env`) or Streamable HTTP (`type: "http"`, `name`,
   `url`, `headers`). Environment entries and headers are arrays of `{name, value}`.
   ACP also loads user and trusted project MCP config. There is no ACP callback
   for direct JS functions; expose them through MCP. Authorize inputs server-side.
 
-See [typed API](src/index.ts) and [local docs site](../site/README.md).
+See [typed API](https://github.com/govijr/Pikachu/blob/master/sdk/src/index.ts) and [local docs site](https://github.com/govijr/Pikachu/tree/master/site).
+
+## License
+
+Copyright 2026 Govijr and Pikachu contributors. Licensed under the Apache License, Version 2.0.

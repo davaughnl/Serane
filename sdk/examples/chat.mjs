@@ -1,4 +1,4 @@
-import { Pikachu } from "@pikachu/sdk";
+import { Pikachu } from "@govijr/pikachu-sdk";
 
 const client = await Pikachu.connect();
 try {

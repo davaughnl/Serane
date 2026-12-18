@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Pikachu } from "@pikachu/sdk";
+import { Pikachu } from "@govijr/pikachu-sdk";
 
 const binary = process.env.PIKACHU_TEST_BINARY;
 test("native ACP with a loopback Chat Completions server", { skip: !binary, timeout: 20000 }, async t => {

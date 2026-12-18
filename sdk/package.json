@@ -1,15 +1,41 @@
 {
-  "name": "@pikachu/sdk",
+  "name": "@govijr/pikachu-sdk",
   "version": "0.1.0",
-  "private": true,
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
-  "exports": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
-  "engines": { "node": ">=20" },
+  "exports": {
+    "types": "./dist/index.d.ts",
+    "import": "./dist/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsc",
     "build:examples": "npm run build && tsc --strict --module NodeNext --target ES2022 --rootDir examples --outDir dist/examples examples/session.ts",
-    "test": "npm run build:examples && node --test test/*.test.mjs"
+    "test": "npm run build:examples && node --test test/*.test.mjs",
+    "prepack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run build"
   },
-  "devDependencies": { "@types/node": "20.19.43", "typescript": "5.9.3" }
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "typescript": "5.9.3"
+  },
+  "description": "Node.js SDK for the Pikachu coding agent over ACP",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/govijr/Pikachu.git",
+    "directory": "sdk"
+  },
+  "homepage": "https://github.com/govijr/Pikachu#readme",
+  "bugs": {
+    "url": "https://github.com/govijr/Pikachu/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }

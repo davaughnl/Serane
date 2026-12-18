@@ -1,4 +1,4 @@
-import { Pikachu, type AgentEvent, type Session } from "@pikachu/sdk";
+import { Pikachu, type AgentEvent, type Session } from "@govijr/pikachu-sdk";
 
 function track(event: AgentEvent) {
   if (event.type === "tool") {
