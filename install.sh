@@ -2,7 +2,7 @@
 # Installs pikachu from a GitHub release, on macOS (13 or later) or Linux (any distribution: the binary is static).
 # On Windows, run it inside WSL.
 #
-#   curl -fsSL https://raw.githubusercontent.com/govijr/gx-cli/master/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/govijr/Pikachu/master/install.sh | sh
 #
 # Settings, as environment variables:
 #   PIKACHU_INSTALL_VERSION   a version such as 0.1.0 (default: the latest release)
@@ -15,7 +15,7 @@
 #   rm -rf ~/.local/share/pikachu ~/.local/bin/pikachu
 set -eu
 
-repo=govijr/gx-cli
+repo=govijr/Pikachu
 home=${PIKACHU_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/pikachu}
 bin_dir=${PIKACHU_BIN_DIR:-$HOME/.local/bin}
 releases=${PIKACHU_RELEASES:-https://github.com/$repo/releases}

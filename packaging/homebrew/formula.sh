@@ -7,7 +7,7 @@
 set -eu
 
 [ $# -ge 2 ] || { echo "usage: $0 <version> <SHA256SUMS> [owner/repo]" >&2; exit 2; }
-version=${1#v} sums=$2 repo=${3:-govijr/gx-cli}
+version=${1#v} sums=$2 repo=${3:-govijr/Pikachu}
 
 sha() {
   s=$(awk -v f="pikachu-$1.tar.gz" '$2 == f || $2 == "*" f {print $1}' "$sums")

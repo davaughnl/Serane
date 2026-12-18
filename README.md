@@ -15,7 +15,7 @@ brew install govijr/tap/pikachu
 or, without Homebrew (into `~/.local`, no sudo; set `PIKACHU_INSTALL_VERSION` for a specific version):
 
 ```
-curl -fsSL https://raw.githubusercontent.com/govijr/gx-cli/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/govijr/Pikachu/master/install.sh | sh
 ```
 
 Releases are for macOS 13+ (Apple silicon and Intel) and Linux (x86_64 and arm64; static, so any distribution).
