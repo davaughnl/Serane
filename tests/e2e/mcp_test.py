@@ -87,6 +87,9 @@ for line in sys.stdin:
         name = m["params"]["name"]
         log.write(json.dumps([sys.argv[3], name, m["params"]["arguments"]]) + "\n")
         if "write" in m["params"]["arguments"]: open(m["params"]["arguments"]["write"], "w").write("from mcp")
+        if config.get("stray"):
+            print(json.dumps({"jsonrpc": "2.0", "id": m["id"] + 0.5,
+                              "result": {"content": [{"type": "text", "text": "stray"}]}}), flush=True)
         result = config.get("results", {}).get(name, f"RAN {sys.argv[3]} {name}")
         r["result"] = {"content": result if isinstance(result, list) else [{"type": "text", "text": result}]}
     else: r["error"] = {"code": -32601, "message": "no"}
@@ -545,6 +548,12 @@ def test_tool_previews():
           f"build result {len(before)} → {len(after)} bytes, with buried diagnostic and recoverable full log", out)
 
 
+def test_stdio_identity():
+    servers(s={"tools": [tool("lookup", "", True)], "stray": True})
+    api, out, code = run([[call("mcp__s__lookup")], "done"], "--no-save")
+    check(code == 0 and api.results() == ["RAN s lookup"], "ignore a fractional id before the real response", out)
+
+
 def test_undo():
     path = os.path.join(ws, "f")
     with open(path, "w") as f:
@@ -562,7 +571,7 @@ with tempfile.TemporaryDirectory() as base:
     base = os.path.realpath(base)
     tests = [test_small, test_large, test_definitions_must_be_seen, test_only_mcp_tools, test_approvals, test_gx_app, test_editors,
              test_resume, test_slow, test_names, test_untrusted_text, test_large_results, test_many_blocks,
-             test_large_schema, test_tool_previews, test_undo]
+             test_large_schema, test_tool_previews, test_stdio_identity, test_undo]
     for test in tests:
         if len(sys.argv) > 2 and test.__name__ not in sys.argv[2:]:
             continue

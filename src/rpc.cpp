@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
@@ -355,10 +356,14 @@ void RpcPeer::reader(std::shared_ptr<State> st) {
     const json::Value* id = msg.find("id");
     bool is_response = id && !msg.find("method") && (msg.find("result") || msg.find("error"));
     if (is_response) {
-      if (!id->is_number()) return;
-      auto rid = static_cast<int64_t>(id->as_num());
+      // begin() allocates positive integers. Never round a foreign id into a pending call.
+      const double number = id->as_num();
+      if (!(number >= 1 && number <= 9007199254740991.0) || std::floor(number) != number) return;
+      const auto rid = static_cast<int64_t>(number);
       auto r = std::make_shared<Reply>();
-      if (const json::Value* res = msg.find("result")) {
+      if (msg.find("result") && msg.find("error")) {
+        r->message = "ambiguous RPC response";
+      } else if (const json::Value* res = msg.find("result")) {
         r->ok = true;
         r->result = *res;
       } else {
