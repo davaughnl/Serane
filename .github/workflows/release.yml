@@ -1,0 +1,134 @@
+name: Release
+
+# Push a tag such as v0.1.0 (the version in CMakeLists.txt) to build the binaries, publish a GitHub release with
+# them and SHA256SUMS, and update the Homebrew tap. install.sh downloads from these releases.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: macos, arch: arm64, runner: macos-15 }
+          - { os: macos, arch: x86_64, runner: macos-15 }  # cross-built; checked under Rosetta
+          # The oldest supported Ubuntu, so the binaries need only glibc 2.35.
+          - { os: linux, arch: x86_64, runner: ubuntu-22.04 }
+          - { os: linux, arch: arm64, runner: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the version
+        run: |
+          version=$(sed -n 's/^project(pikachu VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, but CMakeLists.txt says $version"; exit 1; }
+
+      - name: Install dependencies (Linux)
+        if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev ninja-build
+
+      - name: Install dependencies (macOS)
+        if: matrix.os == 'macos'
+        run: brew install ninja
+
+      - name: Browser helper's package
+        run: npm ci --prefix automation --ignore-scripts
+
+      - name: Configure
+        run: |
+          args="-G Ninja -DCMAKE_BUILD_TYPE=Release"
+          if [ "${{ matrix.os }}" = macos ]; then
+            args="$args -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0"
+          fi
+          cmake -S . -B build $args
+
+      - name: Build
+        run: cmake --build build --target pikachu
+
+      - name: Package
+        run: packaging/package.sh build ${{ matrix.os }} ${{ matrix.arch }} dist
+
+      - name: Check the packed binary runs
+        run: |
+          tar -xzf dist/pikachu-${{ matrix.os }}-${{ matrix.arch }}.tar.gz -C "$RUNNER_TEMP"
+          if [ "${{ matrix.os }}-${{ matrix.arch }}" = macos-x86_64 ]; then
+            arch -x86_64 "$RUNNER_TEMP/pikachu/bin/pikachu" --version
+          else
+            "$RUNNER_TEMP/pikachu/bin/pikachu" --version
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pikachu-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum pikachu-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+
+  homebrew:
+    needs: release
+    runs-on: ubuntu-24.04
+    # Needs a token that can push to the tap: a fine-grained token with Contents read and write on
+    # govijr/homebrew-tap, saved as this repository's HOMEBREW_TAP_TOKEN secret. Without it, this job is skipped.
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.TAP_TOKEN != ''
+
+      - uses: actions/download-artifact@v4
+        if: env.TAP_TOKEN != ''
+        with:
+          name: SHA256SUMS
+
+      - uses: actions/checkout@v4
+        if: env.TAP_TOKEN != ''
+        with:
+          repository: govijr/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Update the formula
+        if: env.TAP_TOKEN != ''
+        run: |
+          mkdir -p tap/Formula
+          packaging/homebrew/formula.sh "$GITHUB_REF_NAME" SHA256SUMS "$GITHUB_REPOSITORY" > tap/Formula/pikachu.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/pikachu.rb
+          git commit -m "pikachu ${GITHUB_REF_NAME#v}"
+          git push

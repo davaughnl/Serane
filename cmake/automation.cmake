@@ -13,8 +13,27 @@ if(APPLE)
   find_program(PIKACHU_SWIFTC swiftc)
   if(PIKACHU_SWIFTC)
     set(computer_helper "${automation_dir}/pikachu-computer")
+    # Build the helper for the same architecture and oldest macOS as pikachu, so release builds (such as x86_64
+    # made on an Apple silicon runner) run where pikachu runs. Without either setting, swiftc's defaults apply.
+    set(swift_target_args)
+    if(CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_DEPLOYMENT_TARGET)
+      list(LENGTH CMAKE_OSX_ARCHITECTURES arch_count)
+      if(arch_count GREATER 1)
+        message(FATAL_ERROR "pikachu-computer builds for one architecture at a time; got ${CMAKE_OSX_ARCHITECTURES}")
+      endif()
+      set(swift_arch "${CMAKE_OSX_ARCHITECTURES}")
+      if(NOT swift_arch)
+        set(swift_arch "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+      endif()
+      set(swift_macos "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+      if(NOT swift_macos)
+        execute_process(COMMAND sw_vers -productVersion OUTPUT_VARIABLE swift_macos OUTPUT_STRIP_TRAILING_WHITESPACE)
+      endif()
+      set(swift_target_args -target "${swift_arch}-apple-macos${swift_macos}")
+    endif()
     add_custom_command(OUTPUT "${computer_helper}"
-      COMMAND "${PIKACHU_SWIFTC}" -O -parse-as-library -module-cache-path "${CMAKE_CURRENT_BINARY_DIR}/swift-modules"
+      COMMAND "${PIKACHU_SWIFTC}" -O -parse-as-library ${swift_target_args}
+        -module-cache-path "${CMAKE_CURRENT_BINARY_DIR}/swift-modules"
         "${CMAKE_CURRENT_SOURCE_DIR}/automation/Computer.swift" -o "${computer_helper}"
       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/automation/Computer.swift" VERBATIM)
     add_custom_target(pikachu_computer DEPENDS "${computer_helper}")
