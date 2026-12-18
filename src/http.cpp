@@ -2,6 +2,8 @@
 
 #include <curl/curl.h>
 
+#include "tls_roots.hpp"
+
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -101,6 +103,7 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
     return res;
   }
   curl_easy_reset(curl_);  // keeps the connection cache
+  apply_tls_roots(curl_);
 
   curl_slist* hl = nullptr;
   for (const auto& h : headers) hl = curl_slist_append(hl, h.c_str());
