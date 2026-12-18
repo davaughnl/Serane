@@ -469,8 +469,10 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
         else if (stop == "model_context_window_exceeded") stop = "max_tokens";
         else if (stop != "max_tokens" && stop != "refusal" && stop != "cancelled")
           stop = "end_turn";  // ACP has no other reasons; errors and denials were already shown to the user
+        // Snapshot and clear turn state before admitting another prompt.
+        const Usage u = s->fe->last_.usage;
+        s->fe->last_ = {};
         s->busy = false;
-        const Usage& u = s->fe->last_.usage;
         const int64_t in = u.input + u.cache_read + u.cache_write;
         Value usage(Object{{"inputTokens", in},
                            {"outputTokens", u.output},
@@ -479,7 +481,6 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
                            {"totalTokens", in + u.output}});
         if (u.reasoning > 0) usage.set("thoughtTokens", u.reasoning);  // only where the API reports it
         peer.respond(id, Value(Object{{"stopReason", stop}, {"usage", std::move(usage)}}));
-        s->fe->last_ = {};
       }).detach();
     } else if (method == "session/cancel") {
       if (Session* s = find(params)) s->cancel = true;

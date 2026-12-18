@@ -431,7 +431,8 @@ std::string Agent::run_turn(json::Array user_content) {
   }
 
   stats.usage = {totals_.input - used_before.input, totals_.output - used_before.output,
-                 totals_.cache_read - used_before.cache_read, totals_.cache_write - used_before.cache_write};
+                 totals_.cache_read - used_before.cache_read, totals_.cache_write - used_before.cache_write,
+                 totals_.reasoning - used_before.reasoning};
   stats.requests = requests_ - requests_before;
   stats.generation_rate_sum = generation_rate_sum_;
   stats.generation_requests = generation_requests_;
