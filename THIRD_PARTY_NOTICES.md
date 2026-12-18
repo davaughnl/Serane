@@ -1,6 +1,6 @@
 # Third-party software
 
-Pikachu itself is under the [MIT License](LICENSE). The binary also contains, or is built with, the following.
+Pikachu itself is under the [Apache License, Version 2.0](LICENSE). The binary also contains, or is built with, the following.
 
 | Component | Used for | License | Source |
 |---|---|---|---|

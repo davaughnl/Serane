@@ -70,10 +70,10 @@ had made dyld coalesce weak binds across every loaded image. Loading the librari
 
 ## Caveats
 
-- The README's "2.6 MB" and "2.4 ms" are out of date for the default build: it is 4.0 MB stripped (2.7 MB lean),
-  and `--version` measured 3.75 ms here (3.2 ms in the 30-run comparison). Both still beat the SPEC's < 5 ms
-  start budget; the default build is over its < 3 MB size budget.
+- This is a snapshot of the measured build, not a guarantee for later versions. Its default binary was 4.0 MB stripped
+  (2.7 MB lean), and `--version` measured 3.75 ms here (3.2 ms in the 30-run comparison). The default build
+  exceeded the SPEC's < 3 MB size budget.
 - Claude Code and opencode bundle a JS runtime in their binaries, so part of the size gap is the runtime.
 - "First screen output" is the time to the first 200 bytes on the terminal. It's comparable across agents but is
   not "ready to type".
-- Peak memory during a long real session wasn't measured here; the README cites ~8.5 MB RSS for a full tool loop.
+- Peak memory during a long real session was not measured here; the interactive RSS figure describes an idle session.

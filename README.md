@@ -1,41 +1,69 @@
-# Pikachu
+<div align="center">
 
-A fast, minimal coding agent in C++20. One ~2.6 MB binary, no runtime, one dependency (libcurl). In terminals that
-can show images, it draws its interface with real pixels.
-Speaks MCP (client) and ACP (both directions). Roadmap: [SPEC.md](SPEC.md).
+# PIKACHU
 
-[Embed in TypeScript or JavaScript](sdk/README.md) · [Run the landing page and docs locally](site/README.md)
+**A small coding agent with a lot going on.**
 
-### Install
+Built in C++20 · Runs in your terminal · Speaks MCP and ACP
 
+[Get started](#quick-start) &nbsp;·&nbsp; [Features](#what-it-does) &nbsp;·&nbsp; [Providers](#providers) &nbsp;·&nbsp; [Build](#build) &nbsp;·&nbsp; [Node.js SDK](sdk/README.md)
+
+</div>
+
+![Pikachu's pixel interface alongside a conversation list and code changes](docs/pikachu-screenshot.png)
+
+Pikachu is a coding agent for your terminal. Give it a task, let it explore and change your project, and follow along as it works. Use its built-in agent with your choice of model provider, or bring an existing agent through ACP.
+
+## What it does
+
+- **Works in your codebase.** Reads, searches, edits, runs commands and reports what changed, with checks after edits.
+- **Keeps you in control.** Approval modes let you choose what runs automatically; snapshots give you undo and restore for project files.
+- **Feels at home in the terminal.** A pixel interface in supported terminals, a text interface everywhere else, and messages you can queue while it works.
+- **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Pikachu itself as an ACP agent.
+- **Stays small.** The local Apple Silicon release build measures about 4.1 MB stripped, including the pixel interface and QuickJS. See [numbers](#numbers-apple-silicon-release-build) for details.
+
+## Quick start
+
+Build on macOS or Linux with CMake 3.20+, a C++20 compiler and libcurl. The default build fetches QuickJS; see [Build](#build) for pixel UI, installation and Linux options.
+
+```sh
+git clone https://github.com/govijr/Pikachu.git
+cd Pikachu
+cmake -S . -B build
+cmake --build build -j
 ```
-brew install govijr/tap/pikachu
+
+Choose a provider and start a session:
+
+```sh
+# Sign in with ChatGPT, then start an interactive session
+./build/pikachu login
+./build/pikachu -p chatgpt
+
+# Or use an API key for a one-shot task
+export OPENAI_API_KEY="your-api-key"
+./build/pikachu -p openai "Explain this project and suggest a first improvement"
 ```
 
-or, without Homebrew (into `~/.local`, no sudo; set `PIKACHU_INSTALL_VERSION` for a specific version):
+Install to `~/.local/bin` with `cmake --install build --prefix ~/.local --strip` and make sure that directory is on your `PATH`. For other providers and authentication options, see [Providers](#providers).
 
-```
-curl -fsSL https://raw.githubusercontent.com/govijr/Pikachu/master/install.sh | sh
+## Explore
+
+```sh
+pikachu                          # interactive session
+pikachu "add tests for the parser" # one-shot task
+pikachu -a claude                # drive Claude Code over ACP
+pikachu agents                   # list available ACP agents
+pikachu mcp                      # list tools from configured MCP servers
+pikachu acp                      # run Pikachu as an ACP agent
+pikachu undo                     # undo the last turn's project file changes
 ```
 
-Releases are for macOS 13+ (Apple silicon and Intel) and Linux (x86_64 and arm64; static, so any distribution).
-Run `brew upgrade pikachu` or the same command again to update. Otherwise, [build from source](#build).
+[Provider configuration](docs/providers.md) · [Node.js SDK](sdk/README.md) · [Automation](docs/automation.md) · [Subagents](docs/subagents.md) · [Benchmarks](benchmarks/README.md) · [Spec and roadmap](SPEC.md)
 
-**Windows:** not supported natively, since running commands, the terminal interface and approvals are written for
-POSIX systems. Use [WSL](https://learn.microsoft.com/windows/wsl/install) and the Linux install above.
+---
 
-```
-pikachu "add a --json flag to the CLI and update the tests"
-pikachu                      # interactive session, with the provider you have set up (see Providers)
-pikachu login                # sign in with ChatGPT; then: pikachu -p codex
-pikachu -p vercel -m spacexai/grok-4.7 "..."   # Vercel AI Gateway; also openai, xai, opencode, anthropic
-pikachu -y -e xhigh "..."    # no approval prompts, higher effort
-pikachu -a claude            # drive Claude Code over ACP with your Claude subscription
-pikachu -a codex             # ... Codex with your ChatGPT plan; also grok, opencode, gemini, fx
-pikachu agents               # which ACP agents are installed
-pikachu mcp                  # connect configured MCP servers and list their tools
-pikachu acp                  # run pikachu itself as an ACP agent (Zed, the gx app, ...)
-```
+## Reference
 
 ### Providers
 
@@ -486,12 +514,11 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 
 ## Numbers (Apple Silicon, release build)
 
-| | pikachu |
-|---|---|
-| Binary (stripped) | ~2.6 MB (2.3 MB without the pixel interface) |
-| Cold start (`--version`) | ~2.4 ms |
-| Peak memory, full tool loop | ~3 MB footprint, ~8.5 MB RSS |
-| Dependencies | libcurl (system) |
+The local macOS release binary with the pixel interface and QuickJS enabled measured **4,103,760 bytes (about 4.1 MB) stripped** on December 18, 2026. Size varies with build options and toolchain.
+
+The [launch benchmark](benchmarks/launch-numbers.md) records an earlier build on an Apple M4 Pro: 3.75 ms median for `--version` over 200 runs and 8.8 MB RSS for an idle interactive session. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
+
+The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS and the pixel interface are included by default when available; both can be disabled at build time.
 
 ## What's inside
 
@@ -578,5 +605,4 @@ See Providers. `ANTHROPIC_AUTH_TOKEN` can be used instead of `ANTHROPIC_API_KEY`
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Bundled and linked third-party software is listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Copyright 2026 Govijr and Pikachu contributors. Licensed under the [Apache License, Version 2.0](LICENSE). Bundled and linked third-party software is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
