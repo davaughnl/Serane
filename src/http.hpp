@@ -42,7 +42,8 @@ class HttpClient {
                          const std::function<void(std::string_view)>& on_data,
                          const std::atomic<bool>& cancel,
                          long timeout_ms = 0,   // for the whole request; 0: until it goes quiet for 5 minutes
-                         const std::atomic<bool>* cancel_too = nullptr);
+                         const std::atomic<bool>* cancel_too = nullptr,
+                         const std::function<bool()>& idle = {});
   // The whole body of a 2xx reply goes in `body`. Without `form`, a GET; with it, a POST. Redirects aren't followed.
   HttpResult fetch(const std::string& url, std::vector<std::string> headers, const std::string* form, std::string& body,
                    const std::atomic<bool>& cancel, long timeout_ms);
@@ -50,7 +51,8 @@ class HttpClient {
  private:
   HttpResult perform(const std::string& url, const std::vector<std::string>& headers, const std::string* body,
                      const std::function<void(std::string_view)>& on_data, const std::atomic<bool>& cancel, long timeout_ms,
-                     const std::atomic<bool>* cancel_too = nullptr);
+                     const std::atomic<bool>* cancel_too = nullptr,
+                         const std::function<bool()>& idle = {});
   CURL* curl_;
 };
 

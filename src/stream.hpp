@@ -3,6 +3,7 @@
 // with their signatures included) so history can be replayed unchanged.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -35,7 +36,9 @@ struct StreamCallbacks {
 
 class StreamAccumulator {
  public:
-  explicit StreamAccumulator(StreamCallbacks cb, Api api = Api::AnthropicMessages) : cb_(std::move(cb)), api_(api) {}
+  using Clock = std::chrono::steady_clock;
+  explicit StreamAccumulator(StreamCallbacks cb, Api api = Api::AnthropicMessages, Clock::time_point start = Clock::now())
+      : last_progress_(start), cb_(std::move(cb)), api_(api) {}
 
   void handle(std::string_view event, std::string_view data);
   // A clean HTTP end can complete Chat Completions after finish_reason, even without a [DONE] marker.
@@ -52,6 +55,8 @@ class StreamAccumulator {
   bool got_content = false;
   bool done = false;
 
+  bool idle(Clock::time_point now) const { return now - last_progress_ >= std::chrono::minutes(5); }
+
  private:
   json::Value* block(size_t i);
   void invalid(std::string message);
@@ -65,6 +70,7 @@ class StreamAccumulator {
   size_t completion_block(const char* kind);
   void completion_text(const char* kind, const std::string& text);
 
+  Clock::time_point last_progress_;
   StreamCallbacks cb_;
   Api api_;
   bool completion_terminal_ = false;

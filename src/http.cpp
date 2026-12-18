@@ -18,6 +18,7 @@ struct Ctx {
   const std::atomic<bool>* cancel;
   const std::atomic<bool>* cancel_too;  // may be null
   HttpResult* res;
+  const std::function<bool()>* idle;
 };
 
 size_t write_cb(char* ptr, size_t size, size_t nmemb, void* ud) {
@@ -62,7 +63,12 @@ size_t header_cb(char* buf, size_t size, size_t nitems, void* ud) {
 
 int progress_cb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
   auto* c = static_cast<Ctx*>(ud);
-  return c->cancel->load() || (c->cancel_too && c->cancel_too->load()) ? 1 : 0;
+  if (c->cancel->load() || (c->cancel_too && c->cancel_too->load())) return 1;
+  if (*c->idle && (*c->idle)()) {
+    c->res->error = "provider stream idle: no generation progress for 5 minutes";
+    return 1;
+  }
+  return 0;
 }
 
 }  // namespace
@@ -77,8 +83,8 @@ HttpResult HttpClient::post_stream(const std::string& url, const std::vector<std
                                    const std::string& body,
                                    const std::function<void(std::string_view)>& on_data,
                                    const std::atomic<bool>& cancel, long timeout_ms,
-                                   const std::atomic<bool>* cancel_too) {
-  return perform(url, headers, &body, on_data, cancel, timeout_ms, cancel_too);
+                                   const std::atomic<bool>* cancel_too, const std::function<bool()>& idle) {
+  return perform(url, headers, &body, on_data, cancel, timeout_ms, cancel_too, idle);
 }
 
 HttpResult HttpClient::fetch(const std::string& url, std::vector<std::string> headers, const std::string* form,
@@ -96,7 +102,7 @@ HttpResult HttpClient::fetch(const std::string& url, std::vector<std::string> he
 
 HttpResult HttpClient::perform(const std::string& url, const std::vector<std::string>& headers, const std::string* body,
                                const std::function<void(std::string_view)>& on_data, const std::atomic<bool>& cancel,
-                               long timeout_ms, const std::atomic<bool>* cancel_too) {
+                               long timeout_ms, const std::atomic<bool>* cancel_too, const std::function<bool()>& idle) {
   HttpResult res;
   if (!curl_) {
     res.error = "curl_easy_init failed";
@@ -109,7 +115,7 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
   for (const auto& h : headers) hl = curl_slist_append(hl, h.c_str());
   hl = curl_slist_append(hl, "Expect:");  // skip the 100-continue round trip
 
-  Ctx ctx{curl_, &on_data, &cancel, cancel_too, &res};
+  Ctx ctx{curl_, &on_data, &cancel, cancel_too, &res, &idle};
   curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl_, CURLOPT_HTTPHEADER, hl);
   if (body) {
@@ -142,7 +148,7 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
   curl_easy_getinfo(curl_, CURLINFO_RESPONSE_CODE, &status);
   if (status) res.status = status;
   if (rc == CURLE_ABORTED_BY_CALLBACK) {
-    res.aborted = true;
+    res.aborted = res.error.empty();
   } else if (rc != CURLE_OK) {
     res.error = curl_easy_strerror(rc);
   }
