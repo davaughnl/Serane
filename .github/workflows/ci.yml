@@ -50,6 +50,16 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure --timeout 400 -j 3
 
+      - name: Set up Node for SDK tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test SDK against the built ACP agent
+        run: |
+          npm ci --prefix sdk
+          PIKACHU_TEST_BINARY="$PWD/build/pikachu" npm test --prefix sdk
+
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
