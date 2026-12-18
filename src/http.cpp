@@ -164,6 +164,12 @@ void SseParser::feed(std::string_view chunk) {
   buf_.erase(0, start);
 }
 
+void SseParser::finish() {
+  // Complete both an unterminated field and its enclosing event.
+  if (!buf_.empty()) feed("\n");
+  line({});
+}
+
 void SseParser::line(std::string_view l) {
   if (l.empty()) {
     if (has_data_ || !event_.empty()) handler_(event_, data_);

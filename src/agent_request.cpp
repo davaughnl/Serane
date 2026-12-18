@@ -280,7 +280,10 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
     timing_ = {started};
     HttpResult r = http_.post_stream(url, hdrs, body, [&sse](std::string_view d) { sse.feed(d); }, *cancel_, 0,
                                       compact_now ? nullptr : fe_->send_now());
-    if (r.error.empty() && !r.aborted && r.status >= 200 && r.status < 300) acc.finish();
+    if (r.error.empty() && !r.aborted && r.status >= 200 && r.status < 300) {
+      sse.finish();
+      acc.finish();
+    }
     if (cfg_.provider == "cerebras" && acc.done && acc.error_type.empty() && acc.usage.output > 0 && acc.completion_seconds > 0) {
       const double rate = acc.usage.output / acc.completion_seconds;
       if (std::isfinite(rate)) generation_rate_sum_ += rate, ++generation_requests_;

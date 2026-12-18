@@ -387,6 +387,7 @@ RpcPeer::Reply McpClient::request(const std::string& method, json::Value params,
   } else if (!is_sse) {
     sse.feed(body);
   }
+  sse.finish();
   if (!found && !reply.ok) reply.message = "no response from server";
   return reply;
 }
