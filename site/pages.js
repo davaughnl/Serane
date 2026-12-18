@@ -6,9 +6,8 @@ export const build = `cmake -S . -B build
 cmake --build build -j
 export PATH="$PWD/build:$PATH"
 pikachu --help`;
-const install = `npm ci --prefix sdk
-npm run build --prefix sdk`;
-const connect = `import { Pikachu } from "@pikachu/sdk";
+const install = `npm install @govijr/pikachu-sdk`;
+const connect = `import { Pikachu } from "@govijr/pikachu-sdk";
 
 const client = await Pikachu.connect({
   provider: "openai",
@@ -41,7 +40,7 @@ export const pages = [
     ["Build from source", "From the repository root:", ["Shell", build],
       "The PATH change lasts for this shell. For a build without QuickJS, add `-DPIKACHU_EXEC=OFF` to the configure command. Without AXTUI the CLI uses its text interface."],
     ["Install locally", "Optional: install to your home directory and add `~/.local/bin` to your shell’s PATH.", ["Shell", "cmake --install build --prefix ~/.local --strip"],
-      "Next, configure a [provider](providers). For application development, also build the [Node.js SDK](sdk)."]],
+      "Next, configure a [provider](providers). For application development, install the [Node.js SDK](sdk) from npm."]],
   [intro, "providers", "Models & providers",
     "Select who receives your prompts and which model handles the conversation.",
     ["Hosted models", "Set the provider credential in your environment, not in source code. OpenAI uses `OPENAI_API_KEY`, Anthropic uses `ANTHROPIC_API_KEY` and Vercel AI Gateway uses `AI_GATEWAY_API_KEY`.",
@@ -77,12 +76,13 @@ pikachu acp`],
     ["External tools", "`pikachu mcp` lists tools from configured MCP servers. In a conversation, `/mcp` shows server status. See [application tools](tools)."]],
   [sdk, "sdk", "SDK quickstart",
     "Embed the same C++ agent in TypeScript or JavaScript. The SDK uses Node.js child processes, with no runtime packages or native addons.",
-    ["Build the package", "Use Node.js 20 or later, npm and a working [Pikachu executable](installation). From the repository root:", ["Shell", install],
-      "This package is local, not published. In your application directory, install the built folder using its absolute path:", ["Shell", "npm install /absolute/path/to/ax/sdk"],
+    ["Install the SDK", "Use Node.js 20 or later. In your application directory, install the published package:", ["Shell", install],
+      "Install the [Pikachu executable](installation) separately; the npm package does not bundle it. Make sure `pikachu` is on your PATH or provide its path when connecting.",
       "Use ESM (`.mjs` or `type: module`). TypeScript projects should install `@types/node` and use NodeNext module resolution."],
     ["Run a prompt", "Set `OPENAI_API_KEY` first or change the [provider and model](providers). Save as `app.mjs` and run `node app.mjs`.", ["JavaScript", example],
       "The SDK starts `pikachu acp`. If the executable is not on PATH, pass `binary` with its absolute path to `connect`. This API is for Node, not the browser."],
-    ["Try the examples", "From the checkout, with a provider configured:", ["Shell", `node sdk/examples/chat.mjs "Explain the tests"
+    ["Try the examples", "From a repository checkout, install the SDK development dependencies and configure a provider first:", ["Shell", `npm ci --prefix sdk
+npm run build --prefix sdk`], ["Shell", `node sdk/examples/chat.mjs "Explain the tests"
 node sdk/examples/tools.mjs
 npm run build:examples --prefix sdk
 node sdk/dist/examples/session.js`]],
