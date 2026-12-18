@@ -9,6 +9,7 @@ Pikachu itself is under the [MIT License](LICENSE). The binary also contains, or
 | libcurl | HTTP, linked from the system; compiled in at 8.24.0 in the static Linux build | curl (MIT-style) | https://curl.se |
 | Mbed TLS 3.6.8 | TLS in the static Linux build, compiled in | Apache-2.0 | https://github.com/Mbed-TLS/mbedtls |
 | Mozilla CA certificates (2026-12-03, as published by curl.se) | root certificates in the static Linux build, for systems that have none | MPL-2.0 | https://curl.se/docs/caextract.html |
+| mimalloc 3.7.2 | the memory allocator of the static Linux build, compiled in | MIT | https://github.com/microsoft/mimalloc |
 | musl, LLVM libc++ | the C and C++ libraries of the static Linux build, from Zig | MIT; Apache-2.0 with LLVM exception | https://musl.libc.org, https://libcxx.llvm.org |
 | zlib | used by AXTUI, linked from the system | zlib | https://zlib.net |
 | playwright-core 1.66.0 | optional browser control (`automation/`), installed with npm, not part of the binary | Apache-2.0 | https://github.com/microsoft/playwright |

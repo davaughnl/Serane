@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PYTHONUNBUFFERED: "1"  # the e2e tests' output reaches the log as it happens, so a timeout shows where it stopped
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

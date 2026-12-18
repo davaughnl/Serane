@@ -1069,15 +1069,23 @@ static void test_process_exit() {
   };
   const int first_fd = next_fd();
 
-  // Output closes just before the exit: no fixed sleep. The best of several runs, so a busy machine can't fail it.
-  double best = 1e9;
-  for (int i = 0; i < 20; ++i) {
-    auto t = Clock::now();
-    ProcResult p = bash("exec >&- 2>&-; /bin/sleep 0.002; exit 7");
-    best = std::min(best, ms_since(t));
-    CHECK(p.code == 7 && !p.timed_out && !p.interrupted);
-  }
-  CHECK(best < 18);
+  // Output closes just before the exit: no fixed sleep. Compared with the same command keeping its output open,
+  // whose end shows as EOF, on the same machine: the best of several runs, so a slow or busy machine can't fail it,
+  // but a timer (20 ms or more) would.
+  auto best_ms = [&](const char* cmd) {
+    double best = 1e9;
+    for (int i = 0; i < 20; ++i) {
+      auto t = Clock::now();
+      ProcResult p = bash(cmd);
+      best = std::min(best, ms_since(t));
+      CHECK(p.code == 7 && !p.timed_out && !p.interrupted);
+    }
+    return best;
+  };
+  const double with_output = best_ms("/bin/sleep 0.002; exit 7");
+  const double closed_early = best_ms("exec >&- 2>&-; /bin/sleep 0.002; exit 7");
+  if (closed_early >= with_output + 10) std::printf("  closed early: %.1f ms, with output: %.1f ms\n", closed_early, with_output);
+  CHECK(closed_early < with_output + 10);
 
   // A background job that keeps the output open doesn't hold up the result.
   auto t = Clock::now();

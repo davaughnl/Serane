@@ -23,7 +23,7 @@ FetchContent_Declare(mbedtls
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(mbedtls)
 
-# libcurl: HTTP and HTTPS only, nothing optional. Its mbedTLS lookup is pointed at the targets above.
+# libcurl: HTTP and HTTPS only (proxies included, as sandboxes often set HTTPS_PROXY), nothing optional. Its mbedTLS lookup is pointed at the targets above.
 set(MBEDTLS_INCLUDE_DIR "${mbedtls_SOURCE_DIR}/include" CACHE PATH "" FORCE)
 set(MBEDTLS_LIBRARY mbedtls CACHE STRING "" FORCE)
 set(MBEDX509_LIBRARY mbedx509 CACHE STRING "" FORCE)
@@ -35,8 +35,11 @@ foreach(opt BUILD_SHARED_LIBS BUILD_CURL_EXE BUILD_TESTING BUILD_EXAMPLES BUILD_
             CURL_USE_CMAKECONFIG CURL_ENABLE_EXPORT_TARGET PICKY_COMPILER)
   set(${opt} OFF CACHE BOOL "" FORCE)
 endforeach()
-foreach(opt BUILD_STATIC_LIBS CURL_USE_MBEDTLS HTTP_ONLY CURL_DISABLE_INSTALL ENABLE_THREADED_RESOLVER)
+foreach(opt BUILD_STATIC_LIBS CURL_USE_MBEDTLS CURL_DISABLE_INSTALL ENABLE_THREADED_RESOLVER)
   set(${opt} ON CACHE BOOL "" FORCE)
+endforeach()
+foreach(feature DICT FILE FTP GOPHER IMAP IPFS LDAP LDAPS MQTT POP3 RTSP SMTP TELNET TFTP WEBSOCKETS MIME FORM_API)
+  set(CURL_DISABLE_${feature} ON CACHE BOOL "" FORCE)
 endforeach()
 # No certificate paths are compiled in: src/tls_roots.cpp finds the system's bundle at run time.
 set(CURL_CA_BUNDLE none CACHE STRING "" FORCE)
@@ -54,6 +57,21 @@ endif()
 foreach(lib libcurl_static mbedtls mbedx509 mbedcrypto)
   target_compile_options(${lib} PRIVATE -Os -ffunction-sections -fdata-sections)
 endforeach()
+
+# mimalloc replaces musl's malloc, which is slow for an allocation-heavy C++ program like this one.
+# MI_NO_OPT_ARCH: no -march of its own, so the binary runs on any CPU of the architecture.
+foreach(opt MI_BUILD_SHARED MI_BUILD_STATIC MI_BUILD_TESTS MI_INSTALL_TOPLEVEL MI_OPT_ARCH)
+  set(${opt} OFF CACHE BOOL "" FORCE)
+endforeach()
+foreach(opt MI_BUILD_OBJECT MI_OVERRIDE MI_LIBC_MUSL MI_NO_OPT_ARCH)
+  set(${opt} ON CACHE BOOL "" FORCE)
+endforeach()
+FetchContent_Declare(mimalloc
+  URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz
+  URL_HASH SHA256=17dc88504eeb6afd06608fb3ee9ded73e1b482a8a606fbccf195a0fd3200b7eb
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(mimalloc)
 
 # Mozilla's root certificates (as published by curl.se), for systems that have none.
 set(PIKACHU_CA_PEM "${CMAKE_BINARY_DIR}/cacert-2026-12-03.pem")
@@ -75,7 +93,11 @@ endif()
 function(pikachu_static_targets)
   target_sources(axcore PRIVATE "${PIKACHU_CA_CPP}")
   target_compile_definitions(axcore PRIVATE PIKACHU_EMBEDDED_CA=1)
-  target_link_options(pikachu PRIVATE -static)
+  # An object file, not a library, so its malloc wins over libc's.
+  target_sources(pikachu PRIVATE $<TARGET_OBJECTS:mimalloc-obj>)
+  add_dependencies(pikachu mimalloc-obj)
+  # musl gives threads 128 KB of stack, glibc 8 MB: ask for glibc's, for deep JSON and std::regex in threads.
+  target_link_options(pikachu PRIVATE -static -Wl,-z,stack-size=8388608)
   if(CMAKE_BUILD_TYPE STREQUAL "Release")
     target_link_options(pikachu PRIVATE -s)
   endif()
