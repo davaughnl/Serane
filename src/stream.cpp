@@ -62,7 +62,13 @@ void StreamAccumulator::handle(std::string_view event, std::string_view data) {
     if (!std::isfinite(index) || index < 0 || index > 4095 || index != std::floor(index))
       return invalid("Invalid stream block index");
   }
-  if (api_ == Api::OpenAIResponses) return handle_responses(type, ev);
+  // Transport bytes, SSE comments, pings and usage-only frames are not generation progress.
+  if (api_ == Api::OpenAIResponses) {
+    if (type == "response.output_item.added" || type == "response.output_item.done" ||
+        (type.starts_with("response.") && type.ends_with(".delta") && !ev["delta"].as_str().empty()))
+      last_progress_ = Clock::now();
+    return handle_responses(type, ev);
+  }
   if (api_ == Api::OpenAICompletions) return handle_completions(ev);
 
   if (type == "message_start") {
@@ -71,6 +77,7 @@ void StreamAccumulator::handle(std::string_view event, std::string_view data) {
   } else if (type == "content_block_start") {
     size_t i = static_cast<size_t>(ev["index"].as_num());
     if (i != blocks.size() || ev["content_block"]["type"].as_str().empty()) return invalid("Invalid block start");
+    last_progress_ = Clock::now();
     open_blocks_.insert(i);
     blocks.push_back(ev["content_block"]);
     partial_json_.emplace_back();
@@ -82,6 +89,9 @@ void StreamAccumulator::handle(std::string_view event, std::string_view data) {
     if (!b || !open_blocks_.count(i)) return invalid("Event outside an open block");
     const json::Value& d = ev["delta"];
     const std::string& dt = d["type"].as_str();
+    if (!d["text"].as_str().empty() || !d["thinking"].as_str().empty() || !d["signature"].as_str().empty() ||
+        !d["partial_json"].as_str().empty() || !d["content"].as_str().empty() || d["citation"].is_object())
+      last_progress_ = Clock::now();
     const auto& kind = (*b)["type"].as_str();
     if ((kind == "tool_use" || kind == "server_tool_use") &&
         (dt != "input_json_delta" || !d["partial_json"].is_string())) return invalid("Malformed tool delta");

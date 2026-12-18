@@ -17,6 +17,26 @@ using json::Value;
 static int failures = 0;
 #define CHECK(test) do { if (!(test)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #test); ++failures; } } while (0)
 
+static void test_stream_idle() {
+  using Clock = StreamAccumulator::Clock;
+  using namespace std::chrono_literals;
+  for (Api api : {Api::AnthropicMessages, Api::OpenAIResponses, Api::OpenAICompletions}) {
+    const auto start = Clock::now() - 1min;
+    StreamAccumulator stream({}, api, start);
+    stream.handle("ping", "{}");
+    stream.handle("", R"({"type":"ping"})");
+    CHECK(!stream.idle(start + 4min));
+    CHECK(stream.idle(start + 5min));
+    if (api == Api::AnthropicMessages)
+      stream.handle("", R"({"type":"content_block_start","index":0,"content_block":{"type":"text"}})");
+    else if (api == Api::OpenAIResponses)
+      stream.handle("", R"({"type":"response.output_text.delta","output_index":0,"delta":"x"})");
+    else
+      stream.handle("", R"({"choices":[{"index":0,"delta":{"content":"x"}}]})");
+    CHECK(!stream.idle(start + 5min));
+  }
+}
+
 static void test_conversion() {
   const Value tools = json::parse(R"([{"name":"read_file","description":"Read","input_schema":{"type":"object","properties":{"path":{"type":"string"}}}}])");
   const Array history = json::parse(R"([
@@ -326,6 +346,7 @@ int main() {
   test_custom_tools();
   test_image_context();
   test_stream_integrity();
+  test_stream_idle();
   test_conversion();
   test_streaming();
   test_configuration();

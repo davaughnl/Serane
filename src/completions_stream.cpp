@@ -22,6 +22,7 @@ size_t StreamAccumulator::completion_block(const char* kind) {
 
 void StreamAccumulator::completion_text(const char* kind, const std::string& text) {
   if (text.empty()) return;
+  last_progress_ = Clock::now();
   auto found = completion_text_blocks_.find(kind);
   const size_t index = found == completion_text_blocks_.end() || completion_closed_.count(found->second)
       ? completion_block(kind) : found->second;
@@ -90,6 +91,7 @@ void StreamAccumulator::handle_completions(const Value& event) {
         block.set("id", block["id"].as_str() + id);
       if (const auto& name = call["function"]["name"].as_str(); !name.empty() && name != block["name"].as_str())
         block.set("name", block["name"].as_str() + name);
+      if (found == completion_calls_.end() || !function["arguments"].as_str().empty()) last_progress_ = Clock::now();
       partial_json_[index] += call["function"]["arguments"].as_str();
     }
     const std::string& finish = choice["finish_reason"].as_str();
