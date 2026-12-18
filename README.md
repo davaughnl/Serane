@@ -18,8 +18,11 @@ or, without Homebrew (into `~/.local`, no sudo; set `PIKACHU_INSTALL_VERSION` fo
 curl -fsSL https://raw.githubusercontent.com/govijr/gx-cli/master/install.sh | sh
 ```
 
-Releases are for macOS 13+ (Apple silicon and Intel) and Linux (x86_64 and arm64, glibc 2.35+ with libcurl).
+Releases are for macOS 13+ (Apple silicon and Intel) and Linux (x86_64 and arm64; static, so any distribution).
 Run `brew upgrade pikachu` or the same command again to update. Otherwise, [build from source](#build).
+
+**Windows:** not supported natively, since running commands, the terminal interface and approvals are written for
+POSIX systems. Use [WSL](https://learn.microsoft.com/windows/wsl/install) and the Linux install above.
 
 ```
 pikachu "add a --json flag to the CLI and update the tests"

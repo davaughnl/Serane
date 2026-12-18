@@ -23,8 +23,18 @@ if [ "$os" = macos ]; then
   done
 fi
 
-"$stage/pikachu/bin/pikachu" --version >/dev/null 2>&1 || [ "$os-$arch" = "macos-x86_64" ] ||
-  { echo "the packed pikachu doesn't run" >&2; exit 1; }
+# Check it runs, where this machine can run it (a Mac runs both of its builds, x86_64 under Rosetta).
+case "$(uname -s)-$(uname -m)" in
+  Darwin-*) host_os=macos host_arch=any ;;
+  Linux-aarch64 | Linux-arm64) host_os=linux host_arch=arm64 ;;
+  Linux-x86_64) host_os=linux host_arch=x86_64 ;;
+  *) host_os=other host_arch=other ;;
+esac
+if [ "$host_os" = "$os" ] && { [ "$host_arch" = any ] || [ "$host_arch" = "$arch" ]; }; then
+  run="$stage/pikachu/bin/pikachu"
+  [ "$os-$arch" = macos-x86_64 ] && [ "$(uname -m)" = arm64 ] && run="arch -x86_64 $run"
+  $run --version >/dev/null 2>&1 || { echo "the packed pikachu doesn't run" >&2; exit 1; }
+fi
 
 mkdir -p "$out"
 name=pikachu-$os-$arch.tar.gz

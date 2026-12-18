@@ -38,7 +38,7 @@ class Pikachu < Formula
   end
 
   on_linux do
-    # Built on Ubuntu 22.04: needs glibc 2.35+ and the system's libcurl (libcurl4 on Debian and Ubuntu).
+    # Static binaries (musl, with libcurl and mbedTLS built in): nothing else is needed.
     on_arm do
       url "$base/pikachu-linux-arm64.tar.gz"
       sha256 "$linux_arm"

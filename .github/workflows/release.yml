@@ -20,9 +20,9 @@ jobs:
         include:
           - { os: macos, arch: arm64, runner: macos-15 }
           - { os: macos, arch: x86_64, runner: macos-15 }  # cross-built; checked under Rosetta
-          # The oldest supported Ubuntu, so the binaries need only glibc 2.35.
-          - { os: linux, arch: x86_64, runner: ubuntu-22.04 }
-          - { os: linux, arch: arm64, runner: ubuntu-22.04-arm }
+          # Static (musl, libcurl and mbedTLS built in): runs on any Linux, needs nothing installed.
+          - { os: linux, arch: x86_64, zig_arch: x86_64, runner: ubuntu-24.04 }
+          - { os: linux, arch: arm64, zig_arch: aarch64, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@v4
 
@@ -33,7 +33,12 @@ jobs:
 
       - name: Install dependencies (Linux)
         if: matrix.os == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev ninja-build
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
+      - uses: mlugg/setup-zig@v2
+        if: matrix.os == 'linux'
+        with:
+          version: 0.17.1
 
       - name: Install dependencies (macOS)
         if: matrix.os == 'macos'
@@ -42,23 +47,25 @@ jobs:
       - name: Browser helper's package
         run: npm ci --prefix automation --ignore-scripts
 
-      - name: Configure
+      - name: Build (macOS)
+        if: matrix.os == 'macos'
         run: |
-          args="-G Ninja -DCMAKE_BUILD_TYPE=Release"
-          if [ "${{ matrix.os }}" = macos ]; then
-            args="$args -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0"
-          fi
-          cmake -S . -B build $args
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+          cmake --build build --target pikachu
 
-      - name: Build
-        run: cmake --build build --target pikachu
+      - name: Build (Linux, static)
+        if: matrix.os == 'linux'
+        run: |
+          scripts/build-static-linux.sh ${{ matrix.zig_arch }}
+          ln -s build-linux-${{ matrix.zig_arch }} build
 
       - name: Package
-        run: packaging/package.sh build ${{ matrix.os }} ${{ matrix.arch }} dist
+        run: packaging/package.sh build ${{ matrix.os }} ${{ matrix.arch }} release
 
       - name: Check the packed binary runs
         run: |
-          tar -xzf dist/pikachu-${{ matrix.os }}-${{ matrix.arch }}.tar.gz -C "$RUNNER_TEMP"
+          tar -xzf release/pikachu-${{ matrix.os }}-${{ matrix.arch }}.tar.gz -C "$RUNNER_TEMP"
           if [ "${{ matrix.os }}-${{ matrix.arch }}" = macos-x86_64 ]; then
             arch -x86_64 "$RUNNER_TEMP/pikachu/bin/pikachu" --version
           else
@@ -68,7 +75,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pikachu-${{ matrix.os }}-${{ matrix.arch }}
-          path: dist/*.tar.gz
+          path: release/*.tar.gz
           if-no-files-found: error
 
   release:

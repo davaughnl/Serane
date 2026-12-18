@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs pikachu from a GitHub release, on macOS (13 or later) or Linux.
+# Installs pikachu from a GitHub release, on macOS (13 or later) or Linux (any distribution: the binary is static).
+# On Windows, run it inside WSL.
 #
 #   curl -fsSL https://raw.githubusercontent.com/govijr/gx-cli/master/install.sh | sh
 #
@@ -25,6 +26,7 @@ die() { printf 'pikachu: %s\n' "$*" >&2; exit 1; }
 case "$(uname -s)" in
   Darwin) os=macos ;;
   Linux) os=linux ;;
+  MINGW* | MSYS* | CYGWIN*) die "pikachu doesn't run on Windows itself; install it inside WSL: https://learn.microsoft.com/windows/wsl/install" ;;
   *) die "this installer is for macOS and Linux" ;;
 esac
 case "$(uname -m)" in
@@ -62,7 +64,6 @@ fi
 tar -xzf "$tmp/$file" -C "$tmp"
 [ -x "$tmp/pikachu/bin/pikachu" ] || die "$file doesn't hold pikachu/bin/pikachu"
 if ! version=$("$tmp/pikachu/bin/pikachu" --version 2>/dev/null | awk '{print $2}') || [ -z "$version" ]; then
-  [ "$os" = linux ] && die "the downloaded pikachu doesn't run here; it needs glibc 2.35+ and libcurl (apt install libcurl4)"
   die "the downloaded pikachu doesn't run on this machine"
 fi
 
