@@ -239,7 +239,6 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
   std::string body;
   try { body = build_body(count, compact_now); }
   catch (const std::invalid_argument& e) { fe_->notice(Frontend::Level::Error, e.what()); return false; }
-  const bool sent_long_cache = retention() == "long";
   const std::string url = cfg_.base_url + std::string(request_path(cfg_.api));
   std::string rejected_token;
   StreamCallbacks cbs = {
@@ -329,7 +328,7 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
         rejected_token = token;  // get another one, once
         continue;
       }
-      if (r.status == 400 && sent_long_cache &&
+      if (r.status == 400 && attempt < kMaxAttempts && retention() == "long" &&
           (r.error_body.find("prompt_cache_retention") != std::string::npos ||
            r.error_body.find("prompt_cache_options") != std::string::npos || r.error_body.find("ttl") != std::string::npos)) {
         // Not every model or gateway takes it. Without it the cache still works, for less time.

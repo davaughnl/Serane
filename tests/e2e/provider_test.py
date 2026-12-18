@@ -425,6 +425,13 @@ def test_retention():
     check(code == 0 and "fine" in out and len(s.bodies) == 3 and "prompt_cache_options" not in s.bodies[2] and
           out.count("long prompt cache lifetime") == 1, "a refused lifetime is dropped once", out)
 
+    refused = {"http": 400, "body": {"error": {"message": "unsupported ttl"}}}
+    s = Server([refused, refused, "unexpected third attempt"])
+    env = environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", PIKACHU_CACHE_RETENTION="long")
+    code, out = ax(s, env=env)
+    check(code != 0 and len(s.bodies) == 2 and out.count("long prompt cache lifetime") == 1,
+          "a second ttl rejection terminates the request", out)
+
 
 def test_effort_updates():
     # Where the model takes effort changes in the conversation, they go there, and the request keeps its effort.
