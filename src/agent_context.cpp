@@ -59,7 +59,7 @@ int64_t estimate_tokens(const Value& v) {
 
 bool Agent::compact() {
   if (messages_.empty()) return true;
-  cancel_->store(false);
+  if (cancel_->load()) return false;
   StreamAccumulator acc{StreamCallbacks{}};
   Rejected rejected;
   if (!request(acc, messages_.size(), true, rejected)) {

@@ -144,7 +144,7 @@ int exit_code(const std::string& stop_reason);
 
 class Agent {
  public:
-  // mcp may be null; it is not owned. cancel is polled during streams and tools.
+  // mcp may be null; it is not owned. the caller resets cancel before scheduling a turn.
   Agent(Config cfg, Frontend* frontend, McpManager* mcp, std::atomic<bool>* cancel);
   ~Agent();
 

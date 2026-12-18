@@ -31,6 +31,23 @@ static std::string temp_dir() {
   return fs::weakly_canonical(tmpl).string();
 }
 
+static void cancelled_before_start() {
+  struct TestFrontend : Frontend {
+    Approval approve(const std::string&, const std::string&, const Value&, const std::string&, std::string&) override {
+      return Approval::Deny;
+    }
+    TurnStats last;
+    void turn_end(const TurnStats& stats) override { last = stats; }
+  } frontend;
+  std::atomic<bool> cancelled{true};
+  Config config;
+  config.base_url = "http://127.0.0.1:1";
+  Agent child(config, &frontend, nullptr, &cancelled);
+  check(child.run_turn(std::string("cancelled")) == "cancelled", "preserve cancellation before worker start");
+  check(cancelled && frontend.last.stop_reason == "cancelled" && frontend.last.requests == 0,
+        "cancelled child must not contact the provider");
+}
+
 static void builtins() {
   const TeamConfig t = builtin_team();
   check(t.roles.size() == 2 && t.roles[0].name == "orchestrator" && t.roles[1].name == "worker", "two built-in roles");
@@ -254,6 +271,7 @@ static void policies() {
 
 int main() {
   try {
+    cancelled_before_start();
     builtins();
     team_files();
     instruction_files();
