@@ -11,3 +11,4 @@ __pycache__/
 /sdk/dist/
 /site/node_modules/
 /site/dist/
+/dist/

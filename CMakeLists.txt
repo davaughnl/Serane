@@ -10,12 +10,13 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(CURL REQUIRED)
+include(cmake/static.cmake)  # finds the system libcurl, or builds a static one
 
 add_library(axcore STATIC
   src/json.cpp
   src/git_changes.cpp
   src/http.cpp
+  src/tls_roots.cpp
   src/stream.cpp
   src/image_context.cpp
   src/tools.cpp
@@ -123,6 +124,9 @@ else()
 endif()
 install(TARGETS pikachu RUNTIME DESTINATION bin)
 include(cmake/automation.cmake)
+if(PIKACHU_STATIC)
+  pikachu_static_targets()
+endif()
 target_compile_options(pikachu PRIVATE -Wall -Wextra -Wpedantic)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")

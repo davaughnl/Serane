@@ -532,6 +532,23 @@ To use `pikachu` from any folder, install it in a folder on your `PATH`. Run thi
 cmake --install build --prefix ~/.local --strip    # ~/.local/bin/pikachu
 ```
 
+### A self-contained Linux binary
+
+For containers, cloud sandboxes and CI machines, pikachu also builds as one static file that needs nothing installed:
+libcurl and mbedTLS are built in from pinned sources, and so is Mozilla's list of root certificates, used when the
+system has none (it uses `$SSL_CERT_FILE`, `$SSL_CERT_DIR` or the distribution's bundle when there is one). It runs on
+any Linux of that architecture, a bare `busybox` or `scratch` image included. Building it needs [Zig](https://ziglang.org/download)
+and CMake, on macOS or Linux:
+
+```
+scripts/build-static-linux.sh            # dist/pikachu-<version>-linux-{x86_64,aarch64}.tar.gz
+scripts/build-static-linux.sh aarch64    # one architecture
+tests/static/smoke.sh build-linux-x86_64/pikachu   # on Linux: checks it there and in bare containers (Docker)
+```
+
+Under the hood that's `-DPIKACHU_STATIC=ON` with `cmake/toolchains/zig-linux-musl.cmake`. It has everything but the
+pixel interface, which needs macOS.
+
 pikachu keeps its files in `~/.pikachu`, apart from the gx desktop app's, which are in `~/.gx`. All this command reads from
 there is `~/.gx/agents.json`. Its settings start with `PIKACHU_`.
 

@@ -1,4 +1,4 @@
-# gx — spec and roadmap
+# pikachu — spec and roadmap
 
 The goal: the most capable coding-agent harness you can fit in one small native binary.
 Everything Claude Code, Codex, fx and opencode do that matters, at a fraction of the
@@ -14,7 +14,7 @@ inside each phase; phases are roughly in build order.
 | Metric | Budget | Today |
 |---|---|---|
 | Binary size, stripped, macOS arm64 | **< 3 MB** (stretch: < 1 MB) | ~1.32 MB |
-| Cold start (`gx --version`) | < 5 ms | ~2.4 ms |
+| Cold start (`pikachu --version`) | < 5 ms | ~2.4 ms |
 | Peak RSS, 50-turn session | < 20 MB | ~8.5 MB (short session) |
 | Runtime dependencies | libcurl + libc++ only | ✓ |
 | Idle CPU while waiting on the model | 0% (no polling loops) | ✓ |
@@ -28,11 +28,11 @@ Rules that follow from the budgets:
 
 ---
 
-## What makes gx different: the harness tells the model what happened
+## What makes pikachu different: the harness tells the model what happened
 
 Other harnesses act and then make the model look around to find out what happened: re-read files, re-run
-builds, scroll through logs, retry. gx watches the workspace natively and puts the answer in the tool result,
-so the model spends fewer turns and tokens. This, not feature count, is gx's pitch.
+builds, scroll through logs, retry. pikachu watches the workspace natively and puts the answer in the tool result,
+so the model spends fewer turns and tokens. This, not feature count, is pikachu's pitch.
 
 Rules for everything in this section:
 - **Append only.** Notes are added to the tool result being returned; history is never rewritten, so the
@@ -40,45 +40,90 @@ Rules for everything in this section:
 - **Short and factual.** Every note is capped in size and quotes real paths, lines and output.
 - **Never on the critical path by surprise.** Deterministic code first; anything slow is bounded by a timeout.
 - **Nothing the workspace supplies may run.** Automatic checks only *parse* code. Compiler flags from project
-  files go through an exact allowlist (no `@file` values), file paths can't be read as options, and gx's own
+  files go through an exact allowlist (no `@file` values), file paths can't be read as options, and pikachu's own
   git calls switch off fsmonitor, hooks, index writes and network. Checkers come from the user's `PATH`.
   Each known way around this has a regression test (`test_feedback_safety`).
-- **Claim only what was checked.** Notes say what gx compared; when it can't compare, it makes no claim.
+- **Claim only what was checked.** Notes say what pikachu compared; when it can't compare, it makes no claim.
 - `--no-feedback` turns the notes off. It doesn't turn off the `write_file` guard (Phase 3), which protects data.
 
 ### Feedback layer (deterministic, no model)
 - [x] **F1 — Edits report syntax errors.** After `write_file` / `edit_file`, a parse-only check of that file
       runs and its errors are appended: C/C++ via `-fsyntax-only` with include/define flags from
       `compile_commands.json`, Python (`ast.parse`), JSON (built-in parser), shell (`bash -n`), JS
-      (`node --check`), Go (`gofmt -e`), Ruby (`ruby -c`), PHP (`php -l`). 10 s timeout. Missing toolchain
-      or no compile database → silently skipped. Files without a database entry (headers, new files) borrow
+      (`node --check`), Go (`gofmt -e`), Ruby (`ruby -c`), PHP (`php -l`). Checks coalesce repeated edits and also
+      cover files changed by commands and mutating MCP calls. Four supported files / 10 s checker budget per batch, a bounded
+      128-file queue, and explicit notes when checks remain. Missing toolchains, unsupported types, cancellation
+      and timeouts are distinct outcomes; repeated skip reasons are suppressed. Compile databases are cached
+      until their file identity changes. Sensitive and outside-workspace files are skipped. Files without a database entry (headers, new files) borrow
       a neighbour's flags, and the note says the result may be wrong.
 - [x] **F2 — Change report after commands.** Every non-read-only `bash` call is bracketed by a workspace
-      snapshot (`git ls-files -co --exclude-standard`, or a bounded walk outside git; mtime, size, mode). The
+      snapshot (`git ls-files -co --exclude-standard`, or a bounded walk outside git; mtime, ctime, size, mode, inode, device). The
       result lists new / modified / deleted files, flagging files the model had read. It says they changed
       *while* the command ran, since the user may be editing too; ignored files are not covered. Commands that
       run back to back in one response, with no approval or other tool between them, share the snapshot between
-      them; the note then says "or just before it". If a file the model read changed in between, gx takes a
+      them; the note then says "or just before it". If a file the model read changed in between, pikachu takes a
       fresh one. The file
       list is read as a stream (up to 100,000 files, 20,000 outside git). When changes can't be tracked, the
-      model is told why, once.
+      model is told why, once. Mutating MCP calls use the same observer. Process polls, including zero-wait
+      polls, and completion notices compare against the last observation so delayed writes are covered.
+- [x] **F2w — File watcher.** On macOS, in a plain git repository on a local volume, an FSEvents stream reports
+      which paths were touched, and snapshots are brought up to date by checking only those: one `lstat` per
+      touched file, and a `git ls-files` limited to new files and folders (a burst in an ignored folder such as
+      `build/` is one question). Before each update a cookie file in `.git/` confirms that every earlier event has
+      arrived. A full listing is taken instead when the watcher can't vouch for the result: dropped events, an
+      unconfirmed cookie, a changed `.gitignore`, index or `info/exclude`, or too many paths. The watcher starts with
+      the first snapshot, its dispatch queue is idle while nothing changes, and `--no-watch` turns it off. Usage
+      records count full and incremental snapshots and fallbacks. `PIKACHU_WATCH_VERIFY=1` (tests) checks every update
+      against a full listing and aborts on a mismatch. Not yet: Linux (inotify) and worktrees (`.git` file) take
+      full listings, and the 100,000-file cap still applies.
 - [x] **F2b — Stale-read warnings.** Files the model read that change outside its own tools (the user's
       editor, a watcher) are reported on the next tool result. Covers `read_file`, not files read with bash.
 - **F3 — Repeat-failure detection: removed.** It needed identical output, so any timing in it
       (`1 failed in 0.03s`) stopped it working for most test runners.
-- [ ] **F4 — Structured build/test output.** Parse `file:line:col: error:` (clang, gcc, rustc, tsc, go) and
-      pytest/ctest summaries; show the first N distinct errors (the full log is already saved, see
-      Phase 3), and diff against the previous run of the same command ("2 new, 3 fixed").
+- [x] **F4 — Structured build/test output, initial adapters.** Parse clang/gcc-style located errors, CMake
+      errors and CTest summaries; deliver a tagged verification note independently of optional log previews.
+      Show bounded distinct findings and compare identical commands ("2 new, 3 not reported this run").
+      Further language/test-runner adapters remain future work.
+- [x] **Feedback state.** A bounded 32-entry ledger survives compaction, folding and saved-session resume.
+      Summaries are capped at 4 KB; tool feedback shares 6 KB per batch, reserving space for final checks.
+      File checks retain the checked version; workspace checks retain a snapshot revision. Results become
+      stale when their observed inputs change; resumed evidence is always stale. Inconclusive checks retain
+      previous unresolved failures. Read bytes carry SHA-256 fingerprints, checked again just before replacement.
+- [x] **Event bus.** What pikachu observes is published as typed events (`events.hpp`): file written, changed or
+      deleted, read gone stale, tracking problem, process ended, verification, check result. Each event has a
+      sequence number and, while a tool call runs, that call as its cause. Observers (`ReadLedger`,
+      `ChangeObserver`) publish; `Feedback` subscribes and turns events into evidence and notes. The bus is
+      synchronous and single-threaded, and a handler cycle stops at depth 8. Notes are typed (`notes.hpp`):
+      when a batch fits its budget they come out in the order added; over budget, the most important are kept
+      (syntax errors, then build/test findings, process ends, stale reads, tracking problems, file changes,
+      passing checks, skips). The agent hands notes to the model at one place (`Agent::deliver`): after tool
+      results, at the start of a turn and after compaction. The file watcher (F2w) is a source; wakes are a
+      delivery point that starts a turn.
+- [x] **Wakes.** In the interactive terminal (not one-shot runs or ACP), the model can ask with the `wake` tool
+      to be woken when a background process ends or prints a text, when files matching a glob change (macOS
+      with the watcher only; batched after 2 s of quiet), after N seconds, or every N seconds (at least 60).
+      At most 16 rules; all but `every_s` fire once; they end with the session. `WakeHub` (`wakes.hpp`) is
+      fed from process reader threads and the FSEvents queue, and a self-pipe wakes the idle prompt, which
+      polls stdin and that pipe with the next deadline as its timeout, so nothing runs while nothing is due.
+      What fires starts a turn tagged "Woken by your wake rules, not by a message from the user", which asks
+      for approvals like any other. Only events while pikachu is idle count: its own file writes don't wake it, an
+      exit the model already saw in a turn drops its rule, and what fires during a turn is delivered right
+      after it (or, if the user spoke, with their message). At most 5 woken turns in a row without a message
+      from the user (`--max-wakes`); then rules pause until the user speaks. `/wakes` lists, `/wakes off` and
+      `/clear` cancel; `--no-wake` removes the tool. Linux file wakes wait for an inotify watcher.
 - [ ] **F5 — Instant checkpoints.** (For undo, see Phase 4. This is about the model trying things out.) `clonefile()` (APFS) / reflinks (btrfs, XFS) / copy fallback:
       `checkpoint` + `rollback` tools for the model, `/rewind` for the user; later, try two approaches in two
       clones and keep the one whose tests pass.
 - [ ] **F6 — Outline reads.** `read_file(outline=true)` returns signatures with line numbers (per-language
       regexes, no tree-sitter), so orienting in a repo costs a fraction of full reads.
-- [ ] **F7 — Record and replay.** `gx --record` saves every request/response as JSONL; `gx replay` runs a
+- [ ] **F7 — Record and replay.** `pikachu --record` saves every request/response as JSONL; `pikachu replay` runs a
       recorded session against the mock API. Catches harness regressions. Recorded replies don't react to
       different notes, so replay can't measure turns or tokens saved.
 - [ ] **F8 — Live benchmark.** 10–20 small tasks with a live model, with and without `--no-feedback`, several
-      runs each, within an agreed budget: success rate, turns, tokens, cost, time.
+      runs each, within an agreed budget: success rate, turns, tokens, cost, time. The paired runner and smoke
+      fixtures are in `benchmarks/`; dry-run is the default, and live requests require `--execute`.
+      Usage logs include the feedback switch, cumulative feedback/check timing, count, skip and timeout metrics, and
+      reasoning tokens, so written output and thinking can be told apart.
 
 ### Sidecar (optional, model-assisted)
 A small fast model (default `claude-haiku-5-5`; later any OpenAI-compatible local model) that the main
@@ -88,7 +133,7 @@ Principle: **the model decides once, code does it every time after.** The sideca
 the deterministic layer then uses; it is not in the loop on every edit.
 
 - [ ] **S1 — Project setup.** On first run in a repo (and when build files change) it reads build and CI
-      files and writes `.gx-cli/checks.json`: per-file check, build, test, and error-line format. F1 and F4 use
+      files and writes `.pikachu/checks.json`: per-file check, build, test, and error-line format. F1 and F4 use
       it; the user can read and edit it. These commands can run project code, so the user approves the exact
       commands, and again whenever they change; folder trust alone is not enough.
 - [ ] **S2 — Log triage.** When output is large and F4's parsers don't match, it returns the few lines that
@@ -101,7 +146,7 @@ the deterministic layer then uses; it is not in the loop on every edit.
 
 Sidecar rules:
 - **Hints, not instructions:** output goes in a labeled `[sidecar]` block with a hard size cap, and must quote
-  evidence (file:line, log lines). gx checks the quotes exist and drops notes whose quotes don't match.
+  evidence (file:line, log lines). pikachu checks the quotes exist and drops notes whose quotes don't match.
 - **Never blocks:** it runs alongside the tool; if not done when the tool finishes, the note goes on a later
   result or is dropped.
 - **Event-triggered, not per turn:** new repo, oversized log, repeated failure, risky command. Its cost is
@@ -119,10 +164,10 @@ benchmark shows it helps.
 - [x] Own JSON codec: ordered keys, strict parsing, UTF-8 sanitizing
 - [x] Agent loop: tool use, parallel tool calls answered in one message, retries with backoff. A reply that is
       cut off partway is thrown away and requested again: no tool runs until the whole reply is in
-- [x] If the API rejects a request (400 or 413), gx retries without the tool results it hasn't accepted before:
+- [x] If the API rejects a request (400 or 413), pikachu retries without the tool results it hasn't accepted before:
       first the likely one, then all. If that doesn't help, they are put back. A rejected prompt is removed.
       MCP images are checked first, and the API gets their real type
-- [x] gx's notes and instruction files come in `<ax-note CODE>` and `<ax-instructions CODE>` tags. CODE is random
+- [x] pikachu's notes and instruction files come in `<pikachu-note CODE>` and `<pikachu-instructions CODE>` tags. CODE is random
       for each session, named in the system prompt, hidden from the user and removed from tool output. Not
       `role: "system"` messages: notes quote file names and output, which shouldn't get that authority, and
       a user message can't come right after one
@@ -130,9 +175,17 @@ benchmark shows it helps.
 - [x] Adaptive thinking + effort, eager input streaming, automatic prompt caching
 - [x] Server-side refusal fallbacks; a refused turn is removed, and the next prompt lists the tool calls in it
       that may have changed something
-- [x] Tools: `read_file`, `write_file`, `edit_file`, `bash`, `process` (see Phase 3)
-- [x] Approvals (yes / always / no / feedback), `--yolo`
-- [x] Approvals show the whole command, diff or MCP input, in the terminal, to ACP clients and for `gx -a`
+- [x] Tools: `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `process`, `exec` (see Phase 3)
+- [x] Approvals: an arrow-key list (yes / always / no / tell pikachu what to do instead); modes `ask`, `auto` (default) and `yolo` via `--approvals`, `$PIKACHU_APPROVALS` or `/approvals`
+- [x] Auto mode leans on undo: shell commands that only change ordinary files in the folder (`rm`, `mv`, `cp`, `chmod`,
+      `sed -i` with edit-only scripts, `tee`, redirections, local git commands) run without asking
+      (`change_commands.cpp`). Paths are checked from every folder an earlier `cd` may have left the shell in.
+      A fixed list of dangerous commands (`danger.cpp`) is never remembered by "always" and says why it asks; it
+      only explains, since an allowlist, not a denylist, decides what runs. `test_approvals` holds a must-run list
+      and a must-ask list; a must-ask command that runs fails the build
+- [ ] Approval rules: "always" offers an editable pattern (`npm install *`), for the session or saved in
+      `~/.pikachu/approvals.json`; deny rules too; a project's own files can't add rules
+- [x] Approvals show the whole command, diff or MCP input, in the terminal, to ACP clients and for `pikachu -a`
       agents. Terminal output makes control characters and invisible or direction-changing Unicode visible,
       so text can't disguise itself.
 - [x] Approval safety: typed-ahead and pasted input is flushed before every prompt, Enter alone never
@@ -143,7 +196,7 @@ benchmark shows it helps.
       macOS, pidfd on Linux, short backoff polling where neither works) instead of sleeping between checks
 - [x] Multi-line paste stays one prompt
 - [x] Ctrl-C interrupts streams and commands
-- [x] One-shot mode (`gx "prompt"`) and interactive REPL. One-shot exits 0 only when the turn finished (`end_turn`), 130 if
+- [x] One-shot mode (`pikachu "prompt"`) and interactive REPL. One-shot exits 0 only when the turn finished (`end_turn`), 130 if
       interrupted, otherwise 1; `--max-turns` limits model requests per prompt
 - [x] Unit tests and CLI end-to-end tests against a mock API (`cli_test.py`), both in CTest; ASan/UBSan build.
       The other scripts in `tests/e2e` are run by hand.
@@ -151,7 +204,7 @@ benchmark shows it helps.
 ## Phase 1 — protocols: MCP + ACP  (core done; remaining items below)
 
 ### MCP client
-- [x] Config: `.mcp.json` (project), `~/.gx-cli/mcp.json` (user); `{"mcpServers": {...}}`, VS Code
+- [x] Config: `.mcp.json` (project), `~/.pikachu/mcp.json` (user); `{"mcpServers": {...}}`, VS Code
       `{"servers": {...}}` also accepted; `${VAR}` expansion in env/headers
 - [x] stdio transport: newline-delimited JSON-RPC, stderr captured, SIGTERM→SIGKILL shutdown
 - [x] Dual-era lifecycle: probe `server/discover` (2026-07-28, `_meta` on every request),
@@ -161,7 +214,7 @@ benchmark shows it helps.
 - [x] `tools/list` with pagination → tools named `mcp__<server>__<tool>`; `tools/call`
       with text/image/resource content, `structuredContent`, `isError`
 - [x] HTTP requests have time limits too (30 s to connect, 10 min for a call). Ctrl-C works while servers connect,
-      and gx says which ones failed and carries on without them
+      and pikachu says which ones failed and carries on without them
 - [x] Servers connect in parallel in the background
 - [x] Approval required unless the tool is annotated `readOnlyHint`
 - [x] The gx app has one tool, `gx_use_tool`, for everything from screenshots to `terminal_run`. `gx_tool` gets the real
@@ -173,8 +226,8 @@ benchmark shows it helps.
       search, describe and call.
       - `unwrap_mcp` turns a call into the real tool and its input before anything else sees it: approval, "always", undo,
         crash records, what the user and editors see, and `/show`. It only accepts names that start with `mcp__`.
-      - A list of servers goes before the first prompt, in `<ax-tools CODE>` tags, because servers write the text: it
-        is data, unlike `<ax-note>`. It fits a budget: first the names of all the tools, then what they do, then
+      - A list of servers goes before the first prompt, in `<pikachu-tools CODE>` tags, because servers write the text: it
+        is data, unlike `<pikachu-note>`. It fits a budget: first the names of all the tools, then what they do, then
         full definitions, smaller servers first. It is sent again if a server connects or fails, after compaction and on resuming.
       - A call only runs if the model has seen the tool's current definition in the context it has now. Definitions in results
         that it hasn't replied to don't count, so describing and calling in one reply isn't enough. Otherwise it gets
@@ -193,42 +246,42 @@ benchmark shows it helps.
 - [ ] `notifications/tools/list_changed` → refresh at the next turn boundary
 - [ ] Progress notifications, request timeouts with `notifications/cancelled`
 
-### ACP agent (`gx acp`) — run gx inside Zed, the gx app, and other ACP clients
+### ACP agent (`pikachu acp`) — run pikachu inside Zed, the gx app, and other ACP clients
 - [x] stdio JSON-RPC, protocol version 1, `initialize` with agentInfo and capabilities
-- [x] `session/new` (cwd, `mcpServers` from the client merged with gx config)
+- [x] `session/new` (cwd, `mcpServers` from the client merged with pikachu config)
 - [x] `session/prompt` streaming `agent_message_chunk`, `agent_thought_chunk`,
       `tool_call` / `tool_call_update` (kind, status, rawInput, diff content, locations),
       `usage_update`; stop reasons `end_turn`, `max_tokens`, `refusal`, `cancelled`
 - [x] `session/request_permission` for writes, edits, commands and MCP tools
       (allow_once / allow_always / reject_once)
 - [x] `session/cancel` → abort stream and tool, reply `cancelled`
-- [x] Modes (`ask`, `yolo`) and config options (model, effort)
+- [x] Modes (`ask`, `auto`, `yolo`) and config options (model, effort)
 - [ ] Use the client's `fs/read_text_file` / `fs/write_text_file` when offered (unsaved buffers)
 - [ ] Use the client's `terminal/*` when offered, embed terminals in tool calls
 - [ ] `session/load`, `session/list`, `session/resume` (sessions are saved only in the terminal so far)
 - [ ] `plan` updates from a todo tool; `available_commands_update` for slash commands
 - [ ] Images in prompts (`promptCapabilities.image`)
 
-### ACP client (`gx -a <agent>`) — drive subscription-backed agents from gx's terminal UI
+### ACP client (`pikachu -a <agent>`) — drive subscription-backed agents from pikachu's terminal UI
 - [x] Built-in launchers: `claude` (claude-agent-acp), `codex` (codex-acp), `gemini`
       (`gemini --acp`), `fx` (`fx acp`), `opencode` (`opencode acp`); falls back to `npx -y`
       (handshake verified against real fx 0.0.18 and OpenCode 2.3.2)
-- [x] User agents from `~/.gx-cli/agents.json` and `~/.gx/agents.json` (same format)
+- [x] User agents from `~/.pikachu/agents.json` and `~/.gx/agents.json` (same format)
 - [x] Render message/thought chunks, tool calls with status, plans, usage
 - [x] Permission prompts with the agent's options, showing the command (`rawInput`) and diff (`content`)
 - [x] Sign-in offered when `session/new` *or* a prompt reports auth required (Claude Code reports an
       expired login only at prompt time); verified end to end with real Codex 2.12.1
 - [x] Auth: terminal auth methods run interactively, `authenticate` for agent methods
 - [x] Serve `fs/read_text_file` / `fs/write_text_file`
-- [x] Pass gx's MCP servers through `session/new`
+- [x] Pass pikachu's MCP servers through `session/new`
 - [ ] Serve `terminal/*`
 - [ ] Mode / model switching via config options (`/mode`, `/model`)
 - [ ] Session list / resume
 
 ## Phase 2 — sessions, context, speed proofs  ← next
 
-- [x] Session persistence: append-only JSONL per session in `~/.gx-cli/sessions/` (folder 0700, files 0600); `gx -c`
-      (continue last in this folder), `gx -r` (pick), `--session <id>`, `--no-save`. The format is in `session.hpp`
+- [x] Session persistence: append-only JSONL per session in `~/.pikachu/sessions/` (folder 0700, files 0600); `pikachu -c`
+      (continue last in this folder), `pikachu -r` (pick), `--session <id>`, `--no-save`. The format is in `session.hpp`
       - Every change to the history (prompts, replies, compaction, undone turns, replaced results) is a `splice` record,
         made by `Agent::change()`, so loading can't bring back what was removed. Tool results are the one exception:
         they are saved one by one, and a `results` record makes them a message.
@@ -239,22 +292,22 @@ benchmark shows it helps.
         with a result keep it, started ones have an unknown outcome, and the others didn't run. None is run again.
       - A half-written last record is cut off. Any other damage, or another version, is an error. Tests cut a
         conversation off after every record and partway through each one.
-      - If saving fails, the file is renamed to `.incomplete`, which works on a full disk, and gx carries on without
+      - If saving fails, the file is renamed to `.incomplete`, which works on a full disk, and pikachu carries on without
         saving. Resuming tells the model that part is missing, and then any call without a result is unknown.
-      - `flock` keeps a session open in one gx at a time. Sessions stay with their folder and provider: the prompt
+      - `flock` keeps a session open in one pikachu at a time. Sessions stay with their folder and provider: the prompt
         names the folder, and histories differ between APIs.
       - After resuming, approvals, processes and the files that count as read start afresh, but process numbers aren't
         reused. A note gives the date and says all this, and instructions are sent again.
-- [x] Chat history: `gx sessions`, `/history` and `/show`. Records mark where turns start and which are undone, so a
-      chat can be rebuilt in full after compaction. Tool output is shown as a short preview, and gx's notes and tag
-      codes are left out. Reading one takes no lock, so it works while another gx has it open
+- [x] Chat history: `pikachu sessions`, `/history` and `/show`. Records mark where turns start and which are undone, so a
+      chat can be rebuilt in full after compaction. Tool output is shown as a short preview, and pikachu's notes and tag
+      codes are left out. Reading one takes no lock, so it works while another pikachu has it open
 - [x] Switching: `/resume`. The other conversation is opened first, so a failure changes nothing. Then a new `Agent`
       takes over: processes stop, and approvals and unsent attachments are dropped
 - [x] Forking: `--fork [--at n]` and `/fork [n]`. The records up to the end of that turn are copied byte for byte, so
       the prompt, tools and thinking stay valid, and a fork from before a compaction has the full history. The folder,
       provider and sign-in are checked first, and the copy is checked before it gets its name, so a failure leaves
-      nothing behind. A turn in progress in another gx can't be copied, but earlier ones can
-- [x] Attaching past chats: `--attach` and `/attach`, with optional turns. They go in an `<ax-note>` (so this works
+      nothing behind. A turn in progress in another pikachu can't be copied, but earlier ones can
+- [x] Attaching past chats: `--attach` and `/attach`, with optional turns. They go in an `<pikachu-note>` (so this works
       in sessions with older system prompts) that says they are background, not instructions. Tool output is left
       out: it can be long, out of date, or written by someone else. So are notes, so attached chats don't nest. They
       go with one prompt and aren't sent again if it is rejected or refused, since they may be why
@@ -262,50 +315,51 @@ benchmark shows it helps.
 - [ ] Undo file changes when forking (needs F5 checkpoints)
 - [ ] Delete old sessions: a command, and a limit on age or size
 - [x] Context management: on-demand compaction only (beta `compact-2026-09-04`), since threshold compaction can't
-      run once the history has an on-demand summary. At about 150K tokens (or 85% of the model's context window if that
-      is less: from `GX_CONTEXT_WINDOW`, or learned from a "too long" error that states it, until the model changes),
+      run once the history has an on-demand summary. At 50% of the model's context window (150K tokens if it isn't known;
+      `--compact-at`/`PIKACHU_COMPACT_AT` sets another share or a number of tokens; the window is from `PIKACHU_CONTEXT_WINDOW`,
+      models.json or the catalog, or learned from a "too long" error that states it, until the model changes),
       or if a request turns out to be too
-      long, gx summarizes everything before the model's latest reply. That is exactly what an earlier request
-      sent, so it fits, and thinking in the kept messages stays valid. If it fails, gx carries on and tries
+      long, pikachu summarizes everything before the model's latest reply. That is exactly what an earlier request
+      sent, so it fits, and thinking in the kept messages stays valid. If it fails, pikachu carries on and tries
       again 50K tokens later. `/compact` (also in ACP) summarizes everything. `--no-compact` turns off automatic
       compaction. Token totals include summaries (`usage.iterations`) and replies that were cut off
-- [x] Compaction trigger follows the context window (`GX_CONTEXT_WINDOW`, or learned from errors)
-- [x] Prompt caching per provider and model from a catalog (`catalog.cpp`): how it's asked for, `GX_CACHE_RETENTION`
+- [x] Compaction trigger follows the context window (`PIKACHU_CONTEXT_WINDOW`, or learned from errors)
+- [x] Prompt caching per provider and model from a catalog (`catalog.cpp`): how it's asked for, `PIKACHU_CACHE_RETENTION`
       (short, long, none; a refused long lifetime is dropped for that model), prices and lifetimes for warming, effort
       changes in the conversation, and context windows
 - [x] Effort changes as conversation messages where the model takes them (Anthropic's per-message effort, OpenAI's
       `configuration_update`), so the request's effort and the cache stay: the history's first effort is saved with
       its splice records (`base_effort`), and a prompt sent at another effort carries `effort`, sent before it
-- [x] Idle cache warming for Claude (`GX_CACHE_WARMING`): after a turn, the last request again with `max_tokens: 0`
+- [x] Idle cache warming for Claude (`PIKACHU_CACHE_WARMING`): after a turn, the last request again with `max_tokens: 0`
       and no streaming at 90% of the entry's lifetime, for 30 minutes, while 15% of a miss's extra cost is at least
       $0.05 more than the refresh. Stops before anything else uses the history or the API
-- [x] Folding older tool results (`GX_FOLD_RESULTS`, `src/fold.cpp`, after caveman's aged-output compaction): the
+- [x] Folding older tool results (`PIKACHU_FOLD_RESULTS`, `src/fold.cpp`, after caveman's aged-output compaction): the
       last 4 results and those under 1,000 bytes stay. Others keep their first 2 and last 3 lines and up to 16
       error, warning or test-total lines, with the original in an uncounted `Processes::keep` file; `read_file`
-      results become a note and that file's reads are forgotten, so it can be read again in full. gx notes are
+      results become a note and that file's reads are forgotten, so it can be read again in full. pikachu notes are
       dropped, instructions kept whole. Done with splice records, before compaction is checked, when the cache is
       cold (expired, `none`, or already broken) and it saves 2,500+ tokens, or when warm with 12+ candidates,
       10,000+ tokens and 18 requests since the last fold, if read × saved × clamp(0.35 × requests, 8, 20) >
       1.6 × (write − read) × the tokens from the first folded message on
-- [x] A repeated `read_file` of unchanged lines sends only gx's "Not shown again" note, not the lines as well
+- [x] A repeated `read_file` of unchanged lines sends only pikachu's "Not shown again" note, not the lines as well
       (`Feedback::repeated`). A read such a note points back at isn't folded, and after compaction a kept note
       says the lines were summarized and to read them again
 - [x] Large command output is saved to a file, with a preview and its path in the result (see Phase 3).
       Long MCP results are saved too (`Processes::keep`). The limit is for all of a result's text blocks together, and
       they are saved as one file, so a result can't push out its own files
-- [x] Project instructions: `~/.gx-cli/AGENTS.md`, then `AGENTS.md` (or `CLAUDE.md` in a folder without one) from
+- [x] Project instructions: `~/.pikachu/AGENTS.md`, then `AGENTS.md` (or `CLAUDE.md` in a folder without one) from
       the repository root down to cwd, sent before the first prompt and again after compaction, which drops
       them. Deeper ones go with the first `read_file` / `write_file` / `edit_file` result from their folder
       (not with bash). They are only added to new messages, so the cached history never changes. Limits: 32 KB
       per file, about 64 KB per message. Because they are sent without asking, project files that lead outside
       the project, to secrets or to something other than a regular file are skipped with a warning, and a
       parent `.git` owned by another user isn't trusted. `--no-instructions` turns this off.
-- [ ] Config file `~/.gx-cli/config.json` + project `.gx-cli/config.json` (model, effort, permissions,
+- [ ] Config file `~/.pikachu/config.json` + project `.pikachu/config.json` (model, effort, permissions,
       hooks); project config cannot widen permissions
 - [ ] Benchmarks in-repo (`bench/`): startup, RSS over a scripted session, first-token
       latency vs. curl baseline, request-body size per turn; CI gate on the budgets above
-- [ ] `gx doctor`: auth, connectivity, MCP servers, agents found, sandbox support
-- [ ] `--json` / `--stream-json` output for scripts and CI (`gx exec`)
+- [ ] `pikachu doctor`: auth, connectivity, MCP servers, agents found, sandbox support
+- [ ] `--json` / `--stream-json` output for scripts and CI (`pikachu exec`)
 - [ ] Cost display per turn and per session (from the models' price table)
 
 ## Phase 3 — tools
@@ -322,16 +376,30 @@ benchmark shows it helps.
       replaced like that, are overwritten in place, and the old content is put back if that fails
 - [x] `edit_file` treats `\n` and `\r\n` as equal when matching and keeps the line endings at each match
       (`write_file` writes exactly what it is given)
+- [x] `apply_patch(patch)`: many files in one call, in Codex's patch format (Add / Update with optional Move / Delete
+      sections, `@@` hunks with ` `, `-`, `+` lines, `*** End of File`, an optional heredoc wrapper). Lines are found
+      exactly, then ignoring trailing whitespace, then surrounding whitespace, then typographic punctuation; unchanged
+      lines keep the file's text and line endings. All new content is worked out first and each file is checked to be
+      unchanged right before it is written, so a patch that doesn't apply writes nothing; if a write fails midway, the
+      result lists what was already changed. Adds over an existing file get the `write_file` guard. Approvals, always-allow,
+      team file scopes, `AGENTS.md` loading, the read ledger and syntax checks treat every file it names
+- [x] Fewer round trips: the system prompt asks for independent calls in one response and for `apply_patch` over
+      a series of single-file edits; Responses API requests set `parallel_tool_calls`
+- [x] Fewer output tokens: where the Responses API takes custom tools (OpenAI's GPT-5 on), `apply_patch` and `exec` are
+      freeform, so patches and scripts are written raw instead of as escaped JSON strings; history keeps them as
+      ordinary tool calls and each request writes them, and their outputs, in the form it offers the tool in. Syntax
+      checks show the model only failures and the check that clears one. The prompt asks for small in-place hunks
+- [x] `exec(code)`: a QuickJS script (no fs, network or processes) whose `tools.<name>()` calls each go through refusal, approval, undo and feedback like a model call; `text()` output plus a list of calls comes back; `store`/`load` persist between scripts; a declined call stops the script; the prompt says to chain known steps with it
 - [x] Long-running and interactive commands, with one extra tool. `bash(command, wait_ms, tty)` returns when the
       command ends or its wait does; then it keeps running as a numbered process. `process(id, input, wait_ms,
       stop)` returns its new output and status, types into it, or stops it.
       - A thread per command reads its output, so a background job can still write after its shell exits.
-      - Each command gets its own session without gx's terminal, so it can't prompt there. Stopping it finds the
+      - Each command gets its own session without pikachu's terminal, so it can't prompt there. Stopping it finds the
         jobs in other process groups: SIGTERM, up to 2 s, then SIGKILL. It isn't reaped until its output closes,
         so its pid can't have been reused. Programs that start their own session (daemons) are left alone, and so
         are redirected jobs (`cmd > log &`) whose command has ended.
       - `tty` runs it in a real terminal (`TERM=dumb`, 120x40). Output becomes plain text; there is no terminal
-        emulator, so no full-screen programs. gx refuses lines that the terminal would silently cut short.
+        emulator, so no full-screen programs. pikachu refuses lines that the terminal would silently cut short.
       - Outside a terminal too, escape sequences go and a line redrawn with `\r` keeps its final state (`\r\n` stays).
         Three or more identical lines become the line and a count, when that is shorter. Past 10,000 characters the
         result keeps the first and last 5,000 (the end starting at a line), plus up to 40 distinct lines (2,500
@@ -343,15 +411,15 @@ benchmark shows it helps.
         the last line it printed, control keys, and whether Enter is pressed. Checking and stopping don't ask.
       - The model hears about a process that ended on the next tool result or prompt, with the end of its output
         if it failed. After compaction or a refused turn it gets the list again.
-      - At most 16 run at once. They stop when gx exits, on `/clear`, and on SIGTERM, SIGHUP (and SIGINT for
-        `gx acp`). Ctrl-C stops the command being run, but only the wait for a process. If gx is killed with
+      - At most 16 run at once. They stop when pikachu exits, on `/clear`, and on SIGTERM, SIGHUP (and SIGINT for
+        `pikachu acp`). Ctrl-C stops the command being run, but only the wait for a process. If pikachu is killed with
         SIGKILL they are left running. `/ps` and `/stop <id>` are for the user.
 - [x] Persistent shell: a `tty` process running `bash` keeps its folder and variables
-- [x] `gx acp` loads the login shell's environment at startup, since apps started from the Dock or a desktop
+- [x] `pikachu acp` loads the login shell's environment at startup, since apps started from the Dock or a desktop
       have a bare PATH. The shell runs once from the home folder (so no project hooks run) in its own session,
       for at most 5 s, or 2 s more for login files only. The editor's variables win; its own PATH entries
       come first, then the shell's. Providers' keys and addresses are all taken or all left, so a key from the editor
-      can't be sent to an address from a startup file. If the shell doesn't answer, gx warns and continues.
+      can't be sent to an address from a startup file. If the shell doesn't answer, pikachu warns and continues.
 - [ ] `web_fetch` / `web_search` (server tools `web_fetch_20260209`, `web_search_20260209`)
 - [ ] `todo` tool (plan list rendered in the UI and sent as ACP `plan`)
 - [ ] `ask_user` tool (multiple-choice questions to the user)
@@ -382,11 +450,11 @@ benchmark shows it helps.
 - [x] "Always" remembers the exact command, except for `git add …` and `git commit …`. Other programs'
       arguments can run code (`bash -c`, `npm test --script-shell`, `go test -exec`). Chained commands are
       always remembered exactly, also ones that start with `git add` or `git commit`.
-- [x] For `write_file` and `edit_file`, "always" covers that tool on ordinary files in the workspace, checked again
+- [x] For `write_file`, `edit_file` and `apply_patch` (every file it names), "always" covers that tool on ordinary files in the workspace, checked again
       for each call (`ordinary_write`). Links are followed the way the write does (`follow_links`), so a link to a
       missing file can't create one outside. Anything outside, hidden (`.git`, `.mcp.json`, `.vscode` …), secret,
       hard-linked or not a regular file asks, existing or not, with no "always". So does every write if the workspace
-      contains the home folder, or is in a `.git`, `.gx-cli` or `.gx` folder. This isn't a sandbox: another process
+      contains the home folder, or is in a `.git`, `.pikachu` or `.pikachu` folder. This isn't a sandbox: another process
       could still change a path between the check and the write.
 - [x] Reading outside the workspace (after following symlinks) or reading a file that usually holds secrets
       (`.env`, keys, `.ssh/` …) asks, for `read_file` and for auto-approved commands that name one; so do
@@ -395,21 +463,21 @@ benchmark shows it helps.
       instructions still can't come from there. This isn't a sandbox: `grep -r` or `git diff`
       can still show a secret file they weren't given by name.
 - [x] Child processes don't get providers' API keys. `spawn_child` removes them unless `keep_keys` is set, so a new
-      launcher is safe by default. Only `gx -a` agents and their sign-in set it. The login shell gets them as explicit
-      `env`, since startup files may check them. The user can name keys to pass on in `GX_PASS_KEYS`, and an MCP
+      launcher is safe by default. Only `pikachu -a` agents and their sign-in set it. The login shell gets them as explicit
+      `env`, since startup files may check them. The user can name keys to pass on in `PIKACHU_PASS_KEYS`, and an MCP
       server's `env` still works. Addresses (`*_BASE_URL`) and other variables are passed on. This isn't a sandbox:
-      commands run as the same user, so they can read files and gx's starting environment (`ps eww` does on macOS; `/proc` is untested).
+      commands run as the same user, so they can read files and pikachu's starting environment (`ps eww` does on macOS; `/proc` is untested).
 - [ ] Persistent permission rules with wildcards: `bash(git status*)`, `edit(src/**)`, `mcp__github__*`;
       allow / ask / deny; user + session scopes
 - [ ] Auto mode: a cheap reviewer model (e.g. Haiku) classifies risky actions, with quoted
       evidence checked against the command
 - [ ] Secret scrubbing in tool output; enforce secret-file rules for all commands (needs the sandbox)
-- [x] Undo (`undo.cpp`): `/undo`, `/redo` and `/restore`, also as `gx undo` etc. and with `gx -a`. Files are saved
+- [x] Undo (`undo.cpp`): `/undo`, `/redo` and `/restore`, also as `pikachu undo` etc. and with `pikachu -a`. Files are saved
       before each prompt, before and after each call that may change something, and after a turn that leaves processes
-      running. With `gx -a`, only around turns. A save is a commit in a repository of gx's own per project.
-      - The project's repository is only read. Saving uses plumbing (`update-index --stdin` from gx's own list), not
+      running. With `pikachu -a`, only around turns. A save is a commit in a repository of pikachu's own per project.
+      - The project's repository is only read. Saving uses plumbing (`update-index --stdin` from pikachu's own list), not
         `git add`, which fails on repositories inside the project. `info/attributes` overrides every
-        `.gitattributes`, so nothing is converted and no filter runs. Only gx's git configuration is used to save.
+        `.gitattributes`, so nothing is converted and no filter runs. Only pikachu's git configuration is used to save.
       - git only keeps the executable bit, so unusual permissions are saved with the files (`kMeta`). A file that is put
         back is never readable by others in the meantime.
       - Every save lists what it left out. A file missing from a save is only deleted if that save would have had it:
@@ -421,27 +489,27 @@ benchmark shows it helps.
         the check and the change.
       - Undo takes a turn's own saves and puts back the files they changed, unless something else changed them in
         between or since. Turns with nothing left to undo are skipped. A restore counts as a turn.
-      - Where branches, tags and the stash pointed is saved, to report it. gx doesn't change them.
-      - A project's saves are used by one gx at a time (`flock`). If gx is killed, the next save has what it had done.
+      - Where branches, tags and the stash pointed is saved, to report it. pikachu doesn't change them.
+      - A project's saves are used by one pikachu at a time (`flock`). If pikachu is killed, the next save has what it had done.
       - On a project with 5,890 files, the first save took about 3 s, and each command that changed files took about 0.1 s more.
       - Each project's saves note which folders turns that changed files ran in (`from-*`). If a folder's root has changed
         since, `Undo::elsewhere()` finds the saves with its last turn. It doesn't just look in the folders above, as
         that could undo another project's turn.
-      - Variables such as `GIT_DIR` and `GIT_WORK_TREE` are unset to find and list the project, so they can't make gx
+      - Variables such as `GIT_DIR` and `GIT_WORK_TREE` are unset to find and list the project, so they can't make pikachu
         save another one. A repository that is only found through them isn't used: its ignore rules and refs aren't read.
       - On disks that ignore case (checked on macOS), files are saved under their names on disk, because git goes on
         listing an old name if only its case has changed. Only ASCII letters are compared.
       - `undo_test.py` checks this.
-- [x] Undo: saves are packed and limited (30 days, 1 GB per project, 5 GB in all; `GX_UNDO_DAYS` and `GX_UNDO_GB`)
+- [x] Undo: saves are packed and limited (30 days, 1 GB per project, 5 GB in all; `PIKACHU_UNDO_DAYS` and `PIKACHU_UNDO_GB`)
       - After a turn that changed files, `Undo::tidy()` checks whether cleaning up is due: once a day, over 50 MB or 2,000 unpacked
-        objects, or over the limit. It then runs `gx undo-cleanup` in its own session, so it outlives gx.
+        objects, or over the limit. It then runs `pikachu undo-cleanup` in its own session, so it outlives pikachu.
       - Dropping the oldest saves writes git's `shallow` file. No commit is rewritten, so ids stay the same. Nothing is deleted until
         git lists exactly the saves that should be left; if not, the cut is taken back. `Undo::cuts()` never
         splits a turn, or a turn from its undo or redo. How much a cut leaves is measured first, without making it.
       - `git gc --prune=now` deletes anything no save needs, so it must never run while something is being saved. It has the lock's
-        open file as its input, so it keeps the lock even if gx is killed. There is no commit-graph, as it would
+        open file as its input, so it keeps the lock even if pikachu is killed. There is no commit-graph, as it would
         still list the dropped saves.
-      - Cleaning up stops within about 50 ms when another gx wants the lock (`wanted`). Turns that follow closely
+      - Cleaning up stops within about 50 ms when another pikachu wants the lock (`wanted`). Turns that follow closely
         could stop it every time, so at twice the limit it has to finish. If the latest 5 alone are over the
         limit, it isn't tried again until they have grown by a quarter.
       - Another project's saves are only deleted with their lock. They are renamed first, so half of them is never
@@ -454,12 +522,17 @@ benchmark shows it helps.
 
 - [ ] Hooks: `pre_tool`, `post_tool`, `user_prompt`, `stop`, `session_start` — shell commands
       with JSON on stdin, can block or rewrite
-- [ ] Skills: `SKILL.md` folders from `.gx-cli/skills`, `~/.gx-cli/skills`, `.claude/skills`,
+- [ ] Skills: `SKILL.md` folders from `.pikachu/skills`, `~/.pikachu/skills`, `.claude/skills`,
       `.agents/skills`; only name + description in context, body loaded on use
-- [ ] Custom slash commands from Markdown files (`.gx-cli/commands/*.md`) with arguments
-- [ ] Subagents: `task` tool that runs a child agent with its own context and a tool subset,
-      in parallel; named profiles (`.gx-cli/agents/*.md`)
-- [ ] MCP server mode (`gx mcp`): expose gx's tools to other agents
+- [ ] Custom slash commands from Markdown files (`.pikachu/commands/*.md`) with arguments
+- [ ] Team mode (off by default; `--team`, `PIKACHU_TEAM`, `team.json`): an orchestrator delegates to parallel child
+      agents with their own context and tool subsets. Built-in roles are `orchestrator` (also reviews) and `worker`;
+      users add their own roles and assign each a provider and model. Scoped workspace access and completion
+      delivery; see [the subagent architecture spec](docs/subagents.md)
+  - [x] Stage 1: blocking `run` groups, `team.json` roles, `pikachu team` and `/team`, tool and file limits, approvals
+        relayed to the main thread, undo and change notes around the group (`roles.cpp`, `task_group.cpp`)
+  - [ ] Stage 2: background groups and wake-up; team mode in `pikachu acp`
+- [ ] MCP server mode (`pikachu mcp`): expose pikachu's tools to other agents
 - [ ] Library build (`libax`): C API for embedding the agent core
 
 ## Phase 6 — terminal UX
@@ -469,7 +542,7 @@ benchmark shows it helps.
 - [ ] Markdown rendering in the terminal: code blocks with syntax colors, lists, tables
 - [ ] Diff rendering for edits (colored, side-by-side when wide)
 - [ ] Status line: model, effort, context %, cost, cwd, git branch
-- [x] Messages while a turn runs (`composer.cpp`), in gx and `gx -a`: Enter queues, Ctrl-S sends now, Up takes back.
+- [x] Messages while a turn runs (`composer.cpp`), in pikachu and `pikachu -a`: Enter queues, Ctrl-S sends now, Up takes back.
       - Messages join the history only when every tool call has a result, as their own user message (kind `message`),
         and only before a request. If the API rejects one, it is removed. After the last reply they are the next prompt.
         Commands wait for the turn to end, and messages queued after one stay behind it.
@@ -479,7 +552,7 @@ benchmark shows it helps.
       - Only a turn that ends normally, or one that was cut short to send now, sends the queue. Otherwise it goes back
         in the box. A draft stays there when a turn ends. The queue is only in memory until it is sent.
       - The box is below a scroll region, so output, scrollback and selection work as usual. Its thread is the only
-        reader of stdin, and is stopped before an approval is shown. With `gx -a`, once a turn is cancelled, every
+        reader of stdin, and is stopped before an approval is shown. With `pikachu -a`, once a turn is cancelled, every
         approval the agent asks for is answered `cancelled`. Ctrl-Z, SIGTERM and SIGHUP put the terminal back.
       - Its editor only types at the end. The full line editor should replace it, and the prompt between turns.
       - `queue_test.py` checks this on an emulated terminal, including what is shown.
@@ -498,17 +571,17 @@ benchmark shows it helps.
       read it. Images from tools follow in a user message, since not every provider takes them in results. Schemas
       are sent with `strict: false`, so optional fields stay optional
 - [x] Compaction on these providers: the model writes the summary as an ordinary reply that isn't shown, and it goes
-      first in the history as an `<ax-note>`. Otherwise it works as it does for Claude
-- [x] Choosing a provider (`provider.cpp`): `-p`, `GX_PROVIDER`, Anthropic if it has a key, or the only one set up.
-      gx never guesses between several. `gx models` lists a provider's models
+      first in the history as an `<pikachu-note>`. Otherwise it works as it does for Claude
+- [x] Choosing a provider (`provider.cpp`): `-p`, `PIKACHU_PROVIDER`, Anthropic if it has a key, or the only one set up.
+      pikachu never guesses between several. `pikachu models` lists a provider's models
 - [x] Sign in with ChatGPT (`chatgpt.cpp`), as documented at developers.openai.com/siwc/token-sharing-open-source:
       a public client registered at the first sign-in, PKCE, a callback on 127.0.0.1 checked against `state`, and
       the ID token's signature (RS256, against OpenAI's keys), issuer, audience, nonce and expiry. The session is
       saved atomically, mode 0600. Refresh tokens work once, so refreshing holds a file lock. Nothing is kept unless
-      the user allowed plan use. `GX_TEST_CHATGPT` replaces OpenAI's server in tests, and only with 127.0.0.1
+      the user allowed plan use. `PIKACHU_TEST_CHATGPT` replaces OpenAI's server in tests, and only with 127.0.0.1
 - [x] `provider_test.py` covers this against mock servers, with real RSA signatures (it needs `openssl`)
-- [ ] Try `gx login` and each provider's API for real. So far only the model lists and starting `gx -a grok` and
-      `gx -a opencode` have been
+- [ ] Try `pikachu login` and each provider's API for real. So far only the model lists and starting `pikachu -a grok` and
+      `pikachu -a opencode` have been
 - [ ] Chat Completions API, for servers that have nothing else
 - [ ] Linux static build (musl + mbedTLS or BearSSL) for a single portable binary
 - [ ] Release pipeline: universal macOS binary, Linux x86_64/arm64, Homebrew tap, install script
