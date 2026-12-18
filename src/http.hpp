@@ -60,6 +60,7 @@ class SseParser {
   explicit SseParser(Handler h) : handler_(std::move(h)) {}
 
   void feed(std::string_view chunk);
+  void finish();  // Only at clean EOF. The handler still validates the final event.
 
  private:
   void line(std::string_view l);

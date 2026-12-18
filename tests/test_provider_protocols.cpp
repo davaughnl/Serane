@@ -226,6 +226,24 @@ static void test_image_context() {
 }
 
 static void test_stream_integrity() {
+  for (const char* ending : {"", "\r", "\n", "\r\n", "\n\n"}) {
+    StreamAccumulator acc({}, Api::OpenAICompletions);
+    int events = 0;
+    SseParser parser([&](auto event, auto data) { ++events; acc.handle(event, data); });
+    parser.feed(R"(data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})");
+    parser.feed(ending);
+    parser.finish();
+    parser.finish();
+    acc.finish();
+    CHECK(events == 1 && acc.done && acc.blocks[0]["text"].as_str() == "ok");
+  }
+  StreamAccumulator cut({}, Api::OpenAICompletions);
+  SseParser parser([&](auto event, auto data) { cut.handle(event, data); });
+  parser.feed("data: {");
+  parser.finish();
+  cut.finish();
+  CHECK(!cut.done && !cut.error_type.empty());
+
   for (auto api : {Api::OpenAICompletions, Api::AnthropicMessages, Api::OpenAIResponses}) {
     StreamAccumulator broken({}, api);
     feed(broken, "{broken");
