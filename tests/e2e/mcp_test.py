@@ -177,6 +177,43 @@ def many(n=300):
     return out
 
 
+def test_http_identity():
+    class HttpPeer(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            method = req["method"]
+            rid = req["id"]
+            if method == "server/discover":
+                result = {"supportedVersions": ["2026-07-28"]}
+            elif method == "tools/list":
+                result = {"tools": [tool("lookup", "", True)]}
+            else:
+                result = {"content": [{"type": "text", "text": "wrong result"}]}
+                rid += 0.5
+            data = json.dumps({"jsonrpc": "2.0", "id": rid, "result": result})
+            self.send_response(200)
+            self.send_header("Content-Type", self.server.mime)
+            self.end_headers()
+            if self.server.mime == "text/event-stream":
+                data = "data: " + data + "\n\n"
+            self.wfile.write(data.encode())
+
+    servers()
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), HttpPeer) as peer:
+        threading.Thread(target=peer.serve_forever, daemon=True).start()
+        try:
+            with open(f"{home}/.pikachu/mcp.json", "w") as f:
+                json.dump({"mcpServers": {"s": {"type": "http", "url": f"http://127.0.0.1:{peer.server_port}/"}}}, f)
+            for peer.mime in ("application/json", "text/event-stream"):
+                api, out, code = run([[call("mcp__s__lookup")], "done"], "--no-save")
+                check(code == 0 and "MCP error" in api.results()[0] and "wrong result" not in api.results()[0],
+                      f"{peer.mime} rejects a fractional reply id", out + str(api.results()))
+        finally:
+            peer.shutdown()
+
+
 def test_small():
     servers(calc=[tool("add", "Adds numbers.", True, {"a": {"type": "number"}, "b": {"type": "number"}}, required=["a", "b"])])
     api, out, code = run([[call("mcp__calc__add", a=1, b=2)], "done"], "--no-save")
@@ -560,7 +597,7 @@ def test_undo():
 
 with tempfile.TemporaryDirectory() as base:
     base = os.path.realpath(base)
-    tests = [test_small, test_large, test_definitions_must_be_seen, test_only_mcp_tools, test_approvals, test_gx_app, test_editors,
+    tests = [test_http_identity, test_small, test_large, test_definitions_must_be_seen, test_only_mcp_tools, test_approvals, test_gx_app, test_editors,
              test_resume, test_slow, test_names, test_untrusted_text, test_large_results, test_many_blocks,
              test_large_schema, test_tool_previews, test_undo]
     for test in tests:
