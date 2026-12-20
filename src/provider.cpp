@@ -267,7 +267,11 @@ bool list_models(const Config& cfg, std::vector<std::string>& out, std::string& 
   }
   for (const json::Value& m : v["data"].items()) {
     const std::string& type = m["type"].as_str();
-    if (cfg.api != Api::AnthropicMessages && !type.empty() && type != "language" && type != "chat") continue;
+    // OpenAI's own list shape marks every entry type "model"; models.dev-style
+    // lists say "language" or "chat". Accept both, skip the rest (images, ...).
+    if (cfg.api != Api::AnthropicMessages && !type.empty() && type != "language" && type != "chat" &&
+        type != "model")
+      continue;
     if (m["tags"].is_array()) {
       bool tools = false;
       for (const json::Value& t : m["tags"].items()) tools = tools || t.as_str() == "tool-use";

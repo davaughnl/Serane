@@ -495,11 +495,12 @@ def test_models():
         return 200, {"object": "list", "data": [
             {"id": "good", "type": "language", "tags": ["tool-use"]}, {"id": "no-tools", "type": "language", "tags": []},
             {"id": "picture", "type": "image"}, {"id": "plain"}, {"id": "odd\x1b[8m"},
+            {"id": "openai-style", "type": "model"},
             {"id": "other", "type": "chat", "recommended_api": "messages", "api": {"messages": {}}}]}
 
     s = Server(routes={"/v1/models": listing})
     code, out = ax(s, "models", "-p", "vercel", prompt=False, env=environment(s, AI_GATEWAY_BASE_URL=s.url + "/v1"))
-    check(code == 0 and out.splitlines() == ["good", "plain", "odd\\x1b[8m", "other  (translated from messages)"],
+    check(code == 0 and out.splitlines() == ["good", "plain", "odd\\x1b[8m", "openai-style", "other  (translated from messages)"],
           "ax models lists models that can be used", out)
     code, out = ax(s, "models", "-p", "openai", prompt=False, env=environment(s))
     check(code == 1 and "set OPENAI_API_KEY" in out, "and needs a key where the provider does", out)
