@@ -6,12 +6,12 @@
 #include "workspace.hpp"
 
 namespace ax {
-// Only file I/O runs on workers. The agent consumes results in call order, after its normal checks.
+// Only reads and workspace searches run on workers. Results are consumed in call order.
 class ReadBatch {
  public:
   static constexpr size_t width = 4;
   bool empty() const { return jobs_.empty(); }
-  bool schedule(size_t index, const json::Value& input, const ToolContext& context);
+  bool schedule(size_t index, const std::string& name, const json::Value& input, const ToolContext& context);
   std::optional<ToolResult> take(size_t index);
 
  private:

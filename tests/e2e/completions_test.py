@@ -151,6 +151,18 @@ def test_native_and_protocols(stack):
         check((body.get("reasoning_effort") == "high") == (provider == "groq") and
               not any(k in body for k in ("include", "store", "prompt_cache_key", "output_config")),
               provider + " sends only supported request settings", str(body)[:200])
+    f = Fixture(stack)
+    f.env.update(LYBER_API_KEY="FAKE", LYBER_BASE_URL=f.url + "/v1")
+    code, out = f.run("-e", "medium", provider="lyber")
+    body = f.bodies[0] if f.bodies else {}
+    check(code == 0 and f.paths == ["/v1/chat/completions"] and body.get("model") == "deepseek-v4.1-flash-1214-abliterated" and
+          f.headers[0].get("authorization") == "Bearer FAKE" and body.get("reasoning_effort") == "high" and
+          body.get("stream_options") == {"include_usage": True} and "parallel_tool_calls" not in body,
+          "Lyber uses Chat Completions, with medium effort sent as its high", out + json.dumps(body)[:300])
+    f = Fixture(stack)
+    f.env.update(LYBER_API_KEY="FAKE", LYBER_BASE_URL=f.url + "/v1")
+    code, out = f.run("-m", "ergo-abliterated", provider="lyber")
+    check(code == 0 and "reasoning_effort" not in f.bodies[0], "Ergo gets no effort, which it ignores", out)
     for api, path in (("openai-completions", "/chat/completions"), ("openai-responses", "/responses"),
                       ("anthropic-messages", "/v1/messages")):
         f = Fixture(stack)

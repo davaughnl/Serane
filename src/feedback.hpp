@@ -51,7 +51,10 @@ class Feedback {
               bool mutating = false, const std::atomic<bool>* cancel = nullptr);
   void after(const std::string& name, const json::Value& input, ToolResult& result,
              const std::atomic<bool>* cancel, bool notes = true, bool defer_checks = false);
-  void begin_batch() { budget_.reset(); }
+  void begin_batch() { budget_.reset(); batch_checks_ = 0; batch_check_ms_ = 0; }
+  // Checks these files now. Returns failures and cleared failures as notes; files that pass quietly go in passed.
+  std::string check_edits(const std::vector<std::string>& paths, const std::atomic<bool>* cancel,
+                          std::vector<std::string>* passed = nullptr);
   std::string flush(const std::atomic<bool>* cancel, bool consume_budget = true);
   std::string poll(const std::atomic<bool>* cancel);  // background changes since the last observation
   void verification(const std::vector<VerificationEvent>& events);
@@ -87,7 +90,8 @@ class Feedback {
   void subscribe();
   void changed(const std::string& path);
   void queue_check(const std::string& path);
-  void add_checks(NoteSink& notes, const std::atomic<bool>* cancel);
+  void add_checks(NoteSink& notes, const std::atomic<bool>* cancel, const std::set<std::string>* only = nullptr,
+                  std::vector<std::string>* passed = nullptr);
   void add_changes(const std::string& name, NoteSink& notes, const std::atomic<bool>* cancel);
   void add_stale(NoteSink& notes, const std::string& path, bool is_error);
 
@@ -103,6 +107,8 @@ class Feedback {
   std::map<std::string, FileStamp> pending_checks_;
   std::set<std::string> failing_;  // files whose last check failed, so the fix gets confirmed
   size_t dropped_checks_ = 0;
+  size_t batch_checks_ = 0;
+  long batch_check_ms_ = 0;
   bool repeated_ = false;
   Metrics metrics_;
 };

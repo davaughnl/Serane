@@ -45,13 +45,19 @@ class Server:
                         form = None if data is None else dict(urllib.parse.parse_qsl(data.decode()))
                         status, out = server.routes[self.path](self.headers, form)
                         return self.answer(status, json.dumps(out).encode() if out is not None else b"")
-                    if not self.path.endswith("/responses"):
+                    if not self.path.endswith("/responses") or data is None:  # data None: a WebSocket upgrade
                         return self.answer(404, b"{}")
                     body = json.loads(data)
                     server.raw.append(json.loads(data))
                     # For OpenAI's models the instructions are the first input item. Put them back where the
                     # checks below look for them; test_instructions checks where they really are.
+                    # A lite request (ChatGPT's GPT-5.6 on) offers its tools in an item before them: put those
+                    # back in "tools" too.
                     first = (body.get("input") or [{}])[0]
+                    if first.get("type") == "additional_tools":
+                        body["input"].pop(0)
+                        body["tools"] = [t for space in first["tools"] for t in space.get("tools", [space])]
+                        first = (body.get("input") or [{}])[0]
                     if "instructions" not in body and first.get("role") == "developer":
                         body["instructions"] = body["input"].pop(0)["content"][0]["text"]
                     server.headers.append(dict(self.headers))
@@ -145,6 +151,7 @@ def test_choice():
             code, out = ax(s, *args, env=environment(s, **{f"{prefix}_API_KEY": "KEY-" + name, f"{prefix}_BASE_URL": s.url + "/v1/"}))
             h = {k.lower(): v for k, v in s.headers[0].items()} if s.headers else {}
             body = s.bodies[0] if s.bodies else {}
+            # WebSocket requests are off by default, so OpenAI only POSTs too.
             check(code == 0 and s.paths == ["/v1/responses"] and h["authorization"] == "Bearer KEY-" + name and
                   "prompt_cache_retention" not in body and "prompt_cache_options" not in body and
                   (body.get("caching") == "auto") == (name == "vercel") and ("x-session-affinity" in h) == (name == "vercel") and
@@ -172,7 +179,7 @@ def test_choice():
 
 
 def test_request():
-    for model, effort, want in (("gpt-x", "max", {"effort": "max", "summary": "auto"}), ("a/grok-9", "max", {"effort": "xhigh"}),
+    for model, effort, want in (("gpt-x", "max", {"effort": "max"}), ("a/grok-9", "max", {"effort": "xhigh"}),
                                 ("other", "low", {"effort": "low"}), ("gpt-x", "default", None)):
         s = Server()
         ax(s, "-m", model, "-e", effort)
@@ -260,7 +267,7 @@ def test_loop():
           "results are matched to calls, and failures marked", str([good, bad]))
     check(third["input"][:len(second["input"])] == second["input"] and
           all(third[k] == first[k] for k in ("instructions", "tools", "prompt_cache_key")), "earlier input never changes")
-    check("in 90 (cache read 180, write 30, 60% cached) · out 15" in out and "thinking" in out, "cached tokens aren't counted twice", out)
+    check("in 90 (cache read 180, write 30, 60% cached) · out 15" in out and "thinking" not in out, "usage is accurate and unsolicited summaries stay hidden", out)
     code, out = ax(Server([{"do": "all at once", "whole": True}]))
     check(code == 0 and out.count("all at once") == 1, "a reply without deltas is shown", out)
 

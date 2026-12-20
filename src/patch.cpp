@@ -441,6 +441,7 @@ ToolResult apply_patch(const json::Value& input, const ToolContext& ctx) {
     } else {
       done += std::string(f.kind == PatchFile::Kind::Add ? "\nA " : "\nM ") + f.path;
     }
+    done += " (" + lines_text(s.after) + ")";
   }
   result.text = "Applied the patch:" + done;
   if (result.changes.size() == 1) result.file_digest = result.changes[0].digest;

@@ -1,5 +1,7 @@
 #include "tools.hpp"
 #include "discovery.hpp"
+#include "edit_hint.hpp"
+#include "media.hpp"
 #include "patch.hpp"
 
 #include "file_io.hpp"
@@ -108,8 +110,16 @@ ToolResult read_file(const Value& in, const ToolContext& ctx) {
   long limit = static_cast<long>(std::clamp(in["limit"].as_num(kDefaultReadLines), 0., 1e9));
   if (limit < 1) limit = kDefaultReadLines;
 
+  const std::string resolved = resolve(ctx, path);
+  if (std::FILE* f = std::fopen(resolved.c_str(), "rb")) {
+    char head[64];
+    const size_t got = std::fread(head, 1, sizeof head, f);
+    std::fclose(f);
+    if (const MediaKind kind = media_kind(std::string_view(head, got), resolved); kind != MediaKind::None)
+      return read_media(kind, resolved, path, in, ctx);
+  }
   std::string data, error;
-  if (!read_all(resolve(ctx, path), data, error)) return err(error);
+  if (!read_all(resolved, data, error)) return err(error);
   if (std::string_view(data).substr(0, 8192).find('\0') != std::string_view::npos)
     return err("binary file, not shown: " + path);
   if (data.empty()) return {"(empty file)", false};
@@ -167,7 +177,8 @@ ToolResult write_file(const Value& in, const ToolContext& ctx) {
   if (!get_str(in, "path", path, e) || !get_str(in, "content", content, e)) return e;
   std::string error;
   if (!write_all(resolve(ctx, path), content, error, ctx.before_replace)) return err(error);
-  ToolResult result{"Wrote " + std::to_string(content.size()) + " bytes to " + path, false};
+  ToolResult result{"Wrote " + lines_text(content) + " (" + std::to_string(content.size()) +
+                        " bytes) to " + path, false};
   result.file_digest = sha256(content);
   return result;
 }
@@ -252,10 +263,19 @@ ToolResult edit_file(const Value& in, const ToolContext& ctx) {
   const size_t count = spans.size();
   if (count == 0)
     return err("old_string not found in " + path +
-               ". It must match exactly, including whitespace. Re-read the file and retry.");
-  if (count > 1 && !all)
-    return err("old_string appears " + std::to_string(count) + " times in " + path +
+               ". It must match exactly, including whitespace." + edit_hint(data, old_s));
+  if (count > 1 && !all) {
+    size_t line = 1, pos = 0;
+    std::string locations;
+    for (size_t i = 0; i < std::min<size_t>(count, 12); ++i) {
+      while (pos < spans[i].begin)
+        if (data[pos++] == '\n') ++line;
+      locations += (i ? ", " : "") + std::to_string(line);
+    }
+    if (count > 12) locations += ", …";
+    return err("old_string appears " + std::to_string(count) + " times in " + path + " at lines " + locations +
                ". Add surrounding context to make it unique, or set replace_all.");
+  }
 
   const std::string new_lf = fold_crlf(new_s);
   std::string new_crlf;
@@ -282,9 +302,12 @@ ToolResult edit_file(const Value& in, const ToolContext& ctx) {
     return "";
   };
   if (!write_all(p, out, error, guard)) return err(error);
-  ToolResult result{"Edited " + path + " (" + std::to_string(all ? count : 1) + " replacement" +
-              ((all ? count : 1) == 1 ? "" : "s") + ")",
-          false};
+  const size_t at = count_lines(std::string_view(data).substr(0, spans[0].begin)) +
+                    (spans[0].begin == 0 || data[spans[0].begin - 1] == '\n');
+  const size_t made = all ? count : 1;
+  ToolResult result{"Edited " + path + " (" + std::to_string(made) + " replacement" + (made == 1 ? " at" : "s, first at") +
+                        " line " + std::to_string(at) + "; now " + lines_text(out) + ")",
+                    false};
   result.file_digest = sha256(out);
   return result;
 }
@@ -306,21 +329,29 @@ void append_note(ToolResult& result, const std::string& note) {
 }
 
 json::Value tool_definitions() {
+  // Offer regex mode only where it can run, so a model never spends a call finding out.
+  const bool regex = std::filesystem::path(which("rg")).is_absolute();
   return Value(Array{
-      tool("search", "Search non-sensitive workspace files. Results group [line,snippet] by path. Pass next_offset as offset for more.",
-           Object{{"mode", prop("string", "text (default), symbols or files")},
-                  {"query", prop("string", "Literal substring, required for text")},
+      tool("search", "Search non-sensitive workspace files. Hits by path are [line, snippet, optional enclosing signature hint]. Pass next_offset as offset for more.",
+           Object{{"mode", prop("string", regex ? "text (literal, default), regex (ripgrep), symbols or files"
+                                                : "text (literal, default), symbols or files")},
+                  {"query", prop("string", regex ? "Required for text and regex. Use (?i) for case-insensitive regex."
+                                                 : "Required for text")},
                   {"glob", prop("string", "Relative path filter, e.g. src/*.cpp")},
                   {"offset", prop("integer", "Matches to skip")}}, Array{}),
       tool("read_file",
            "Read a text file. Output lines are prefixed with their 1-based line number and a tab "
            "(the prefix is not part of the file). Reads up to 600 lines; use offset and limit for "
-           "more, or to read only the part you need.",
+           "more, or to read only the part you need. Also shows images (PNG, JPEG, GIF, WebP) and videos: "
+           "a video comes as one sheet of evenly spaced frames.",
            Object{{"path", prop("string", "File path, absolute or relative to the working directory")},
                   {"outline", prop("boolean", "List likely declarations with line numbers only")},
                   {"symbol", prop("string", "Start at a unique declaration, up to 150 lines by default, stopping at the next peer")},
                   {"offset", prop("integer", "1-based line to start reading from")},
-                  {"limit", prop("integer", "Maximum number of lines to return")}},
+                  {"limit", prop("integer", "Maximum number of lines to return")},
+                  {"start", prop("number", "Video: seconds to start from")},
+                  {"end", prop("number", "Video: seconds to stop at")},
+                  {"frames", prop("integer", "Video: frames to show, 1-16 (default 8; 1 gives one full-size frame)")}},
            Array{"path"}),
       tool("write_file",
            "Create or overwrite a file with the given content. Parent directories are created. "
@@ -497,6 +528,15 @@ std::string tool_summary(const std::string& name, const json::Value& in) {
     return first_line(visible(s), 160);
   }
   return first_line(in.dump(), 120);
+}
+
+size_t count_lines(std::string_view s) {
+  return std::count(s.begin(), s.end(), '\n') + (!s.empty() && s.back() != '\n');
+}
+
+std::string lines_text(std::string_view s) {
+  const size_t n = count_lines(s);
+  return std::to_string(n) + (n == 1 ? " line" : " lines");
 }
 
 std::string clip_text(const std::string& s, size_t max) {

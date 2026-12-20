@@ -156,7 +156,7 @@ void StreamAccumulator::response_item(size_t i, const json::Value& item) {
   const char* kind = kind_of(item);
   got_content = true;
   Value block(Object{{"type", kind}});
-  if (shown_.emplace(i, false).second && cb_.on_block_start) cb_.on_block_start(block);
+  if (started_items_.insert(i).second && cb_.on_block_start) cb_.on_block_start(block);
   if (item["type"].as_str() == "message") {
     std::string text;
     for (const auto& part : item["content"].items()) text += part["text"].as_str() + part["refusal"].as_str();
@@ -184,12 +184,11 @@ void StreamAccumulator::handle_responses(const std::string& type, const json::Va
   }
   auto start = [&](const char* kind) {
     got_content = true;
-    if (shown_.emplace(i, false).second && cb_.on_block_start) cb_.on_block_start(Value(Object{{"type", kind}}));
+    if (started_items_.insert(i).second && cb_.on_block_start) cb_.on_block_start(Value(Object{{"type", kind}}));
   };
   auto show = [&](const char* kind, const std::string& text) {
     start(kind);
     if (text.empty()) return;
-    shown_[i] = true;
     if (std::string_view(kind) == "text") emitted_[i] += text;
     if (cb_.on_delta) cb_.on_delta(kind, text);
   };
@@ -197,10 +196,8 @@ void StreamAccumulator::handle_responses(const std::string& type, const json::Va
     start(kind_of(ev["item"]));
   } else if (type == "response.output_text.delta" || type == "response.refusal.delta") {
     show("text", ev["delta"].as_str());
-  } else if (type == "response.reasoning_summary_text.delta" || type == "response.reasoning_text.delta") {
+  } else if (type == "response.reasoning_text.delta") {
     show("thinking", ev["delta"].as_str());
-  } else if (type == "response.reasoning_summary_part.added") {
-    if (auto it = shown_.find(i); it != shown_.end() && it->second) show("thinking", "\n\n");
   } else if (type == "response.output_item.done") {
     response_item(i, ev["item"]);
   } else if (type == "response.completed" || type == "response.incomplete") {
@@ -263,7 +260,7 @@ void StreamAccumulator::finish_responses(const json::Value& response) {
     response_item(target, item);
     if (!error_type.empty()) return;
   }
-  for (const auto& [slot, shown] : shown_)
+  for (size_t slot : started_items_)
     if (!done_items_.count(slot)) return invalid("Unfinished response item");
   std::set<std::string> ids;
   items.clear();

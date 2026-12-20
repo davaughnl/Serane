@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(pikachu VERSION 0.1.0 LANGUAGES CXX)
+project(pikachu VERSION 0.2.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,14 +16,19 @@ add_library(axcore STATIC
   src/json.cpp
   src/git_changes.cpp
   src/http.cpp
+  src/websocket.cpp
+  src/responses_socket.cpp
   src/tls_roots.cpp
   src/stream.cpp
   src/image_context.cpp
   src/tools.cpp
+  src/media.cpp
+  src/edit_hint.cpp
   src/patch.cpp
   src/script.cpp
   src/agent_exec.cpp
   src/discovery.cpp
+  src/regex_search.cpp
   src/read_batch.cpp
   src/file_io.cpp
   src/defaults.cpp
@@ -165,6 +170,10 @@ add_test(NAME watch COMMAND watch_tests)
 add_executable(mention_tests tests/test_mentions.cpp)
 target_link_libraries(mention_tests PRIVATE axcore)
 add_test(NAME mentions COMMAND mention_tests)
+
+add_executable(media_tests tests/test_media.cpp)
+target_link_libraries(media_tests PRIVATE axcore)
+add_test(NAME media COMMAND media_tests)
 add_executable(wake_tests tests/test_wakes.cpp)
 target_link_libraries(wake_tests PRIVATE axcore)
 add_test(NAME wakes COMMAND wake_tests)
@@ -207,6 +216,7 @@ if(Python3_FOUND)
   set_tests_properties(feedback_integration_watch PROPERTIES TIMEOUT 90 ENVIRONMENT "PIKACHU_TEST_GIT=1;PIKACHU_WATCH_VERIFY=1")
   add_test(NAME wake COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/wake_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(wake PROPERTIES TIMEOUT 120)
+  add_test(NAME websocket COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/websocket_test.py $<TARGET_FILE:pikachu>)
   add_test(NAME cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/cli_test.py $<TARGET_FILE:pikachu>)
   add_test(NAME defaults COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/defaults_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(cli PROPERTIES TIMEOUT 400)

@@ -72,7 +72,7 @@ class StreamAccumulator {
   std::map<size_t, size_t> completion_calls_;  // tool-call index -> canonical block index
   std::set<size_t> completion_closed_;
   std::map<size_t, json::Value> done_items_;  // by output_index
-  std::map<size_t, bool> shown_;              // items that have started -> whether any of their text was shown
+  std::set<size_t> started_items_;  // Responses output indices with a block start
   std::vector<std::string> partial_json_;
 };
 

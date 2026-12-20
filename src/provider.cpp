@@ -182,7 +182,7 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
   cfg.completions = p->completions;
   cfg.messages = p->messages;
   cfg.provider_headers.clear();
-  cfg.websocket = p->api == Api::OpenAIResponses && p->websocket;
+  cfg.websocket = cfg.websocket_wanted && p->api == Api::OpenAIResponses && p->websocket;
   for (const auto& [name, value] : p->headers) {
     const char* from_env = !value.empty() && value[0] == '$' ? env(value.substr(1)) : nullptr;
     if (!value.empty() && value[0] == '$' && !from_env) {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <deque>
 #include <thread>
 
 #include <pthread.h>
@@ -32,6 +33,12 @@ struct Timer {
   JSValue fn;
 };
 
+struct PendingCall {
+  std::string name;
+  json::Value input;
+  JSValue resolve;
+};
+
 // Everything a running script needs, reachable from QuickJS callbacks.
 struct State {
   ScriptHost* host;
@@ -44,6 +51,7 @@ struct State {
   Clock::time_point started = Clock::now();
   Clock::duration outside{};  // in tools and timer waits, which don't count as JavaScript's time
   std::vector<Timer> timers;
+  std::deque<PendingCall> calls;
   int next_timer = 1;
 };
 
@@ -171,8 +179,31 @@ JSValue js_clear_timeout(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
   return JS_UNDEFINED;
 }
 
-// tools.<name>(input): input is an object, or a string for the tool's main parameter. Returns a promise
-// that is already settled, since the tool has run by then.
+// Promise.all constructs its promises in the same JS job. Flush at the next
+// microtask, or synchronously before a write, an approval or any other barrier.
+JSValue drain_calls(JSContext* ctx, int, JSValueConst*) {
+  State& st = state(ctx);
+  while (!st.calls.empty()) {
+    auto read = std::move(st.calls.front());
+    st.calls.pop_front();
+    const auto start = Clock::now();
+    auto result = st.host->call(read.name, read.input, st.abort);
+    st.outside += Clock::now() - start;
+    if (!st.abort.empty()) {
+      JS_FreeValue(ctx, read.resolve);
+      return throw_uncatchable(ctx, st.abort.c_str());
+    }
+    JSValue value = from_json(ctx, result);
+    JSValue status = JS_IsException(value) ? JS_EXCEPTION : JS_Call(ctx, read.resolve, JS_UNDEFINED, 1, &value);
+    JS_FreeValue(ctx, read.resolve);
+    JS_FreeValue(ctx, value);
+    if (JS_IsException(status)) return status;
+    JS_FreeValue(ctx, status);
+  }
+  return JS_UNDEFINED;
+}
+
+// tools.<name>(input): input is an object, or a string for the tool's main parameter.
 JSValue js_tool(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int, JSValueConst* data) {
   State& st = state(ctx);
   const std::string name = str(ctx, data[0]);
@@ -185,22 +216,21 @@ JSValue js_tool(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
     return JS_ThrowTypeError(ctx, "tools.%s takes an object%s", name.c_str(),
                              primary.empty() ? "" : (" or a string (its " + primary + ")").c_str());
   }
-  const auto start = Clock::now();
-  std::string abort;
-  json::Value result = st.host->call(name, input, abort);
-  st.outside += Clock::now() - start;
-  if (!abort.empty()) {
-    st.abort = abort;
-    return throw_uncatchable(ctx, abort.c_str());
-  }
-  JSValue value = from_json(ctx, result);
-  if (JS_IsException(value)) return value;
   JSValue resolve[2];
   JSValue promise = JS_NewPromiseCapability(ctx, resolve);
-  JS_FreeValue(ctx, JS_Call(ctx, resolve[0], JS_UNDEFINED, 1, &value));
-  JS_FreeValue(ctx, value);
-  JS_FreeValue(ctx, resolve[0]);
+  if (JS_IsException(promise)) return promise;
   JS_FreeValue(ctx, resolve[1]);
+  const bool queued = st.host->queue_read && st.host->queue_read(name, input, st.calls.size());
+  if (queued && st.calls.empty() && JS_EnqueueJob(ctx, drain_calls, 0, nullptr) < 0) {
+    JS_FreeValue(ctx, resolve[0]);
+    JS_FreeValue(ctx, promise);
+    return JS_EXCEPTION;
+  }
+  st.calls.push_back({name, std::move(input), resolve[0]});
+  if (!queued && JS_IsException(drain_calls(ctx, 0, nullptr))) {
+    JS_FreeValue(ctx, promise);
+    return JS_EXCEPTION;
+  }
   return promise;
 }
 
@@ -351,6 +381,7 @@ static ScriptOutcome run_in_engine(const std::string& code, ScriptHost& host, co
     }
   }
   JS_FreeValue(ctx, done);
+  for (auto& read : st.calls) JS_FreeValue(ctx, read.resolve);
   for (Timer& t : st.timers) JS_FreeValue(ctx, t.fn);
   st.timers.clear();
   JS_FreeContext(ctx);

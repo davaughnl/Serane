@@ -15,9 +15,10 @@ struct ResponsesRequest {
   std::string model;
   std::string effort;     // "default" leaves reasoning settings out
   std::string cache_key;  // "" to leave it out
-  bool show_thinking = true;
   bool summarize = false;  // ask for a summary of the conversation instead of a reply
   bool custom_tools = false;  // send freeform tools as custom tools (see freeform_parameter)
+  bool lite = false;          // ModelInfo::responses_lite: the tools go in tools_item(), not the body
+  std::string verbosity;      // "" to leave text.verbosity out
   json::Object extra;  // more top-level fields, such as prompt_cache_options
 };
 
@@ -35,6 +36,9 @@ std::string_view freeform_parameter(std::string_view tool);
 // The request without its input: {..., so the caller can add the input list. Leaves the instructions out
 // if instructions_in_input(), when the input has to start with developer_item(instructions).
 json::Value responses_body(const ResponsesRequest& req, const std::string& instructions, const json::Value& tools);
+// For a lite request: the input item that offers the tools, which goes first, before the instructions. Null when
+// the request isn't lite or there are no tools.
+json::Value tools_item(const ResponsesRequest& req, const json::Value& tools);
 
 // Writes a conversation's messages as one request's input items, in order.
 class InputWriter {

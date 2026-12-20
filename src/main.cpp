@@ -76,6 +76,9 @@ void usage() {
       "  -y, --yolo            run tools without asking for approval (--approvals yolo)\n"
       "      --team, --no-team team mode: the model can run tasks in parallel child agents, in roles\n"
       "                        set in team.json (or $PIKACHU_TEAM=on|off; default off)\n"
+      "      --websocket, --no-websocket\n"
+      "                        send requests over a WebSocket where the provider has one (OpenAI,\n"
+      "                        ChatGPT) instead of HTTP (or $PIKACHU_WEBSOCKET=on|off; default off)\n"
       "      --max-turns <n>   stop after n model requests per prompt\n"
       "      --no-thinking     do not show the model's thinking summaries\n"
       "      --no-fallback     disable server-side refusal fallbacks\n"
@@ -193,6 +196,7 @@ int main(int argc, char** argv) {
   bool use_mcp = true, effort_set = false, all = false, at_set = false, compact_at_set = false, resume_last = false, resume_pick = false, resume_id = false, no_save = false;
   bool no_wake = false, plain = env("PIKACHU_UI") && std::string(env("PIKACHU_UI")) == "plain";
   std::optional<bool> team_flag;
+  std::optional<bool> websocket_flag;
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -244,6 +248,7 @@ int main(int argc, char** argv) {
     else if (a == "--computer-use") cfg.computer_use = true;
     else if (a == "--no-wake") no_wake = true;
     else if (a == "--team" || a == "--no-team") team_flag = a == "--team";
+    else if (a == "--websocket" || a == "--no-websocket") websocket_flag = a == "--websocket";
     else if (a == "--max-wakes") {
       const std::string v = next("--max-wakes");
       auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.max_wakes);
@@ -293,6 +298,16 @@ int main(int argc, char** argv) {
   if (!agent_id.empty() && cfg.max_turns > 0) {
     std::fprintf(stderr, "pikachu: --max-turns can't be used with --agent\n");
     return 2;
+  }
+  if (websocket_flag) {
+    cfg.websocket_wanted = *websocket_flag;
+  } else if (const char* v = env("PIKACHU_WEBSOCKET"); v && *v) {
+    const std::string value = v;
+    if (value != "on" && value != "off") {
+      std::fprintf(stderr, "pikachu: PIKACHU_WEBSOCKET must be on or off\n");
+      return 2;
+    }
+    cfg.websocket_wanted = value == "on";
   }
 
   const bool resuming = resume_last || resume_pick || resume_id;

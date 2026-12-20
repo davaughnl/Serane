@@ -50,8 +50,9 @@ Rules for everything in this section:
 - [x] **F1 — Edits report syntax errors.** After `write_file` / `edit_file`, a parse-only check of that file
       runs and its errors are appended: C/C++ via `-fsyntax-only` with include/define flags from
       `compile_commands.json`, Python (`ast.parse`), JSON (built-in parser), shell (`bash -n`), JS
-      (`node --check`), Go (`gofmt -e`), Ruby (`ruby -c`), PHP (`php -l`). Checks coalesce repeated edits and also
-      cover files changed by commands and mutating MCP calls. Four supported files / 10 s checker budget per batch, a bounded
+      (`node --check`), Go (`gofmt -e`), Ruby (`ruby -c`), PHP (`php -l`). A file is checked after its last write in a
+      response, so an error a later call fixes is never shown; inside `exec` each call is checked as it runs.
+      Commands and mutating MCP calls also queue checks. Four checks / 10 s checker budget per batch, a bounded
       128-file queue, and explicit notes when checks remain. Missing toolchains, unsupported types, cancellation
       and timeouts are distinct outcomes; repeated skip reasons are suppressed. Compile databases are cached
       until their file identity changes. Sensitive and outside-workspace files are skipped. Files without a database entry (headers, new files) borrow
@@ -175,7 +176,7 @@ benchmark shows it helps.
 - [x] Adaptive thinking + effort, eager input streaming, automatic prompt caching
 - [x] Server-side refusal fallbacks; a refused turn is removed, and the next prompt lists the tool calls in it
       that may have changed something
-- [x] Tools: `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `process`, `exec` (see Phase 3)
+- [x] Tools include `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `process`, `exec` (see Phase 3)
 - [x] Approvals: an arrow-key list (yes / always / no / tell pikachu what to do instead); modes `ask`, `auto` (default) and `yolo` via `--approvals`, `$PIKACHU_APPROVALS` or `/approvals`
 - [x] Auto mode leans on undo: shell commands that only change ordinary files in the folder (`rm`, `mv`, `cp`, `chmod`,
       `sed -i` with edit-only scripts, `tee`, redirections, local git commands) run without asking
@@ -335,8 +336,9 @@ benchmark shows it helps.
       $0.05 more than the refresh. Stops before anything else uses the history or the API
 - [x] Folding older tool results (`PIKACHU_FOLD_RESULTS`, `src/fold.cpp`, after caveman's aged-output compaction): the
       last 4 results and those under 1,000 bytes stay. Others keep their first 2 and last 3 lines and up to 16
-      error, warning or test-total lines, with the original in an uncounted `Processes::keep` file; `read_file`
-      results become a note and that file's reads are forgotten, so it can be read again in full. pikachu notes are
+      error, warning or test-total lines, with the original in an uncounted `Processes::keep` file. Dense results can
+      fold to just the log path. A `read_file` result becomes a path and available line range and the file can be
+      read again in full. At 80% of the automatic compaction threshold, savings of 2,500 tokens suffice. pikachu notes are
       dropped, instructions kept whole. Done with splice records, before compaction is checked, when the cache is
       cold (expired, `none`, or already broken) and it saves 2,500+ tokens, or when warm with 12+ candidates,
       10,000+ tokens and 18 requests since the last fold, if read × saved × clamp(0.35 × requests, 8, 20) >
@@ -374,8 +376,15 @@ benchmark shows it helps.
 - [x] Safe writes (`write_all`): a temporary file next to the old one is written, synced and renamed over it,
       keeping its owner, permissions, ACL, extended attributes and symlinks. Hard links, and files that can't be
       replaced like that, are overwritten in place, and the old content is put back if that fails
-- [x] `edit_file` treats `\n` and `\r\n` as equal when matching and keeps the line endings at each match
-      (`write_file` writes exactly what it is given)
+- [x] `search` groups hits by path with optional lexical function signatures. Literal, file and declaration
+      modes are built in. Regex mode uses ripgrep over the same eligible files and is offered only when `rg` is
+      on PATH. A file that changes after ripgrep read it is skipped and listed in `changed_during_search`.
+- [x] `edit_file` treats `\n` and `\r\n` as equal when matching and keeps the line endings at each match.
+      Ambiguous edits report a count and up to 12 line numbers. Misses may include a candidate diff.
+      Neither case writes to disk. `write_file` writes exactly what it is given.
+- [x] Write results confirm themselves: line counts for `write_file` and each `apply_patch` file, the line of an
+      `edit_file` replacement, and "Syntax check passed" when a checker ran clean, so the model needn't re-check
+      with `wc` or `tail`. The prompt says when `exec` beats individual tools: when the next steps are already known.
 - [x] `apply_patch(patch)`: many files in one call, in Codex's patch format (Add / Update with optional Move / Delete
       sections, `@@` hunks with ` `, `-`, `+` lines, `*** End of File`, an optional heredoc wrapper). Lines are found
       exactly, then ignoring trailing whitespace, then surrounding whitespace, then typographic punctuation; unchanged
@@ -383,13 +392,17 @@ benchmark shows it helps.
       unchanged right before it is written, so a patch that doesn't apply writes nothing; if a write fails midway, the
       result lists what was already changed. Adds over an existing file get the `write_file` guard. Approvals, always-allow,
       team file scopes, `AGENTS.md` loading, the read ledger and syntax checks treat every file it names
-- [x] Fewer round trips: the system prompt asks for independent calls in one response and for `apply_patch` over
-      a series of single-file edits; Responses API requests set `parallel_tool_calls`
+- [x] The model can group independent calls or make them separately. Up to four reads and searches can overlap.
+      Responses Lite accepts one top-level call. The Responses API request omits reasoning summaries and retains
+      the selected effort and encrypted reasoning replay.
 - [x] Fewer output tokens: where the Responses API takes custom tools (OpenAI's GPT-5 on), `apply_patch` and `exec` are
       freeform, so patches and scripts are written raw instead of as escaped JSON strings; history keeps them as
       ordinary tool calls and each request writes them, and their outputs, in the form it offers the tool in. Syntax
       checks show the model only failures and the check that clears one. The prompt asks for small in-place hunks
-- [x] `exec(code)`: a QuickJS script (no fs, network or processes) whose `tools.<name>()` calls each go through refusal, approval, undo and feedback like a model call; `text()` output plus a list of calls comes back; `store`/`load` persist between scripts; a declined call stops the script; the prompt says to chain known steps with it
+- [x] `exec(code)` runs QuickJS without direct filesystem, network or process access. Each tool call goes through
+      refusal, approval, undo and feedback. A declined call stops the script. `Promise.all` can overlap independent
+      reads and searches. `store` and `load` persist between scripts. The result includes `text()` output, a list
+      of calls and edit diagnostics even when the script omits them.
 - [x] Long-running and interactive commands, with one extra tool. `bash(command, wait_ms, tty)` returns when the
       command ends or its wait does; then it keeps running as a numbered process. `process(id, input, wait_ms,
       stop)` returns its new output and status, types into it, or stops it.

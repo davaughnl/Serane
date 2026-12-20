@@ -66,6 +66,9 @@ std::string tool_summary(const std::string& name, const json::Value& input);
 std::string visible(std::string_view s);
 // At most the first `max` bytes of s, without cutting a character in two.
 std::string clip_text(const std::string& s, size_t max);
+// Lines as an editor counts them: a last line without a newline still counts.
+size_t count_lines(std::string_view s);
+std::string lines_text(std::string_view s);  // "1 line", "42 lines"
 // Absolute path a file tool's `path` refers to, or "" for other tools and for apply_patch.
 std::string tool_path(const ToolContext& ctx, const std::string& name, const json::Value& input);
 // Tools that only change the files their input names: write_file, edit_file and apply_patch.

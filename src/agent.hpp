@@ -19,6 +19,7 @@
 #include "feedback.hpp"
 #include "wakes.hpp"
 #include "http.hpp"
+#include "responses_socket.hpp"
 #include "instructions.hpp"
 #include "json.hpp"
 #include "process.hpp"
@@ -48,6 +49,10 @@ struct Config {
   CompletionsOptions completions;
   MessagesOptions messages;
   std::vector<std::string> provider_headers;
+  // Use a provider's WebSocket mode where it has one (--websocket, PIKACHU_WEBSOCKET=on); off by default, since it
+  // made no measurable difference to speed or tokens over HTTP.
+  bool websocket_wanted = false;
+  bool websocket = false;              // send Responses requests over a WebSocket: wanted, and Provider::websocket
   std::string models_url;              // "" for the usual one
   // Gives a current bearer token, for sign-ins that expire: token, error, and the token that was just rejected ("" if none).
   std::function<bool(std::string&, std::string&, const std::string&)> get_token;
@@ -271,11 +276,14 @@ class Agent {
     ReadBatch* batch;     // reads running alongside
     bool stop = false;    // the user interrupted or declined: run nothing more
     bool after_bash = false, after_save = false;  // the last call ran bash, and the files were saved after it
+    // Writes still to come in this response, by path. A file is syntax-checked after its last one, so the
+    // model never sees an error that a later call in the same response fixes.
+    std::map<std::string, size_t> writes_left;
   };
   // One call, as the model made it: refusals, approval, undo, the tool and feedback. schedule_reads may
   // start the reads that follow a read.
   ToolResult run_call(const std::string& id, const std::string& name, const json::Value& input, CallRun& run,
-                      size_t index, const std::function<void()>& schedule_reads = {}, bool nested = false);
+                      size_t index, const std::function<void()>& schedule_reads = {}, std::string* nested_checks = nullptr);
   // The `exec` tool: a script whose tools.<name>(...) calls each go through run_call. See agent_exec.cpp.
   ToolResult run_exec(const std::string& id, const json::Value& input, CallRun& run);
   json::Object script_store_;  // what exec scripts store() for later ones
@@ -296,6 +304,8 @@ class Agent {
   std::string check_automation(const std::string& name, const json::Value& input) const;
   std::atomic<bool>* cancel_;
   HttpClient http_;
+  ResponsesSocket socket_;  // when cfg_.websocket: Responses requests go here instead of http_
+  const char* transport_ = "http";  // how the last request went, for the usage log
   json::Value system_;
   json::Value tools_;  // frozen at the first request so the prompt cache holds
   bool tools_ready_ = false;

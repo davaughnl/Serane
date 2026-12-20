@@ -280,6 +280,30 @@ static void test_custom_tools() {
   CHECK(body["tools"].at(1)["type"].as_str() == "function");
   req.custom_tools = false;
   CHECK(responses_body(req, "", tools)["tools"].at(0)["type"].as_str() == "function");
+  CHECK(tools_item(req, tools).is_null());
+
+  // Lite: the tools go in the input under the default namespace, reasoning is kept from every turn, one call a time.
+  req.custom_tools = true;
+  req.lite = true;
+  req.verbosity = "low";
+  const Value lite = responses_body(req, "", tools);
+  CHECK(!lite.find("tools") && !lite["parallel_tool_calls"].as_bool(true));
+  CHECK(lite["reasoning"]["context"].as_str() == "all_turns" && !lite["reasoning"].find("effort"));
+  CHECK(lite["text"]["verbosity"].as_str() == "low");
+  req.effort = "medium";
+  const Value medium = responses_body(req, "", tools);
+  CHECK(medium["reasoning"]["effort"].as_str() == "medium" && !medium["reasoning"].find("summary"));
+  CHECK(medium["reasoning"]["context"].as_str() == "all_turns");
+  CHECK(medium["include"].at(0).as_str() == "reasoning.encrypted_content");
+  const Value offered = tools_item(req, tools);
+  CHECK(offered["type"].as_str() == "additional_tools" && offered["role"].as_str() == "developer");
+  CHECK(offered["tools"].at(0)["type"].as_str() == "namespace" && offered["tools"].at(0)["name"].as_str() == "functions");
+  CHECK(offered["tools"].at(0)["tools"].at(0)["type"].as_str() == "custom");
+  CHECK(tools_item(req, json::parse("[]")).is_null());
+  req.lite = false;
+  req.verbosity.clear();
+  // Off for every model: it cost requests (one call per response) without a measured gain.
+  CHECK(!model_info("chatgpt", "gpt-6-luna").responses_lite && !model_info("openai", "gpt-6-luna").responses_lite);
   CHECK(model_info("chatgpt", "gpt-6.3-astra").custom_tools && model_info("openai", "gpt-5").custom_tools);
   CHECK(!model_info("xai", "grok-5").custom_tools && !model_info("openai", "gpt-oss-120b").custom_tools);
 

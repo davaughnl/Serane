@@ -56,34 +56,50 @@ std::string_view freeform_parameter(std::string_view tool) {
   return "";
 }
 
-Value responses_body(const ResponsesRequest& req, const std::string& instructions, const Value& tools) {
+static Array tool_defs(const ResponsesRequest& req, const Value& tools) {
   Array defs;
   for (const Value& t : tools.items()) {
     const std::string_view free = req.custom_tools ? freeform_parameter(t["name"].as_str()) : "";
     const Value* parameter = free.empty() ? nullptr : t["input_schema"]["properties"].find(std::string(free));
     defs.push_back(parameter ? custom_tool(t, *parameter) : function_tool(t));
   }
+  return defs;
+}
+
+Value responses_body(const ResponsesRequest& req, const std::string& instructions, const Value& tools) {
   Object body{{"model", req.model},
               {"stream", true},
               {"store", false},
               {"include", Value(Array{Value("reasoning.encrypted_content")})}};
   if (!instructions_in_input(req.model)) body.emplace_back("instructions", instructions);
-  const bool any_tools = !defs.empty();
-  body.emplace_back("tools", Value(std::move(defs)));
+  const bool any_tools = !tools.items().empty();
+  if (!req.lite) body.emplace_back("tools", Value(tool_defs(req, tools)));
   if (req.summarize) body.emplace_back("tool_choice", "none");
-  // Independent calls in one response save a round trip each; ChatGPT's backend wants it asked for.
   const bool extra_sets = std::any_of(req.extra.begin(), req.extra.end(), [](const auto& kv) { return kv.first == "parallel_tool_calls"; });
-  if (any_tools && !req.summarize && !extra_sets) body.emplace_back("parallel_tool_calls", true);
+  if (any_tools && !req.summarize && !extra_sets) {
+    // Independent calls in one response save a round trip each; ChatGPT's backend wants it asked for. Lite
+    // requests take one call per response, as Codex asks for them.
+    body.emplace_back("parallel_tool_calls", !req.lite);
+  }
   if (!req.cache_key.empty()) body.emplace_back("prompt_cache_key", req.cache_key);
   for (const auto& [k, v] : req.extra) body.emplace_back(k, v);
+  Object reasoning;
   if (req.effort != "default") {
     const bool grok = req.model.find("grok") != std::string::npos;
-    Object reasoning{{"effort", grok && req.effort == "max" ? std::string("xhigh") : req.effort}};
-    // Only OpenAI's models take this.
-    if (req.show_thinking && req.model.find("gpt-") != std::string::npos) reasoning.emplace_back("summary", "auto");
-    body.emplace_back("reasoning", Value(std::move(reasoning)));
+    reasoning.emplace_back("effort", grok && req.effort == "max" ? std::string("xhigh") : req.effort);
   }
+  // Otherwise the reasoning from before the last user message is dropped, and the model works it out again.
+  if (req.lite) reasoning.emplace_back("context", "all_turns");
+  if (!reasoning.empty()) body.emplace_back("reasoning", Value(std::move(reasoning)));
+  if (!req.verbosity.empty()) body.emplace_back("text", Value(Object{{"verbosity", req.verbosity}}));
   return Value(std::move(body));
+}
+
+Value tools_item(const ResponsesRequest& req, const Value& tools) {
+  if (!req.lite || tools.items().empty()) return Value();
+  // Codex's form: pikachu's tools are all in the default namespace, which has no description.
+  Value space(Object{{"type", "namespace"}, {"name", "functions"}, {"description", ""}, {"tools", Value(tool_defs(req, tools))}});
+  return Value(Object{{"type", "additional_tools"}, {"role", "developer"}, {"tools", Value(Array{std::move(space)})}});
 }
 
 bool instructions_in_input(const std::string& model) {

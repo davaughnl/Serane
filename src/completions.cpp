@@ -111,7 +111,12 @@ Value completions_body(const CompletionsRequest& req, const std::string& instruc
     if (req.summarize) body.set("tool_choice", "none");
   }
   if (req.compat.stream_usage) body.set("stream_options", Value(Object{{"include_usage", true}}));
-  if (req.reasoning && req.compat.reasoning_effort && req.effort != "default") body.set("reasoning_effort", req.effort);
+  if (req.reasoning && req.compat.reasoning_effort && req.effort != "default") {
+    std::string effort = req.effort;
+    for (const auto& [from, to] : req.compat.effort_aliases)
+      if (effort == from) effort = to;
+    body.set("reasoning_effort", effort);
+  }
   return body;
 }
 

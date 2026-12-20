@@ -81,6 +81,7 @@ There are two ways to use a model:
 | `opencode`, `opencode-go` | `OPENCODE_API_KEY` | `gpt-6.2-sol`, `grok-4.7` |
 | `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` |
 | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| `lyber` | `LYBER_API_KEY` | `deepseek-v4.1-flash-1214-abliterated` |
 
 Without `-p`, pikachu uses Anthropic if it has a key, else the only other one you have set up. If there are several, it
 asks you to choose rather than guess who gets your code. `pikachu models -p <provider>` lists models, and `-m` picks one.
@@ -107,19 +108,24 @@ account. Requests count towards your plan's limits. pikachu never reads Codex's 
 
 ### Editing files
 
-`edit_file` replaces one exact string and `write_file` writes one whole file. `apply_patch` changes many files in one
+`edit_file` replaces one exact string. If several matches exist, it reports the count and line numbers.
+If no match exists, it can suggest a nearby line and show the first difference. Suggestions never change files.
+`write_file` writes one whole file. `apply_patch` changes many files in one
 call, in the patch format OpenAI's Codex uses (`*** Begin Patch`, then `*** Add File:`, `*** Update File:` with an
 optional `*** Move to:`, or `*** Delete File:` sections, then `*** End Patch`). Lines are found as Codex finds them:
 exactly first, then ignoring trailing or surrounding whitespace, then treating typographic quotes and dashes as ASCII.
 Unchanged lines stay as the file has them. Every file's new content is worked out before anything is written, so a
 patch that doesn't apply changes nothing. Adding a file over an existing one needs it read first, as for `write_file`.
-The model is told to prefer it, and to send independent calls in one response: every response costs a round trip.
-Responses API requests ask for parallel tool calls.
+The model can group independent calls when useful and check results before making decisions that depend on them.
+Responses Lite takes one top-level tool call at a time. A single `exec` call can still run multiple steps.
+Pikachu skips reasoning summaries on the Responses API while keeping the selected effort and encrypted reasoning history.
 
 ### Chaining steps with exec
 
-`exec` runs a short JavaScript script that calls the other tools in order, so dependent steps (patch the files, then
-build, then test) take one model round trip instead of one each, as with Codex's tool of the same name. Scripts call
+`exec` runs a short JavaScript script, so dependent steps such as patching, building and testing can share one
+model round trip. Independent reads and searches can overlap with
+`await Promise.all([tools.read_file("main.cpp"), tools.search("parse")])`. A write waits for earlier reads.
+Scripts call
 `tools.<name>(input)`, which returns `{output, ok}` (commands also give `exit_code`, or `process` if still running).
 `bash`, `read_file`, `apply_patch` and `search` also take a plain string, and `exec_command` is another name for
 `bash`. `text(...)` sets what the call returns, which is followed by a list of the calls made. `store(key, value)`
@@ -134,8 +140,9 @@ user declines a call, the script stops. JavaScript may run for 30 seconds, not c
 pikachu tells the model what happened: edits, commands and mutating MCP calls report changed workspace files,
 and changed files receive parse-only checks (C/C++ with flags from `compile_commands.json`, Python, JSON,
 shell, JS, Go, Ruby, PHP). Process polling and completion notices also catch delayed file writes.
-Repeated edits in one model response share a check of their final content. Each batch checks at most four
-supported files with a ten-second checker budget; remaining files are reported as awaiting checks. Only failures
+Each direct edit checks just the files it changed. Scripts can read `result.diagnostics` when present.
+Diagnostics also reach the model when a script doesn't print them. Edits and commands share a limit of four checks and ten seconds per
+model response. Remaining files are reported as awaiting checks. Only failures
 reach the model, plus the check that clears one: passes, skips (missing checkers, unsupported types) and timeouts
 are recorded in the feedback state and the usage log but cost no tokens.
 Sensitive and outside-workspace paths, and files in folders of installed packages and caches (`node_modules`,
@@ -323,6 +330,7 @@ Conversations with `pikachu acp` and `pikachu -a` aren't saved.
 
 ### Project instructions
 
+Declare project build, test and lint commands once in the repository's `AGENTS.md`.
 pikachu reads `~/.pikachu/AGENTS.md`, then `AGENTS.md` (or `CLAUDE.md` in a folder without one) from the repository root
 down to the current folder. Deeper ones load when the model first reads or edits a file there (not through bash).
 Files that lead outside the project or to secrets are skipped. `--no-instructions` turns this off.
@@ -377,7 +385,9 @@ patch, every file it names must be one). Files outside it
 - Older tool results fold (after caveman's aged-output compaction): before a request, results older than the last
   four, of 1,000 bytes or more, shrink to their first two lines, up to 16 lines that mention errors, warnings or test
   totals, and their last three, with the whole result saved to a file named in it until pikachu exits. A `read_file`
-  result folds to a note to read the file again. It happens when the prompt cache has expired (or there is none) and
+  result folds to its path and available line range. Dense single-line outputs may shrink to a log path alone.
+  Folding can start at 80% of the automatic compaction threshold when it saves at least 2,500 tokens.
+  It also happens when the prompt cache has expired (or there is none) and
   that saves 2,500 tokens per request, or, with the cache warm, when the tokens saved over the next requests clearly
   outweigh rewriting the cache from the first folded result (12+ results, 10,000+ tokens, at most every 18
   requests). Folded results never change again, so they stay cached. `PIKACHU_FOLD_RESULTS=off` turns it off.
@@ -385,15 +395,23 @@ patch, every file it names must be one). Files outside it
   `--compact-at` or `PIKACHU_COMPACT_AT` changes it: a share such as `70%`, or a number of tokens such as `300000` (kept
   under 95% of a known window). The window comes from `PIKACHU_CONTEXT_WINDOW`, else `models.json` or the catalog, else a
   "too long" error that states it, so pikachu compacts before reaching it again.
-- The `search` tool finds literal text, files or likely declarations in the workspace. For example,
+- The `search` tool finds literal text, files or likely declarations in the workspace. Mode `regex` uses
+  ripgrep (`rg` on PATH) with the same workspace limits. For example,
   `{"mode":"symbols","query":"StreamAccumulator","glob":"src/*.cpp"}` returns matching lines grouped by path.
-  Pass `next_offset` as `offset` for the next page. Search uses the workspace file list and skips symlinks and
+  Hits give a line number, a snippet and, when recognized, the enclosing function's line and signature.
+  Signature hints are lexical and never filter the results. Pass `next_offset` as `offset` for the next page.
+  Search uses the workspace file list and skips symlinks and
   sensitive paths. Content search skips files over 4 MiB and reports a partial result after 128 MiB of scanning.
 - Use `read_file` with `outline: true` for a short declaration list, or `symbol` for a unique declaration and
   up to 150 lines by default. Detection is lexical and can miss multiline declarations or include extra lines.
   Use `offset` and `limit` for precise ranges. An outline never counts as a full read for overwrites.
-- Up to four consecutive file reads can run together. Only regular workspace files that need no prompt
-  run on workers. Approvals, feedback, history and tool results keep their original order.
+- `read_file` also shows images (PNG, JPEG, GIF, WebP) and videos, so the model needs no browser to look at one.
+  Images over 1568 px on the long side are scaled down with ffmpeg, or `sips` on macOS. A video comes back as one
+  contact sheet of 8 evenly spaced frames with their times; `start` and `end` (seconds) pick a part, and `frames`
+  sets how many (1-16; 1 gives one full-size frame). Videos need `ffmpeg` and `ffprobe`. Inside `exec`, images
+  that calls return are shown to the model with the script's result.
+- Up to four consecutive reads and searches can run together, including inside `exec`.
+  Calls needing approval run separately. Feedback, history and tool results keep their original order.
 - Model requests keep up to two distinct recent tool images within a combined 10 million base64 characters.
   Duplicate and older images become text markers. Saved session results retain the original images.
   Text-only Chat Completions models receive a text marker for every tool image.
@@ -404,8 +422,10 @@ patch, every file it names must be one). Files outside it
   runs of identical lines become one line and a count, output over 10,000 characters keeps its start, its end and
   the lines between that mention errors or warnings, with the rest in a log file, and lines the model already read from a file that hasn't changed since aren't
   shown again (asking twice in a row shows them).
-- Compact previews are on by default for large build logs with recognized compiler, CMake or CTest diagnostics
-  and large MCP text results containing uniform JSON rows. Set `PIKACHU_TOOL_PREVIEWS=off` to disable them. The result points to the retained output for exact reads
+- Compact previews keep the start and end of large recognized build logs, error and warning lines from the
+  middle within a size limit, and omission counts. Verification notes are separate. Previews also cover large
+  MCP text results containing uniform JSON rows. Set `PIKACHU_TOOL_PREVIEWS=off` to disable them.
+  The result points to the retained output for exact reads
   or searches while pikachu is running. A bash call can set `preview: false` to request the usual output window.
 - `write_file` won't replace a file unless the model has read all of its current content, even with `--no-feedback`.
   After compaction it has to read it again.

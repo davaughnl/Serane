@@ -44,9 +44,10 @@ using json::Value;
 
 bool retryable(long status) { return status == 408 || status == 409 || status == 429 || status >= 500; }
 
-// Errors that the same request will keep getting, whatever the HTTP status.
+// Errors that the same request will keep getting, whatever the HTTP status, or that it shouldn't be sent again
+// for: request_outcome_unknown (Lyber) means the request may have run and been charged.
 bool used_up(const std::string& text) {
-  for (const char* code : {"insufficient_quota", "subscription_sharing_usage_limit_exceeded"})
+  for (const char* code : {"insufficient_quota", "subscription_sharing_usage_limit_exceeded", "request_outcome_unknown"})
     if (text.find(code) != std::string::npos) return true;
   return false;
 }
@@ -130,9 +131,11 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
     return body.dump();
   }
   if (cfg_.api == Api::OpenAIResponses) {
-    ResponsesRequest req{cfg_.model, request_effort(), session_, cfg_.show_thinking, compact_now};
+    ResponsesRequest req{cfg_.model, request_effort(), session_, compact_now};
     if (kept == "none" || cache.style == CacheInfo::Style::OpenCode) req.cache_key.clear();  // OpenCode: see headers()
     req.custom_tools = info_.custom_tools;
+    req.lite = info_.responses_lite;
+    req.verbosity = info_.verbosity;
     switch (cache.style) {
       case CacheInfo::Style::OpenAIKey:
         if (kept == "long") req.extra.emplace_back("prompt_cache_retention", cache.long_value);
@@ -156,6 +159,7 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
     Array input;
     InputWriter writer(cfg_.model, req.custom_tools);
     ImageContext context(messages_, count);
+    if (Value offered = tools_item(req, tools_); !offered.is_null()) input.push_back(std::move(offered));
     if (instructions_in_input(cfg_.model)) input.push_back(developer_item(instructions));
     for (size_t i = 0; i < count; ++i) {
       if (const Value* e = messages_[i].find("effort"); e && info_.effort_updates)
@@ -203,6 +207,8 @@ bool Agent::headers(bool compact_now, const std::string& rejected_token, std::ve
   if (cfg_.api != Api::AnthropicMessages) {
     const std::string key = cfg_.get_token ? token : cfg_.api_key;
     if (!key.empty()) out.push_back("authorization: Bearer " + key);
+    // The server needn't send the tool definitions back with every response.
+    if (cfg_.provider == "chatgpt") out.push_back("x-codex-exclude: tools");
     if (cfg_.provider == "chatgpt" && retention() != "none") {
       out.push_back("session-id: " + session_);
       out.push_back("x-client-request-id: " + session_);
@@ -266,6 +272,7 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
   }
 
   constexpr int kMaxAttempts = 5;
+  Value parsed;  // the body, for the WebSocket, which sends it inside a message
   for (int attempt = 1;; ++attempt) {
     std::vector<std::string> hdrs;
     std::string token, sign_in_error;
@@ -278,8 +285,18 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
     SseParser sse([&acc](std::string_view ev, std::string_view data) { acc.handle(ev, data); });
     const auto started = std::chrono::steady_clock::now();
     timing_ = {started};
-    HttpResult r = http_.post_stream(url, hdrs, body, [&sse](std::string_view d) { sse.feed(d); }, *cancel_, 0,
-                                      compact_now ? nullptr : fe_->send_now());
+    const std::atomic<bool>* interrupt = compact_now ? nullptr : fe_->send_now();
+    HttpResult r;
+    transport_ = "http";
+    bool sent = false;
+    if (cfg_.websocket && cfg_.api == Api::OpenAIResponses && !socket_.unsupported()) {
+      if (parsed.is_null()) parsed = json::parse(body);
+      r = socket_.stream(url, hdrs, parsed, [&acc](std::string_view type, std::string_view data) { acc.handle(type, data); },
+                         *cancel_, interrupt);
+      sent = !socket_.fell_back();
+      if (sent) transport_ = socket_.last_was_incremental() ? "websocket-incremental" : "websocket";
+    }
+    if (!sent) r = http_.post_stream(url, hdrs, body, [&sse](std::string_view d) { sse.feed(d); }, *cancel_, 0, interrupt);
     if (r.error.empty() && !r.aborted && r.status >= 200 && r.status < 300) acc.finish();
     if (cfg_.provider == "cerebras" && acc.done && acc.error_type.empty() && acc.usage.output > 0 && acc.completion_seconds > 0) {
       const double rate = acc.usage.output / acc.completion_seconds;
@@ -427,6 +444,7 @@ void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, si
     if (timing_.first_delta >= 0) line.set("first_delta_ms", timing_.first_delta);
     if (timing_.first_text >= 0) line.set("first_text_ms", timing_.first_text);
     if (timing_.first_tool >= 0) line.set("first_tool_ms", timing_.first_tool);
+    line.set("transport", transport_);
   }
   if (!ok && status) line.set("status", static_cast<double>(status));
   if (const auto cost = request_cost(info_, u, retention() == "long")) line.set("cost_usd", *cost);  // list prices

@@ -58,8 +58,8 @@ ToolTraits Agent::classify(const std::string& name, const Value& input) const {
   if (name == "mcp" || name == "wake" || name == "exec" || gx_tool_only_reads(name, input)) return {false, false, false};
   if (name == "task") return {true, false, false};
   if (is_builtin_tool(name)) {
-    traits.parallel_read = name == "read_file";
-    if (traits.parallel_read || name == "search") traits.may_change = false;
+    traits.parallel_read = name == "read_file" || name == "search";
+    if (traits.parallel_read) traits.may_change = false;
     if (name == "bash") traits.may_change = !is_read_only_command(input["command"].as_str());
     if (name == "process") traits.may_change = input["stop"].as_bool() || !input["input"].as_str().empty();
     traits.approval = tool_needs_approval(name, input, cfg_.cwd, processes_.log_dir(), auto_policy(cfg_.approvals));
@@ -117,7 +117,7 @@ std::string Agent::run_woken_turn(const std::string& note) {
 }
 
 ToolResult Agent::run_call(const std::string& id, const std::string& name, const Value& input, CallRun& run,
-                          size_t index, const std::function<void()>& schedule_reads, bool nested) {
+                          size_t index, const std::function<void()>& schedule_reads, std::string* nested_checks) {
   ToolResult res;
   bool back_to_back = run.after_bash && name == "bash";
   const bool saved = run.after_save && back_to_back;
@@ -154,7 +154,7 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
   }
   // On disk first if it may change something, so it's never taken for a call that didn't start. An exec
   // script's calls are covered by the exec call's own record.
-  if (!nested) save(Value(Object{{"type", "call"}, {"id", id}}), may_change || name == "exec");
+  if (!nested_checks) save(Value(Object{{"type", "call"}, {"id", id}}), may_change || name == "exec");
   fe_->tool_running(id);
   command_calls_ = {};
   command_calls_.id = id;
@@ -166,6 +166,31 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
     res = run_exec(id, input, run);
   } else {
     res = execute(name, input, back_to_back, traits, *run.batch, index);
+    // An exec script's own writes aren't in writes_left: the script sees each check as it goes.
+    if (!nested_checks && is_file_write_tool(name))
+      for (const auto& path : tool_paths(ToolContext{cfg_.cwd}, name, input))
+        if (auto it = run.writes_left.find(path); it != run.writes_left.end() && !--it->second) run.writes_left.erase(it);
+    if (cfg_.feedback && is_file_write_tool(name) && (!res.is_error || !res.changes.empty())) {
+      std::vector<std::string> paths;
+      if (name == "apply_patch") {
+        for (const auto& change : res.changes)
+          if (!change.deleted) paths.push_back(change.path);
+      } else paths.push_back(tool_path(ToolContext{cfg_.cwd}, name, input));
+      // Later writes check it, or the end of the response does if they don't run.
+      if (!nested_checks) std::erase_if(paths, [&](const std::string& path) { return run.writes_left.contains(path); });
+      std::vector<std::string> passed;
+      auto diagnostics = feedback_.check_edits(paths, cancel_, &passed);
+      // Say so when a write checks out, or the model tends to spend a call confirming it by hand.
+      if (passed.size() == 1 && paths.size() == 1) res.text += "\nSyntax check passed.";
+      else if (!passed.empty()) {
+        res.text += "\nSyntax checks passed:";
+        for (const auto& path : passed) res.text += " " + visible(path);
+      }
+      if (!diagnostics.empty()) {
+        if (nested_checks) *nested_checks = std::move(diagnostics);
+        else append_note(res, tagged(kNoteTag, diagnostics));
+      }
+    }
     tool_ms_ += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tool_started).count();
   }
   if (std::string calls = report_calls(); !calls.empty()) append_note(res, calls);
@@ -354,6 +379,11 @@ std::string Agent::run_turn(json::Array user_content) {
     feedback_.begin_batch();
     ReadBatch batch;
     CallRun run{&did, &listed, &batch};
+    for (size_t i : tool_idx) {
+      const Value& b = acc.blocks[i];
+      if (is_file_write_tool(b["name"].as_str()) && !acc.input_errors.count(i))
+        for (const auto& path : tool_paths(ToolContext{cfg_.cwd}, b["name"].as_str(), b["input"])) ++run.writes_left[path];
+    }
     bool& stop = run.stop;
     for (size_t pos = 0; pos < tool_idx.size(); ++pos) {
       const size_t i = tool_idx[pos];
@@ -391,9 +421,9 @@ std::string Agent::run_turn(json::Array user_content) {
             const Value& call = acc.blocks[next];
             const auto& tool = call["name"].as_str();
             const auto& args = call["input"];
-            if (tool != "read_file" || acc.input_errors.count(next) || !refuse(tool, args).empty() ||
+            if ((tool != "read_file" && tool != "search") || acc.input_errors.count(next) || !refuse(tool, args).empty() ||
                 classify(tool, args).approval || cancel_->load() || send_now() ||
-                !batch.schedule(next, args, ToolContext{cfg_.cwd, cancel_})) break;
+                !batch.schedule(next, tool, args, ToolContext{cfg_.cwd, cancel_})) break;
             ++parallel_reads_;
           }
         };

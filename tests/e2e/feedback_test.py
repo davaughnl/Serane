@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -60,8 +61,73 @@ def test_discovery_and_batches():
           "outline and symbol previews cannot authorize overwriting the unseen lines")
     check("changed" in results[8], "writes separate read batches")
     rows = [json.loads(row) for row in pathlib.Path(fixture.work, "usage.jsonl").read_text().splitlines()]
-    check(rows[-1]["parallel_reads"] == 2 and rows[0]["first_tool_ms"] >= 0 and rows[-1]["first_text_ms"] >= 0,
+    check(rows[-1]["parallel_reads"] == 4 and rows[0]["first_tool_ms"] >= 0 and rows[-1]["first_text_ms"] >= 0,
           "bounded read scheduling and stream timing are recorded")
+
+
+def test_script_batches():
+    root = pathlib.Path(fixture.ws)
+    (root / "x.txt").write_text("FIRST")
+    (root / "before.txt").write_text("BEFORE")
+    (root / "y.txt").write_text("SECOND")
+    code = """
+        const results = await Promise.all([tools.read_file("x.txt"), tools.search("SECOND"), tools.read_file("y.txt")]);
+        const old = tools.read_file("before.txt");
+        await tools.edit_file({path:"before.txt", old_string:"BEFORE", new_string:"AFTER"});
+        text([...results, await old, await tools.read_file("before.txt")].map(r => r.output));
+    """
+    api = run([[["exec", {"code": code}]], "done"])
+    output = text(api.results()[0]["content"])
+    first, hits, second, before, after = json.loads(output.splitlines()[0])
+    check(json.loads(hits)["results"][0]["matches"] == [[1, "SECOND"]] and
+          [row.split("\t", 1)[1].strip() for row in (first, second, before, after)] ==
+          ["FIRST", "SECOND", "BEFORE", "AFTER"], "script reads keep their order across edits")
+    check(usage_totals()["parallel_reads"] == 2, "Promise.all schedules independent read and search calls")
+
+
+def test_locations():
+    root = pathlib.Path(fixture.ws)
+    original = "def alpha():\r\n    return 17\r\n\r\ndef beta():\r\n    return 17\r\n"
+    (root / "scope.py").write_bytes(original.encode())
+    edit = lambda old: ["edit_file", {"path": "scope.py", "old_string": old, "new_string": "oops"}]
+    calls = [["search", {"query": "return", "glob": "*.py"}], edit("return 17"), edit("    return 18")]
+    api = run([calls, "done"])
+    search, many, miss = [text(r["content"]) for r in api.results()]
+    rows = json.loads(search)["results"][0]["matches"]
+    check(rows[0][2] == "1: def alpha():" and rows[1][2] == "4: def beta():", "signatures identify enclosing functions")
+    check("at lines 2, 5" in many and "line 2" in miss and "-     return 18" in miss and "+     return 17" in miss,
+          "edit failures give locations and a diff")
+    check((root / "scope.py").read_bytes() == original.encode(), "suggestions never change files")
+    (root / "scope.cpp").write_text("int Widget::count() const\n{\n  return 2;\n}\nint size() { return 1; }\n")
+    api = run([[["search", {"query": "return", "glob": "*.cpp"}]], "done"])
+    rows_cpp = json.loads(text(api.results()[0]["content"]))["results"][0]["matches"]
+    check(rows_cpp[0][2] == "1: int Widget::count() const" and len(rows_cpp[1]) == 2,
+          "C++ signature hints support a separate opening brace and stop at the next function")
+    if shutil.which("rg"):
+        api = run([[["search", {"mode": "regex", "query": r"(?i)RETURN\s+1[67]", "offset": 1}],
+                    ["search", {"mode": "regex", "query": "("}]], "done"])
+        hits, bad = api.results()
+        check(json.loads(text(hits["content"]))["results"][0]["matches"] == [rows[1]], "ripgrep uses line offsets")
+        check(bad["is_error"] and "ripgrep" in text(bad["content"]), "invalid regex reports a tool error")
+
+
+def test_search_robustness():
+    root = pathlib.Path(fixture.ws)
+    (root / "quiet.txt").write_text("needle here\n")
+    # PIKACHU_WATCH_VERIFY aborts on any file the watcher didn't report in time, which a busy writer always is.
+    if not os.environ.get("PIKACHU_WATCH_VERIFY"):
+        writer = "end=$((SECONDS+4)); while [ $SECONDS -lt $end ]; do echo tick >> busy.log; done"
+        searches = [["search", {"query": "needle"}] for _ in range(3)]
+        api = run([[["bash", {"command": writer, "wait_ms": 300}]], searches, "done"])
+        for result in api.results()[1:]:
+            check(not result.get("is_error") and "quiet.txt" in text(result["content"]),
+                  "a file being written doesn't fail a search")
+        (root / "busy.log").unlink(missing_ok=True)
+    else:
+        api = run([[["search", {"query": "needle"}]], "done"])
+    search = next(t for t in api.bodies[0]["tools"] if t["name"] == "search")
+    mode = search["input_schema"]["properties"]["mode"]["description"]
+    check(("regex" in mode) == bool(shutil.which("rg")), "regex mode is offered only where ripgrep runs")
 
 
 def test_delivery():
@@ -80,18 +146,49 @@ def test_delivery():
     check("[pikachu verification]" not in text(api.results()[0]["content"]), "feedback switch disables verification notes")
 
 
-def test_coalescing_and_coverage():
+def test_edit_diagnostics():
     calls = [["write_file", {"path": "batch.json", "content": "{"}],
              ["edit_file", {"path": "batch.json", "old_string": "{", "new_string": "{}"}]]
     api = run([calls, "done"])
     results = [text(r["content"]) for r in api.results()]
-    check("[pikachu check]" not in results[0] and "[pikachu check]" not in results[1], "batch checks final version once, and a pass is quiet")
+    check("[pikachu check]" not in results[0] and "invalid JSON" not in results[1],
+          "a file is checked after its last write in a response, not in between")
+    calls = [["write_file", {"path": "still.json", "content": "{"}],
+             ["edit_file", {"path": "still.json", "old_string": "{", "new_string": "["}]]
+    results = [text(r["content"]) for r in run([calls, "done"]).results()]
+    check("[pikachu check]" not in results[0] and "still.json: [pikachu check]" in results[1],
+          "the final version of a file written twice is still checked")
+    api = run([[["write_file", {"path": "bad-a.json", "content": "{"}],
+                ["write_file", {"path": "bad-b.json", "content": "["}]], "done"])
+    first, second = [text(r["content"]) for r in api.results()]
+    check("bad-a.json: [pikachu check]" in first and "bad-b.json" not in first and
+          "bad-b.json: [pikachu check]" in second and "bad-a.json" not in second, "checks stay with their file")
+    code = """const r = await tools.write_file({path:"nested.json",content:"{"});
+              if (r.diagnostics?.includes("invalid JSON")) text("detected");"""
+    api = run([[["exec", {"code": code}]], "done"])
+    output = text(api.results()[0]["content"])
+    check("detected" in output and "nested.json: [pikachu check]" in output,
+          "both the script and the model receive edit diagnostics")
     api = run([[["bash", {"command": "printf '{bad' > shell.json"}]], "done"])
     check("invalid JSON" in text(api.results()[0]["content"]), "shell writes also receive syntax checks")
     api = run([[["write_file", {"path": "first.ts", "content": "const a = 1"}],
                 ["write_file", {"path": "second.ts", "content": "const b = 2"}]], "done"])
     all_results = "\n".join(text(r["content"]) for r in api.results())
-    check("[pikachu check]" not in all_results, "an unsupported language costs no note")
+    check("[pikachu check]" not in all_results and "Syntax check" not in all_results,
+          "an unsupported language costs no note")
+    patch = ("*** Begin Patch\n*** Add File: p1.json\n+{}\n*** Add File: p2.json\n+[\n+1\n+]\n*** End Patch")
+    calls = [["write_file", {"path": "ok.json", "content": "{}\n"}],
+             ["edit_file", {"path": "ok.json", "old_string": "{}", "new_string": "{\"a\": 1}"}],
+             ["apply_patch", {"patch": patch}]]
+    api = run([calls, "done"])
+    wrote, edited, patched = [text(r["content"]) for r in api.results()]
+    check("Wrote 1 line (3 bytes)" in wrote and "Syntax check" not in wrote,
+          "a write reports its line count, and a later write in the response does the check")
+    check("1 replacement at line 1; now 1 line" in edited and "Syntax check passed." in edited,
+          "an edit reports where it landed and that the file still parses")
+    check("p1.json (1 line)" in patched and "p2.json (3 lines)" in patched and
+          "Syntax checks passed: p1.json p2.json" in patched, "a patch confirms each file")
+    check("chain them with exec" in json.dumps(api.bodies[0]), "the prompt says to chain known steps with exec")
 
 
 def test_compaction_and_resume():
@@ -148,7 +245,7 @@ for line in sys.stdin:
 
 def usage_totals():
     rows = [json.loads(line) for line in pathlib.Path(fixture.work, "usage.jsonl").read_text().splitlines()]
-    return {k: rows[-1].get(k, 0) for k in ("full_snapshots", "incremental_snapshots", "watch_fallbacks")}
+    return {k: rows[-1].get(k, 0) for k in ("full_snapshots", "incremental_snapshots", "watch_fallbacks", "parallel_reads")}
 
 
 def test_watcher():
@@ -176,7 +273,7 @@ def test_watcher():
 
 
 GIT = os.environ.get("PIKACHU_TEST_GIT") == "1"
-for test in (test_discovery_and_batches, test_delivery, test_coalescing_and_coverage, test_compaction_and_resume, test_async_and_mcp, test_watcher):
+for test in (test_discovery_and_batches, test_script_batches, test_locations, test_search_robustness, test_delivery, test_edit_diagnostics, test_compaction_and_resume, test_async_and_mcp, test_watcher):
     with tempfile.TemporaryDirectory(prefix="gx_feedback_wire_") as work, ExitStack() as servers:
         fixture.work = os.path.realpath(work)
         fixture.ws = str(pathlib.Path(fixture.work, "ws"))

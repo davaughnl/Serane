@@ -3,6 +3,8 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace ax {
 
@@ -38,6 +40,8 @@ struct CompletionsOptions {
   bool stream_usage = true;
   bool reasoning_effort = false;
   bool reasoning_replay = false;  // replay reasoning_content alongside tool calls, as DeepSeek requires
+  // Effort levels the service names differently, such as {"medium", "high"} where it has no medium.
+  std::vector<std::pair<std::string, std::string>> effort_aliases;
 };
 
 // What an anthropic-messages request may carry. Anthropic's own API takes all of it; other services that

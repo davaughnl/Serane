@@ -195,15 +195,28 @@ std::string Feedback::flush(const std::atomic<bool>* cancel, bool consume_budget
   return consume_budget ? budget_.spend(notes, true) : notes.take(NoteBudget::kChecksAlone, NoteBudget::kBoundedSuffix);
 }
 
-void Feedback::add_checks(NoteSink& notes, const std::atomic<bool>* cancel) {
+std::string Feedback::check_edits(const std::vector<std::string>& paths, const std::atomic<bool>* cancel,
+                                  std::vector<std::string>* passed) {
+  NoteSink notes;
+  const std::set<std::string> edited(paths.begin(), paths.end());
+  add_checks(notes, cancel, &edited, passed);
+  return budget_.spend(notes, true);
+}
+
+void Feedback::add_checks(NoteSink& notes, const std::atomic<bool>* cancel, const std::set<std::string>* only,
+                          std::vector<std::string>* passed) {
   const auto start = std::chrono::steady_clock::now();
   std::string revision;
-  size_t checked = 0, bytes = 0;
-  while (!pending_checks_.empty() && checked < kMaxChecks) {
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  size_t bytes = 0;
+  auto spent = [&] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  };
+  for (auto it = pending_checks_.begin(); it != pending_checks_.end() && batch_checks_ < kMaxChecks;) {
+    if (only && !only->contains(it->first)) { ++it; continue; }
+    const auto elapsed = batch_check_ms_ + spent();
     if (elapsed >= kCheckBudgetMs || (cancel && cancel->load())) break;
-    const auto path = pending_checks_.begin()->first;
-    pending_checks_.erase(pending_checks_.begin());
+    const auto path = it->first;
+    it = pending_checks_.erase(it);
     auto result = checks_.run(path, cwd_, cancel, static_cast<long>(kCheckBudgetMs - elapsed));
     ++metrics_.checks;
     metrics_.elapsed_ms += result.elapsed_ms;
@@ -213,7 +226,8 @@ void Feedback::add_checks(NoteSink& notes, const std::atomic<bool>* cancel) {
     // costs tokens and invites checking by hand. The state summary still has every result.
     const bool failed = result.status == CheckStatus::Failed;
     const bool show = failed ? (failing_.insert(path), true) : result.status == CheckStatus::Passed && failing_.erase(path);
-    if (result.status != CheckStatus::Skipped) ++checked;
+    if (result.status != CheckStatus::Skipped) ++batch_checks_;
+    if (passed && result.status == CheckStatus::Passed && !show) passed->push_back(rel(path));
     if (result.workspace_dependent && revision.empty()) {
       ObservationTimer timer{metrics_.observation_ms};
       revision = snapshot_revision(observer_.current(cancel));
@@ -227,6 +241,8 @@ void Feedback::add_checks(NoteSink& notes, const std::atomic<bool>* cancel) {
       if (bytes > NoteBudget::kCheckNotes) break;
     }
   }
+  batch_check_ms_ += spent();
+  if (only) return;  // report the remaining work once, at the end of the batch
   if (!pending_checks_.empty())
     notes.add(NoteKind::TrackingProblem, "[pikachu check] " + std::to_string(pending_checks_.size()) +
                                              " files still await syntax checks (batch/time budget reached); verification is incomplete.");

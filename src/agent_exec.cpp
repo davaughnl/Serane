@@ -5,6 +5,8 @@
 #include "agent.hpp"
 #include "agent_internal.hpp"
 #include "script.hpp"
+#include "read_batch.hpp"
+#include "tags.hpp"
 #include "task_group.hpp"
 
 namespace ax {
@@ -28,12 +30,13 @@ std::string primary_parameter(const std::string& tool) {
 
 // What a script gets back from a tool: its text, whether it worked, and for commands the exit code or the
 // background process that is still running.
-Value script_result(const std::string& name, const ToolResult& res) {
+Value script_result(const ToolResult& res) {
   std::string text = res.text;
   if (res.content.is_array())
     for (const Value& c : res.content.items()) {
       if (c["type"].as_str() == "text") text += (text.empty() ? "" : "\n") + c["text"].as_str();
-      else text += "\n[pikachu] (an image or other media; exec scripts only get text)";
+      else if (c["type"].as_str() == "image") text += "\n[image: shown to the model with the exec result]";
+      else text += "\n[pikachu] (media that exec scripts can't use)";
     }
   Object out{{"output", text}, {"ok", !res.is_error}};
   if (res.process > 0) out.emplace_back("process", res.process);
@@ -48,12 +51,12 @@ Value exec_tool_definition() {
       {"name", "exec"},
       {"description",
        "Run a JavaScript script (an async function body; top-level await works) that calls your other tools in "
-       "order, to do several dependent steps in one call: write files, then build, then test. Each call is "
+       "order. Promise.all can overlap independent read_file and search calls. Each call is "
        "approved and undoable as if you made it yourself.\n"
        "- tools.<name>(input) returns {output, ok}; bash also gives exit_code, or process if it is still running. "
        "bash, read_file, apply_patch and search also take a plain string: tools.bash(\"npm test\").\n"
-       "- text(...values) adds to what the call returns; only text() output comes back to you, plus a list of the "
-       "calls made. Print what you need to decide the next step, such as a failing command's output.\n"
+       "- text(...values) returns output alongside the call list. Edit diagnostics are included automatically "
+       "and available as result.diagnostics when present. Print only what you need.\n"
        "- store(key, value) and load(key) keep JSON values for later exec calls. exit() ends the script early.\n"
        "- There is no require, fs, network or process: the machine is reached only through tools.\n"
        "Example: const r = await tools.bash(\"npm test\"); text(r.ok ? \"tests pass\" : r.output);"},
@@ -88,7 +91,20 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
     bool failed;
   };
   std::vector<Made> made;
-  int n = 0;
+  std::string script_checks;
+  Array images;  // images the script's calls returned, shown to the model with the result
+  size_t n = 0;
+  ReadBatch reads;
+  auto* outer_batch = run.batch;
+  run.batch = &reads;
+  host.queue_read = [&](const std::string& name, const Value& input, size_t preceding) {
+    if ((name != "read_file" && name != "search") || run.stop || cancel_->load() || send_now() ||
+        !refuse(name, input).empty() || classify(name, input).approval) return false;
+    if (!preceding) return true;
+    if (!reads.schedule(n + preceding + 1, name, input, ToolContext{cfg_.cwd, cancel_})) return false;
+    ++parallel_reads_;
+    return true;
+  };
   host.call = [&](const std::string& tool, const Value& args, std::string& abort) -> Value {
     if (run.stop) {
       abort = "Stopped: the user interrupted or declined an earlier call.";
@@ -101,12 +117,24 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
     const std::string& name = unwrapped ? mcp_name : tool;
     const Value& in = unwrapped ? mcp_input : args;
     fe_->tool_start(sub, name, in);
-    ToolResult res = run_call(sub, name, in, run, SIZE_MAX, {}, true);
+    std::string checks;
+    ToolResult res = run_call(sub, name, in, run, n, {}, &checks);
     ToolResult shown = res;
     shown.text = untagged(std::move(shown.text));
     fe_->tool_end(sub, name, in, shown);
     std::string what = name + " " + tool_summary(name, in).substr(0, 80);
-    Value result = script_result(name, res);
+    Value result = script_result(res);
+    if (res.content.is_array())
+      for (const Value& c : res.content.items())
+        if (c["type"].as_str() == "image") {
+          images.push_back(Value(Object{{"type", "text"}, {"text", "Image from " + what + ":"}}));
+          images.push_back(c);
+        }
+    if (!checks.empty()) {
+      hide_code(checks);
+      script_checks += (script_checks.empty() ? "" : "\n") + checks;
+      result.set("diagnostics", std::move(checks));
+    }
     if (result["exit_code"].is_number() && result["exit_code"].as_num() != 0)
       what += " (exit " + std::to_string(static_cast<int>(result["exit_code"].as_num())) + ")";
     made.push_back({what, res.is_error});
@@ -116,6 +144,7 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   };
 
   ScriptOutcome out = run_script(code, host);
+  run.batch = outer_batch;
   ToolResult res;
   res.text = out.output;
   if (!out.error.empty()) {
@@ -131,6 +160,16 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   }
   if (res.text.empty()) res.text = "(the script printed nothing and made no calls)";
   hide_code(res.text);
+  if (!images.empty()) {
+    // Only the last few images stay in context anyway (see ImageContext), so send no more than that.
+    constexpr size_t kMaxImages = 2;
+    const size_t skip = images.size() > 2 * kMaxImages ? images.size() - 2 * kMaxImages : 0;
+    Array content{Value(Object{{"type", "text"}, {"text", res.text}})};
+    content.insert(content.end(), std::make_move_iterator(images.begin() + static_cast<long>(skip)),
+                   std::make_move_iterator(images.end()));
+    res.content = Value(std::move(content));
+  }
+  if (!script_checks.empty()) append_note(res, tagged(kNoteTag, std::move(script_checks)));
   return res;
 }
 

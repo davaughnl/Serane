@@ -45,6 +45,11 @@ struct ModelInfo {
   bool effort_updates = false;
   // The Responses API takes custom tools, so freeform tools can be written as raw text (OpenAI's GPT-5 on).
   bool custom_tools = false;
+  // The request shape Codex uses for the model (its /models list says use_responses_lite): the tools go first
+  // in the input as an additional_tools item, the model keeps its reasoning from every turn, and calls come
+  // one per response. The model behaves best when asked the way it was tuned.
+  bool responses_lite = false;
+  const char* verbosity = "";  // text.verbosity to ask for; "" leaves it to the API
   int64_t context_window = 0;  // tokens; 0 if unknown
   Price price;
 };

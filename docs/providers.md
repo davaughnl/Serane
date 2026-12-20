@@ -1,7 +1,7 @@
 # Configuring model providers
 
-pikachu has nine built-in provider options: `anthropic`, `chatgpt`, `openai`, `vercel`, `xai`, `opencode`,
-`opencode-go`, `deepseek`, `groq`, and `cerebras`. Provider definitions describe a service; API adapters handle its wire protocol.
+pikachu has eleven built-in provider options: `anthropic`, `chatgpt`, `openai`, `vercel`, `xai`, `opencode`,
+`opencode-go`, `deepseek`, `groq`, `cerebras`, and `lyber`. Provider definitions describe a service; API adapters handle its wire protocol.
 All three adapters use the same agent, tools, approvals, saved conversations, and compaction.
 
 | API value | Request path, appended to `baseUrl` |
@@ -69,6 +69,34 @@ The built-in DeepSeek and Groq definitions use `DEEPSEEK_API_KEY` and `GROQ_API_
 [DeepSeek models](https://api-docs.deepseek.com/quick_start/pricing/) and
 [Groq GPT-OSS](https://console.groq.com/docs/model/openai/gpt-oss-120b).
 
+The built-in Lyber definition uses `LYBER_API_KEY` (a `lyber_prepaid_` key) and `LYBER_BASE_URL`, and speaks Chat
+Completions, Lyber's fully supported API. It defaults to `deepseek-v4.1-flash-1214-abliterated`; the other suggested
+models are `kimi-k31-pro-abliterated` (for verified accounts), `cyberseek-1214`, `qwen4-35b-a3b-abliterated` and
+`ergo-abliterated`. Lyber's models have no `medium` effort, so pikachu sends `medium` as `high` (and `minimal` as
+`low`). Lyber can charge for a request that fails with `request_outcome_unknown`, so pikachu doesn't retry that error.
+See [Lyber's API documentation](https://www.lyber.ai/docs/).
+
+## WebSocket requests
+
+The Responses API can also be used over a WebSocket that stays open for the session (OpenAI's WebSocket mode).
+`openai` and `chatgpt` offer it. It is off by default, because in benchmarks it made no measurable difference to
+speed or tokens over HTTP: turn it on with `--websocket` or `PIKACHU_WEBSOCKET=on` (`--no-websocket` and
+`PIKACHU_WEBSOCKET=off` turn it off; the flag wins over the variable). When a conversation has only grown since the last reply, each request
+sends just the new input items with `previous_response_id`, so the server continues from what it already holds
+instead of reading the whole history again. This shortens the wait before every reply. Anything else (a changed
+model or setting, an undone or compacted conversation, a reconnect, or a reply the server no longer holds) sends
+the whole input, as HTTP does. A connection is replaced before OpenAI's 60-minute limit.
+
+On the ChatGPT plan, the first response of each turn carries a routing token (`x-codex-turn-state`), which pikachu
+sends back with the rest of that turn's requests so they reach the server that holds the conversation. pikachu also
+asks the ChatGPT backend not to send the tool definitions back with every response (`x-codex-exclude: tools`).
+
+If a server refuses the upgrade, pikachu sends that provider's requests over HTTP for the rest of the session. A
+temporary refusal (401, 403, 408, 429 or 5xx) sends only that request over HTTP. A connection that fails or gets no
+answer within 15 seconds sends requests over HTTP for five minutes, then pikachu tries a new WebSocket. Each line of `~/.pikachu/usage.jsonl` records
+`transport`: `http`, `websocket`, or `websocket-incremental`. A configured `openai-responses` provider can offer it
+with `"websocket": true`, for the switch to turn on.
+
 ## Provider fields
 
 | Field | Meaning |
@@ -84,6 +112,7 @@ The built-in DeepSeek and Groq definitions use `DEEPSEEK_API_KEY` and `GROQ_API_
 | `defaultModel` | Configured model ID to select when neither `-m` nor `PIKACHU_MODEL` is supplied |
 | `headers` | Extra HTTP headers, with literal values or exact `$VARIABLE` references |
 | `compat` | Compatibility settings for `openai-completions` or `anthropic-messages`, below |
+| `websocket` | `openai-responses` only: the server takes WebSocket requests, which `--websocket` or `PIKACHU_WEBSOCKET=on` then uses, as described above; defaults to false |
 
 Model objects accept `id`, `contextWindow`, `maxTokens`, `reasoning`, and `images`. Token limits are positive
 integers. `contextWindow` controls automatic compaction; `PIKACHU_CONTEXT_WINDOW` takes precedence. `maxTokens`
