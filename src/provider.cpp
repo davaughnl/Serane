@@ -48,6 +48,12 @@ struct Registry {
        true, {"max_completion_tokens", "system", true, true, false}},
       {"cerebras", "Cerebras", "CEREBRAS_API_KEY", "CEREBRAS_BASE_URL", "https://api.cerebras.ai/v1", "", Api::OpenAICompletions,
        {{"inkling-2-small", 0, 0, true}}, true, {"max_tokens", "system", true, true, false}},
+      // Chat Completions is Lyber's fully supported API (its Responses API is a stateless preview). Its models take
+      // none, low, high, xhigh and max; Ergo always reasons at high, and Kimi's levels aren't documented.
+      {"lyber", "Lyber", "LYBER_API_KEY", "LYBER_BASE_URL", "https://api.lyber.ai/v1", "", Api::OpenAICompletions,
+       {{"deepseek-v4.1-flash-1214-abliterated", 0, 0, true, true}, {"kimi-k31-pro-abliterated"},
+        {"cyberseek-1214", 0, 0, true}, {"qwen4-35b-a3b-abliterated", 0, 0, true, true}, {"ergo-abliterated"}},
+       true, {"max_tokens", "system", true, true, false, {{"minimal", "low"}, {"medium", "high"}}}},
   };
   std::string error;
   std::vector<std::string> builtin_keys;
@@ -55,8 +61,11 @@ struct Registry {
     builtin_keys.push_back("ANTHROPIC_AUTH_TOKEN");
     for (const auto& p : list)
       if (!p.key_env.empty()) builtin_keys.push_back(p.key_env);
-    for (auto& p : list)
+    for (auto& p : list) {
       if (p.id == "anthropic") p.messages.fallbacks = true;  // only Anthropic's own API offers them
+      // OpenAI's own Responses API has a WebSocket mode; the ChatGPT plan signs in to the same API.
+      if (p.id == "openai" || p.id == "chatgpt") p.websocket = true;
+    }
     load_provider_config(list, error);
   }
 };
@@ -173,6 +182,7 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
   cfg.completions = p->completions;
   cfg.messages = p->messages;
   cfg.provider_headers.clear();
+  cfg.websocket = p->api == Api::OpenAIResponses && p->websocket;
   for (const auto& [name, value] : p->headers) {
     const char* from_env = !value.empty() && value[0] == '$' ? env(value.substr(1)) : nullptr;
     if (!value.empty() && value[0] == '$' && !from_env) {

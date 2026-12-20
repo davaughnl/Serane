@@ -153,15 +153,20 @@ bool read_headers(Provider& p, const Value& value, const std::string& where, std
 
 bool read_provider(Provider& p, const Value& entry, bool fresh, const std::string& where, std::string& error) {
   if (!fields(entry, {"name", "api", "baseUrl", "modelsUrl", "apiKeyEnv", "baseUrlEnv", "requiresKey",
-                      "models", "defaultModel", "compat", "headers"}, where, error)) return false;
+                      "models", "defaultModel", "compat", "headers", "websocket"}, where, error)) return false;
   std::string api(api_name(p.api));
   if (entry.find("baseUrl") && !entry.find("modelsUrl")) p.models_url.clear();
   if (!text(entry, "name", p.label, where, error) || !text(entry, "api", api, where, error) ||
       !text(entry, "baseUrl", p.base_url, where, error) || !text(entry, "modelsUrl", p.models_url, where, error) ||
       !text(entry, "apiKeyEnv", p.key_env, where, error) || !text(entry, "baseUrlEnv", p.base_env, where, error) ||
-      !flag(entry, "requiresKey", p.requires_key, where, error)) return false;
+      !flag(entry, "requiresKey", p.requires_key, where, error) || !flag(entry, "websocket", p.websocket, where, error))
+    return false;
   if ((fresh && !entry.find("api")) || !parse_api(api, p.api)) {
     error = where + ".api must be anthropic-messages, openai-responses, or openai-completions";
+    return false;
+  }
+  if (p.websocket && p.api != Api::OpenAIResponses) {
+    error = where + ".websocket is only supported for openai-responses";
     return false;
   }
   if (!url(p.base_url) || (!p.models_url.empty() && !url(p.models_url))) {

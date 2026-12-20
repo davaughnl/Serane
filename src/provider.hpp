@@ -33,6 +33,9 @@ struct Provider {
   CompletionsOptions completions;
   MessagesOptions messages;
   std::map<std::string, std::string> headers;  // literal values or $ENV references
+  // openai-responses only: the API also takes requests over a WebSocket (OpenAI's WebSocket mode), which
+  // pikachu then uses, falling back to HTTP if the upgrade is refused.
+  bool websocket = false;
 };
 
 const std::vector<Provider>& providers();
