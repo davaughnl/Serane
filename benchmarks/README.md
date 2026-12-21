@@ -1,6 +1,7 @@
 # Benchmarks
 
 - [Harness comparison](harnesses/README.md): Pikachu, Codex, Pi, opencode and fx on the same task and model, with raw logs and charts.
+- [GLM-5.3-Flash harness benchmark](glm-5.3-flash/README.md): 24 tasks each across seven harnesses, with per-run results and charts for success rate, time, cost, and tool calls.
 - [Launch numbers](launch-numbers.md): binary size, memory and startup time.
 - Feedback evaluation, below.
 
