@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -38,5 +39,18 @@ struct Reference {
   std::string left_out;  // turns that didn't fit, such as "2-9" ("" if none)
 };
 bool make_reference(const ChatRef& ref, Reference& out, std::string& error);
+
+// One turn as text for the model. Tool calls are only named, unless `output` gives something to add to one.
+std::string turn_text(const Chat::Turn& turn, size_t number,
+                      const std::function<std::string(const Chat::Item&)>& output = {});
+
+// Turns as text for the model: the first one, which says what it's about, and as many of the last as fit.
+struct FittedTurns {
+  std::string head, tail;
+  size_t left_from = 0, left_to = 0;  // the ones left out between them, counted from 0; none if equal
+  std::string left_out() const;       // the same for people, counted from 1: "2-9", or ""
+};
+// Fits `count` turns in about `room` bytes. text(i) is turn i's, counted from 0.
+FittedTurns fit_turns(size_t count, size_t room, const std::function<std::string(size_t)>& text);
 
 }  // namespace ax

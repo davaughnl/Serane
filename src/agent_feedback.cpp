@@ -118,9 +118,7 @@ std::vector<std::string> Agent::deliver(Boundary at) {
   }
   std::string news = process_news(true);
   if (at == Boundary::TurnStart) {
-    if (!undone_.empty())
-      news = "An earlier turn was removed from this conversation, but these tool calls had already run, so their effects "
-             "remain. Check the current state before relying on it:" + undone_ + (news.empty() ? "" : "\n\n") + news;
+    if (!undone_.empty()) news = undone_note() + (news.empty() ? "" : "\n\n") + news;
     undone_.clear();
     if (!resume_note_.empty()) news = resume_note_ + (news.empty() ? "" : "\n\n") + news;
     resume_note_.clear();

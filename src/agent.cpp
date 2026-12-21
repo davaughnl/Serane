@@ -25,6 +25,7 @@
 #include "mcp_catalog.hpp"
 #include "responses.hpp"
 #include "completions.hpp"
+#include "handoff.hpp"
 #include "provider.hpp"
 #include "task_group.hpp"
 #include "term_ui.hpp"
@@ -287,7 +288,8 @@ void Agent::start_saving(const std::string& title) {
   s.provider = cfg_.provider;
   s.model = cfg_.model;
   s.effort = cfg_.effort;
-  s.title = title;
+  s.title = handoff_title_.empty() ? title : handoff_title_;
+  s.handoff = handoff_;
   s.code = code_;
   s.cache_id = session_;
   s.system = system_;
@@ -304,6 +306,22 @@ void Agent::start_saving(const std::string& title) {
 
 void Agent::attach(std::string label, std::string text) {
   attachments_.push_back({std::move(label), std::move(text)});
+}
+
+void Agent::take_over(const Handoff& handoff) {
+  handoff_ = handoff.source;
+  handoff_title_ = handoff.title;
+  attachments_.push_back({handoff.label, handoff.text, true});
+}
+
+std::string Agent::pending_notes() const {
+  return resume_note_ + (resume_note_.empty() || undone_.empty() ? "" : "\n\n") + undone_note();
+}
+
+std::string Agent::undone_note() const {
+  if (undone_.empty()) return "";
+  return "An earlier turn was removed from this conversation, but these tool calls had already run, so their effects "
+         "remain. Check the current state before relying on it:" + undone_;
 }
 
 void Agent::change(size_t at, size_t remove, Array add, Object more) {
@@ -379,6 +397,8 @@ void Agent::clear() {
   cache_base_ = 0;
   undone_.clear();
   attachments_.clear();
+  handoff_ = {};
+  handoff_title_.clear();
   turn_ = TurnStart();
   context_tokens_ = 0;
   compact_at_ = compact_threshold();

@@ -270,16 +270,18 @@ std::string Agent::run_turn(json::Array user_content) {
   const std::vector<std::string> notes = deliver(Boundary::TurnStart);
   // These are only sent once, even if the prompt is undone: they may be why.
   Array attached;
+  std::vector<Attachment> kept;  // except these, if the prompt is rejected
   for (size_t i = attachments_.size(); i-- > 0;) {
     user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, attachments_[i].text)}}));
     attached.insert(attached.begin(), attachments_[i].label);
+    if (attachments_[i].keep) kept.insert(kept.begin(), attachments_[i]);
   }
   attachments_.clear();
   for (size_t i = notes.size(); i-- > 0;)
     user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", notes[i]}}));
-  const bool had_attachments = !attached.empty();
+  const bool had_attachments = attached.size() > kept.size();
   Object more{{"kind", "prompt"}};
-  if (had_attachments) more.emplace_back("attached", Value(std::move(attached)));
+  if (!attached.empty()) more.emplace_back("attached", Value(std::move(attached)));
   Value prompt(Object{{"role", "user"}, {"content", Value(std::move(user_content))}});
   check_settings();  // for the model's catalog entry and the history's effort
   mark_effort(prompt);
@@ -331,8 +333,11 @@ std::string Agent::run_turn(json::Array user_content) {
       if (!answered && !rejected.problem.empty()) {
         // Keeping the prompt could make every later request fail too.
         undo_turn(turn_.undone);
+        const bool again = !kept.empty() && !rejected.too_long;  // too long now is too long next time
         fe_->notice(Frontend::Level::Warn, std::string("Your message was not added to the conversation.") +
-                                               (had_attachments ? " Neither were the chats attached to it." : ""));
+                                               (had_attachments ? " Neither were the chats attached to it." : "") +
+                                               (again ? " The handoff goes with your next one." : ""));
+        if (again) attachments_.insert(attachments_.begin(), kept.begin(), kept.end());
       } else if (new_message && !rejected.problem.empty()) {
         change(messages_.size() - 1, 1, {}, {{"kind", "unsent"}});
         fe_->notice(Frontend::Level::Warn, "Your last message was not added to the conversation.");

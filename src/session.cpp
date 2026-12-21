@@ -30,7 +30,8 @@ using json::Value;
 constexpr int kVersion = 1;
 constexpr size_t kMaxHeader = 64 * 1024;        // the first line
 constexpr size_t kMaxRecord = size_t{1} << 30;  // more than a request can hold
-constexpr size_t kMaxOutput = 600;              // of each tool result, in a Chat
+constexpr size_t kMaxOutput = 600;              // of each tool result, in a Chat: its start
+constexpr size_t kMaxEnd = 2000;                // and its end
 constexpr const char* kExt = ".jsonl";
 constexpr const char* kIncompleteExt = ".incomplete";  // the file is missing records after its last one
 
@@ -220,6 +221,8 @@ void read_header(const Value& r, SessionInfo& info) {
   info.title = r["title"].as_str();
   info.forked_from = r["forked_from"].as_str();
   info.forked_turns = static_cast<int>(std::clamp(r["forked_turns"].as_num(), 0.0, 1e9));
+  info.handoff.id = r["handoff_from"].as_str();
+  info.handoff.turns = static_cast<size_t>(std::clamp(r["handoff_turns"].as_num(), 0.0, 1e9));
 }
 
 // Removes what ax added for the model, and the code that marks it.
@@ -253,7 +256,12 @@ void add_result(const Value& block, const std::string& code, Chat& chat) {
       item->done = true;
       item->failed = block["is_error"].as_bool();
       item->output = text_of(block["content"], code);
-      if (item->output.size() > kMaxOutput) item->output = clip_text(item->output, kMaxOutput) + "…";
+      if (item->output.size() > kMaxOutput) {
+        size_t from = item->output.size() - std::min(item->output.size(), kMaxEnd);
+        while (from < item->output.size() && (static_cast<unsigned char>(item->output[from]) & 0xC0) == 0x80) ++from;
+        item->end = item->output.substr(from);
+        item->output = clip_text(item->output, kMaxOutput) + "…";
+      }
       return;
     }
 }
@@ -313,6 +321,7 @@ void follow(const Value& r, int64_t start, const std::string& code, Chat& chat) 
           input = std::move(tool_input);
         }
         item.text = name + " " + without_notes(tool_summary(name, input), code);
+        item.tool = std::move(name);
         items.push_back(std::move(item));
       } else if (type == "text" && m["role"].as_str() == "assistant") {
         item.text = without_notes(b["text"].as_str(), code);
@@ -407,9 +416,13 @@ bool SessionLog::create(const SavedSession& s, std::string& error) {
   for (char& c : title)
     if (static_cast<unsigned char>(c) < 0x20) c = ' ';
   if (title.size() > 200) title = clip_text(title, 200) + "…";
-  const std::string text = Value(Object{{"type", "session"}, {"version", kVersion}, {"cwd", s.cwd}, {"provider", s.provider},
-                                        {"model", s.model}, {"effort", s.effort}, {"title", title}})
-                               .dump() + "\n" +
+  Value header(Object{{"type", "session"}, {"version", kVersion}, {"cwd", s.cwd}, {"provider", s.provider},
+                      {"model", s.model}, {"effort", s.effort}, {"title", title}});
+  if (!s.handoff.id.empty()) {
+    header.set("handoff_from", s.handoff.id);
+    header.set("handoff_turns", s.handoff.turns);
+  }
+  const std::string text = header.dump() + "\n" +
                            Value(Object{{"type", "setup"}, {"code", s.code}, {"cache_id", s.cache_id}, {"system", s.system},
                                         {"tools", s.tools}})
                                .dump() + "\n";

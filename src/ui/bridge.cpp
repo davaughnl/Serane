@@ -202,7 +202,7 @@ void Bridge::work() {
       handle(input);
       continue;
     }
-    // Looked up each time: /resume and /fork replace the agent, and its rules with it.
+    // Looked up each time: /resume, /fork and /handoff replace the agent, and its rules with it.
     WakeHub* hub = repl_.agent().wakes();
     if (hub && hub->has_fired() && (hub->may_wake() || hub->just_paused())) {
       if (!hub->may_wake()) {
@@ -274,6 +274,8 @@ void Bridge::handle(const std::string& input) {
     s.status();
     if (quit) s.quit();
   });
+  if (const std::string message = repl_.take_message(); !message.empty() && !quit)
+    turn(message, [&] { return repl_.agent().run_user_turn(message); });
 }
 
 void Bridge::turn(const std::string& shown, const std::function<std::string()>& run) {

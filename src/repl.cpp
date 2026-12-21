@@ -30,6 +30,7 @@ const std::vector<CommandInfo>& session_commands() {
       {"/history", "saved conversations from this folder (all: from everywhere)"},
       {"/resume", "switch to another conversation"},
       {"/fork", "a copy of this conversation, or of its first n turns"},
+      {"/handoff", "carry on with another provider: /handoff [provider[:model]] [message]"},
       {"/show", "this conversation, or another one, with turns numbered"},
       {"/attach", "give the model a past conversation with your next message"},
       {"/detach", "take back what /attach added"},
@@ -92,7 +93,8 @@ bool open_session(const Open& what, Config& cfg, std::unique_ptr<SessionLog>& lo
   if (!what.provider.empty()) {
     const Provider* p = find_provider(what.provider);
     if (!p || p->id != info.provider) {
-      error = "session " + what.id + " uses " + info.provider + ", and can't be continued with " + what.provider;
+      error = "session " + what.id + " uses " + info.provider + ", and can't be continued with " + what.provider +
+              "; continue it as it is, then type /handoff " + what.provider;
       return false;
     }
   }
@@ -312,6 +314,7 @@ bool Repl::command(const std::string& input, bool& quit) {
   }
   if (history_command(input)) return true;
   if (settings_command(input)) return true;
+  if (handoff_command(input)) return true;
   if (team_command(input, *agent_, term_)) return true;
   const std::string word = input.substr(0, input.find_first_of(" \t"));
   if (word == "/undo" || word == "/redo" || word == "/restore") {
@@ -370,7 +373,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
   Composer composer(term, is_command);
   fe.set_composer(&composer);
   for (;;) {
-    // Looked up each time: /resume and /fork replace the agent, and its rules with it.
+    // Looked up each time: /resume, /fork and /handoff replace the agent, and its rules with it.
     WakeHub* hub = repl.agent().wakes();
     IdleWait idle;
     if (hub) {
@@ -424,7 +427,9 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
     bool quit = false;
     if (repl.command(input, quit)) {
       if (quit) break;
-      continue;
+      input = repl.take_message();
+      if (input.empty()) continue;
+      term.prompt(input);
     }
     composer.open();
     const std::string stop = repl.agent().run_user_turn(input);

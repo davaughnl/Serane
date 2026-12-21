@@ -26,6 +26,13 @@
 
 namespace ax {
 
+// The conversation that this one carries on with another provider or model (see handoff.hpp).
+struct HandoffSource {
+  static constexpr size_t kAll = static_cast<size_t>(-1);
+  std::string id;       // "" if there is none
+  size_t turns = kAll;  // how many of its turns came over
+};
+
 struct SavedSession {
   std::string cwd, provider, model, effort, title;
   std::string code, cache_id;  // see Agent
@@ -34,6 +41,7 @@ struct SavedSession {
   json::Value feedback;  // bounded verification ledger, independent of message compaction
   std::string undone;  // see Agent
   std::string base_effort;  // what the history's requests are sent with; see Agent
+  HandoffSource handoff;
   int64_t context_tokens = 0;
   int last_process = 0;
   // Part of the conversation is missing from the file, and the model hasn't been told.
@@ -47,6 +55,7 @@ struct SessionInfo {
   std::string id, title, provider, model, cwd;
   std::string forked_from;  // the conversation this one is a copy of, if any
   int forked_turns = 0;     // and how many of its turns it started with
+  HandoffSource handoff;
   std::time_t used = 0;
   long used_ns = 0;  // and nanoseconds
 };
@@ -58,7 +67,9 @@ struct Chat {
     enum Kind { Reply, Call, Summary, Message } kind = Reply;
     std::string text;    // of the reply or message, or the tool and a summary of its input
     std::string id;      // of the call
+    std::string tool;    // that it called
     std::string output;  // the start of its result
+    std::string end;     // and the end, if that isn't all of it
     bool done = false, failed = false;
   };
   struct Turn {

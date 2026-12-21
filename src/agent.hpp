@@ -30,6 +30,7 @@
 
 namespace ax {
 
+struct Handoff;
 class McpManager;
 class McpClient;
 class ReadBatch;
@@ -178,8 +179,15 @@ class Agent {
   void attach(std::string label, std::string text);
   struct Attachment {
     std::string label, text;
+    bool keep = false;  // goes with the next prompt again if the API rejects this one
   };
   std::vector<Attachment>& attachments() { return attachments_; }  // for the next prompt
+  // Carries on a conversation another agent had, which goes with the first prompt (see handoff.hpp). Call it once,
+  // before anything else.
+  void take_over(const Handoff& handoff);
+  const HandoffSource& handoff() const { return handoff_; }
+  // What the model hasn't been told yet, for an agent that replaces this one.
+  std::string pending_notes() const;
   void add_usage(const Usage& u) { totals_ += u; }  // of an agent this one replaces
   // The end of the model's last reply, to remind the user where they were.
   std::string last_reply() const;
@@ -220,6 +228,7 @@ class Agent {
   int fold_requests_ = -1000;  // requests_ at the last fold
   void forget_context();  // after the model loses sight of earlier messages
   void undo_turn(std::string undone);
+  std::string undone_note() const;  // tells the model about undone_, or ""
   // Replaces `remove` messages from `at` with `add`. The history must only change through this
   // and the results of a reply (see run_turn), so that the saved conversation matches.
   // `more` is added to the record (see session.hpp).
@@ -374,6 +383,8 @@ class Agent {
   bool cannot_save_ = false;  // so it isn't tried again, or reported again, in this conversation
   bool resumed_ = false;
   std::vector<Attachment> attachments_;
+  HandoffSource handoff_;        // what this conversation carries on, if anything
+  std::string handoff_title_;    // and its title
   std::string resume_note_;                    // for the next prompt
   std::map<std::string, std::string> broken_;  // saved MCP tools that can't be called now, and why
   std::string session_;  // identifies the conversation to the provider, for caching. Not a secret, unlike code_

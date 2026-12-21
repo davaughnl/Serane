@@ -41,6 +41,8 @@ struct Provider {
 const std::vector<Provider>& providers();
 // By id, or by the aliases codex (chatgpt) and grok (xai). Null if there is no such provider.
 const Provider* find_provider(const std::string& id);
+// The ones that are signed in, or need no key.
+std::vector<const Provider*> ready_providers();
 const ProviderModel* find_provider_model(const std::string& provider, const std::string& model);
 ModelInfo configured_model_info(const std::string& provider, const std::string& model);
 // The output limit to request: `requested`, capped by the configured model's maxTokens, or, without one, by a

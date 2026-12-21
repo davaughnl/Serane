@@ -161,6 +161,13 @@ def main():
               "model and reasoning commands apply to the next request", str(api.bodies[2])[:400])
 
         t.pump(0.5)
+        t.send("/handoff anthropic take it from here\r")
+        until(lambda: len(api.bodies) >= 4, "the request after a handoff", pump=t.pump)
+        text = json.dumps(api.bodies[3]["messages"])
+        check(len(api.bodies[3]["messages"]) == 1 and "You are taking over" in text and "make a file" in text and
+              "take it from here" in text, "/handoff starts a new conversation with an account of this one", text[:900])
+
+        t.pump(0.5)
         t.send("/history\r")  # a command, whose output goes to the screen and not the terminal
         t.pump(0.5)
         t.send("\x1b")  # cancel the conversation picker
@@ -171,7 +178,7 @@ def main():
         check(os.WIFEXITED(t.status) and os.WEXITSTATUS(t.status) == 0, "it exits cleanly", str(t.status))
         tail = t.raw[t.raw.rfind(b"\x1b[?1049l"):]
         check(not t.alt and b"pikachu --session" in tail, "afterwards, it says how to continue", repr(tail[-300:]))
-        check(len(api.bodies) == 3, "commands don't reach the model")
+        check(len(api.bodies) == 4, "commands don't reach the model")
         env = { "PIKACHU_APPROVALS": "ask","PATH": "/usr/bin:/bin", "HOME": home, "ANTHROPIC_API_KEY": "test",
                "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server.server_port}"}
         p = subprocess.run([PIKACHU, "--no-mcp", "-c", "follow up"], cwd=ws, env=env,
@@ -193,9 +200,28 @@ def main():
         plain.send("2")  # default, low, ...
         until(lambda: b"effort set to low" in plain.raw, "plain reasoning selection", pump=plain.pump)
         plain.send("plain prompt\r")
-        until(lambda: len(api.bodies) >= 5, "plain request", pump=plain.pump)
+        until(lambda: len(api.bodies) >= 6, "plain request", pump=plain.pump)
         check(api.bodies[-1]["model"] == "second" and api.bodies[-1]["output_config"]["effort"] == "low",
               "plain terminal picker selections apply", str(api.bodies[-1])[:400])
+        plain.send("/exit\r")
+        until(plain.exited, "plain interface exit", pump=plain.pump)
+
+        with open(os.path.join(home, ".pikachu", "models.json"), "w") as f:
+            json.dump({"providers": {"local": {"name": "Local server", "api": "anthropic-messages", "requiresKey": False,
+                                               "baseUrl": f"http://127.0.0.1:{api.server.server_port}", "models": [{"id": "tiny"}]}}}, f)
+        plain = Terminal(api, ws, home, args=("-p", "anthropic"), plain=True)
+        until(lambda: b"\xe2\x80\xba" in plain.raw, "plain prompt", pump=plain.pump)
+        plain.send("remember this\r")
+        until(lambda: len(api.bodies) >= 7 and b"Made it." in plain.raw, "plain reply", pump=plain.pump)
+        plain.pump(0.3)
+        plain.send("/handoff\r")
+        until(lambda: b"Hand off to" in plain.raw, "handoff picker", pump=plain.pump)
+        plain.send("1")
+        until(lambda: b"Handed off 1 turn" in plain.raw, "the handoff", pump=plain.pump)
+        plain.send("go on\r")
+        until(lambda: len(api.bodies) >= 8, "the request after a handoff", pump=plain.pump)
+        check(api.bodies[7]["model"] == "tiny" and "remember this" in json.dumps(api.bodies[7]["messages"]),
+              "the handoff picker's choice takes over", str(api.bodies[7])[:900])
         plain.send("/exit\r")
         until(plain.exited, "plain interface exit", pump=plain.pump)
 

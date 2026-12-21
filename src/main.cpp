@@ -147,6 +147,8 @@ void usage() {
       "  /undo  /redo      undo the file changes of the last turn, or take that back\n"
       "  /restore [<id>]   list the saved states of this project's files, or go back to one\n"
       "  /fork [<n>]       switch to a copy of this conversation, or of its first n turns\n"
+      "  /handoff [<provider>[:<model>]] [<message>]\n"
+      "                    carry on with another provider or model, which gets an account of this conversation\n"
       "  /attach <chat>    give the model a past conversation with your next message; /detach undoes it");
 }
 

@@ -6,6 +6,7 @@
 #include <memory>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "agent.hpp"
@@ -44,7 +45,7 @@ class Repl {
  public:
   Repl(Term& term, McpManager& mcp, Frontend& fe, std::unique_ptr<Agent> agent);
 
-  // Replaced by /resume and /fork, so don't keep it.
+  // Replaced by /resume, /fork and /handoff, so don't keep it.
   Agent& agent() { return *agent_; }
   Term& term() { return term_; }
   Frontend& frontend() { return *fe_; }
@@ -59,6 +60,8 @@ class Repl {
   bool command(const std::string& input, bool& quit);
   // Adds a past conversation to what goes with the next prompt, and says so.
   bool attach(const Reference& ref, std::string& error);
+  // A message that came with a command, to run as the next prompt ("" if none). Takes it.
+  std::string take_message() { return std::exchange(message_, {}); }
   void print_start();
   void print_continuing(const std::string& title, const std::string& forked_from);
   // Says what ends with the session, and how to continue it.
@@ -68,6 +71,9 @@ class Repl {
   bool history_command(const std::string& input);
   bool settings_command(const std::string& input);
   bool restore_choices();
+  bool handoff_command(const std::string& input);
+  void list_handoffs();
+  void hand_off(const std::string& provider, const std::string& model, const std::string& message);
   void continue_with(const Open& next);
   void warn(const std::string& why);
 
@@ -77,6 +83,7 @@ class Repl {
   std::unique_ptr<Agent> agent_;
   std::vector<SessionInfo> shown_;  // the last list, for its numbers
   std::vector<std::string> shown_models_;
+  std::string message_;  // see take_message()
 };
 
 // The text interface: reads prompts and commands from the terminal until the user quits.

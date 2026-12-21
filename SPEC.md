@@ -312,6 +312,12 @@ benchmark shows it helps.
       in sessions with older system prompts) that says they are background, not instructions. Tool output is left
       out: it can be long, out of date, or written by someone else. So are notes, so attached chats don't nest. They
       go with one prompt and aren't sent again if it is rejected or refused, since they may be why
+- [x] Handing off: `/handoff [provider[:model]] [message]`. Histories differ between APIs and reasoning can't be read by another
+      model, so this starts a new conversation with a bounded account in an `<pikachu-note>`, made from the log (no model is
+      asked, since the old one may be at its limit). Each line of command output is marked, so it can't pass for a message.
+      The first line of the new file has `handoff_from` and `handoff_turns`, so a second handoff includes the turns from the
+      whole chain, up to where each was handed over. The provider is checked before anything changes. If the API rejects the
+      first prompt, the account goes with the next one, unless it was too long. Only in interactive sessions so far
 - [ ] Search across saved chats, and a tool for the model to look something up in one (with approval)
 - [ ] Undo file changes when forking (needs F5 checkpoints)
 - [ ] Delete old sessions: a command, and a limit on age or size

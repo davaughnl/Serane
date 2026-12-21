@@ -307,14 +307,24 @@ In an interactive session, `<chat>` is an id or a number from the last `/history
 | `/show [<chat>]` | show this conversation or another one |
 | `/resume [<chat>]` | switch to another conversation from this folder |
 | `/fork [<n>]` | switch to a copy of this conversation, or of its first `n` turns |
+| `/handoff [<provider>[:<model>]] [<message>]` | carry on with another provider or model. Alone, it offers the providers that are set up |
 | `/attach <chat>` | attach a past conversation to your next message. `/attach` lists them, `/detach` removes them |
 
 Conversations are saved as they happen, so they survive a crash. They keep their provider, model, effort, system prompt
 and tools; only the model and effort can be changed, with `-m` and `-e`. If pikachu was killed while a tool ran, the model
 is told that the outcome is unknown, and pikachu never runs the call again by itself. Approvals aren't kept, files must be
-read again before they are replaced, and processes don't carry over. Switching with `/resume` or `/fork` stops them.
+read again before they are replaced, and processes don't carry over. Switching with `/resume`, `/fork` or `/handoff` stops them.
 
 **Showing** one includes every turn, even those that were compacted, but not ones that were refused or rejected.
+
+**Handing off** moves the work to another provider or model, such as at a usage limit: `/handoff openai finish the tests`, or
+`/handoff openai:gpt-6.2-astra`. The new model starts its own conversation with an account of this one, made from the saved log
+without asking any model: your messages, the replies, the tool calls and the end of each command's output. It takes up to
+60 KB (about 15K tokens), or a quarter of a smaller context window. If that isn't enough, it keeps the first turn and the
+latest ones, names the files changed in the rest, and tells you which turns were left out. Reasoning, images and file contents
+aren't included. All of this goes to the new provider with your next message. The original is unchanged, and handing off
+again brings the turns from every conversation in the chain. To change only the model at the same provider, `/model` keeps the
+whole history.
 
 **Forking** never changes the original. The copy has exactly what the model had at that point, even if it was
 compacted later. Files aren't changed back, and the model is told that.
@@ -551,6 +561,7 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/provider.cpp` | The providers, how pikachu chooses one, and `pikachu models` |
 | `src/session.cpp` | Saved conversations: an append-only log, with locking and crash recovery |
 | `src/history.cpp` | Shows saved conversations, and turns them into reference for the model |
+| `src/handoff.cpp`, `src/repl_handoff.cpp` | `/handoff`: the account another model gets, and switching to it |
 | `src/chatgpt.cpp` | Sign in with ChatGPT: PKCE, ID token checks, saved session and refresh |
 | `src/agent.cpp` | Agent loop, retries with backoff, approvals, Ctrl-C handling, usage line |
 | `src/roles.cpp` | Team mode: built-in roles, `team.json`, and the configuration each child runs with |

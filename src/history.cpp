@@ -31,17 +31,21 @@ std::string shorten(const std::string& s, size_t max) {
   return clip_text(s, max / 2) + "\n[… part left out …]\n" + s.substr(tail);
 }
 
-std::string turn_text(const Chat::Turn& turn, size_t number) {
+}  // namespace
+
+std::string turn_text(const Chat::Turn& turn, size_t number, const std::function<std::string(const Chat::Item&)>& output) {
   std::string out = "\n\n=== Turn " + std::to_string(number) + " ===\nUser: " + shorten(turn.prompt, kMaxPart);
   for (const auto& a : turn.attached) out += "\n[Attached: " + a + "]";
   for (const auto& item : turn.items) {
     if (item.kind == Chat::Item::Message) out += "\nUser: " + shorten(item.text, kMaxPart);
     if (item.kind == Chat::Item::Reply) out += "\nAssistant: " + shorten(item.text, kMaxPart);
     if (item.kind == Chat::Item::Call)
-      out += "\nTool call: " + item.text + (!item.done ? " (no result)" : item.failed ? " (failed)" : "");
+      out += "\nTool call: " + item.text + (!item.done ? " (no result)" : item.failed ? " (failed)" : "") + (output ? output(item) : "");
   }
   return out;
 }
+
+namespace {
 
 std::string range_text(size_t first, size_t last) {
   return first == last ? std::to_string(first) : std::to_string(first) + "-" + std::to_string(last);
@@ -60,6 +64,27 @@ bool read_turns(const ChatRef& ref, Chat& chat, size_t& first, size_t& last, std
 }
 
 }  // namespace
+
+std::string FittedTurns::left_out() const { return left_from < left_to ? range_text(left_from + 1, left_to) : ""; }
+
+FittedTurns fit_turns(size_t count, size_t room, const std::function<std::string(size_t)>& text) {
+  FittedTurns out;
+  if (count == 0) return out;
+  if (count > 1) {
+    out.head = shorten(text(0), room / 4);
+    room -= std::min(room, out.head.size());
+  }
+  size_t from = count - 1;  // the first turn in tail
+  out.tail = shorten(text(from), room - std::min<size_t>(room, 100));
+  while (from > 1) {
+    const std::string more = text(from - 1);
+    if (out.tail.size() + more.size() > room) break;
+    out.tail = more + out.tail;
+    --from;
+  }
+  if (count > 1 && from > 1) out.left_from = 1, out.left_to = from;
+  return out;
+}
 
 bool parse_chat_ref(const std::string& text, const std::vector<SessionInfo>& shown, ChatRef& out, std::string& error) {
   out = {};
@@ -95,6 +120,7 @@ void print_sessions(Term& term, const std::vector<SessionInfo>& sessions, size_t
     term.styled(ansi::dim, date_of(s.used) + "  " + s.id + "  ");
     term.out(s.title);
     if (!s.forked_from.empty()) term.styled(ansi::dim, "  (fork of " + s.forked_from + ")");
+    if (!s.handoff.id.empty()) term.styled(ansi::dim, "  (handed off from " + s.handoff.id + ")");
     if (folders) term.styled(ansi::dim, "  " + s.cwd);
     term.out("\n");
   }
@@ -113,6 +139,8 @@ bool print_chat(Term& term, const ChatRef& ref, std::string& error) {
   term.styled(ansi::dim, info.id + " · " + date_of(info.used) + " · " + info.provider + " · " + info.model + " · " + info.cwd + "\n");
   if (!info.forked_from.empty())
     term.styled(ansi::dim, "fork of " + info.forked_from + ", from after turn " + std::to_string(info.forked_turns) + "\n");
+  if (!info.handoff.id.empty())
+    term.styled(ansi::dim, "handed off from " + info.handoff.id + ", after turn " + std::to_string(info.handoff.turns) + "\n");
   for (size_t i = first; i <= last; ++i) {
     const Chat::Turn& turn = chat.turns[i - 1];
     term.out("\n");
@@ -157,26 +185,14 @@ bool make_reference(const ChatRef& ref, Reference& out, std::string& error) {
              "It may be out of date, so check files before relying on it. Tool output isn't included.";
   if (chat.incomplete && last == chat.turns.size()) out.text += " Its end couldn't be saved.";
 
-  // If it's too long, keep the first turn, which says what it's about, and as many of the last ones as fit.
-  size_t room = kMaxReference - std::min(kMaxReference / 2, out.text.size() + 200);
-  std::string head, tail;
-  if (first < last) {
-    head = shorten(turn_text(chat.turns[first - 1], first), room / 4);
-    room -= std::min(room, head.size());
+  const FittedTurns fitted = fit_turns(last - first + 1, kMaxReference - std::min(kMaxReference / 2, out.text.size() + 200),
+                                       [&](size_t i) { return turn_text(chat.turns[first - 1 + i], first + i); });
+  out.text += fitted.head;
+  if (fitted.left_from < fitted.left_to) {
+    out.left_out = range_text(first + fitted.left_from, first + fitted.left_to - 1);
+    out.text += "\n\n[Turns left out because they don't fit: " + out.left_out + "]";
   }
-  size_t from = last;  // the first turn in tail
-  tail = shorten(turn_text(chat.turns[last - 1], last), room - 100);
-  while (from > first + 1) {
-    const std::string more = turn_text(chat.turns[from - 2], from - 1);
-    if (tail.size() + more.size() > room) break;
-    tail = more + tail;
-    --from;
-  }
-  if (first < last && from > first + 1) {
-    out.left_out = range_text(first + 1, from - 1);
-    head += "\n\n[Turns left out because they don't fit: " + out.left_out + "]";
-  }
-  out.text += head + tail;
+  out.text += fitted.tail;
   return true;
 }
 

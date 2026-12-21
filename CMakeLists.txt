@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(pikachu VERSION 0.2.1 LANGUAGES CXX)
+project(pikachu VERSION 0.2.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -96,6 +96,8 @@ add_library(axcore STATIC
   src/history.cpp
   src/repl.cpp
   src/repl_settings.cpp
+  src/repl_handoff.cpp
+  src/handoff.cpp
   src/choices.cpp
 )
 target_include_directories(axcore PUBLIC src)
@@ -239,6 +241,8 @@ if(Python3_FOUND)
   endif()
   add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
+  add_test(NAME handoff COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/handoff_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(handoff PROPERTIES TIMEOUT 120)
 endif()
 
 option(PIKACHU_SANITIZE "Build with AddressSanitizer + UBSan" OFF)

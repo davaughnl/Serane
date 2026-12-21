@@ -87,6 +87,13 @@ const Provider* find_provider(const std::string& id) {
   return nullptr;
 }
 
+std::vector<const Provider*> ready_providers() {
+  std::vector<const Provider*> out;
+  for (const Provider& p : providers())
+    if (!p.requires_key || signed_in(p)) out.push_back(&p);
+  return out;
+}
+
 const ProviderModel* find_provider_model(const std::string& provider, const std::string& model) {
   const Provider* p = find_provider(provider);
   if (p)
