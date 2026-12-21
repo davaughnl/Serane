@@ -36,11 +36,33 @@ header{position:sticky;top:0;z-index:3;background:color-mix(in srgb,var(--paper)
 [data-theme=dark] .tile>rect:first-child{fill:#1d1d1b}
 .links{display:flex;gap:26px;margin-right:14px;font-size:14px;color:var(--body)}
 .links a:hover{color:var(--ink)}
-.pill{display:inline-flex;align-items:center;height:30px;padding:0 14px;border-radius:999px;font-size:13.5px;font-weight:500;margin-left:8px;background:var(--ink);color:var(--paper)}
-.pill:hover{background:color-mix(in srgb,var(--ink) 84%,var(--paper))}
+.star-button{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 13px;margin-left:8px;border:1px solid var(--rule);border-radius:999px;font-size:13.5px;font-weight:500;font-variant-numeric:tabular-nums}
+.star-button span{min-width:26px}
+.star-button:hover{border-color:var(--ink)}
+.icon.github{width:17px;height:17px;fill:currentColor;stroke:none}
+.star-button:hover .icon.star{fill:var(--accent);stroke:var(--accent)}
 #menu,.sun,[data-theme=dark] .moon,.check,.copied .copy{display:none}
 [data-theme=dark] .sun,.copied .check{display:block}
 kbd{font:inherit;font-size:11px;color:var(--muted)}
+
+/* Hero */
+.hero{position:relative;padding-top:46px}
+.star-note{position:absolute;top:10px;right:36px;display:flex;align-items:flex-end;gap:9px;font:500 12px/1 var(--mono);color:var(--body)}
+.star-note span{transform:translateY(4px)}
+.star-note svg{width:58px;height:auto}
+.stage{position:relative;display:flex;justify-content:center;padding:62px 0 54px}
+.bars{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.hero-text{position:relative;width:min(620px,100%);text-align:center}
+.hero h1{font-size:clamp(34px,5.4vw,58px);font-weight:500;line-height:1.08;letter-spacing:-.04em;text-wrap:balance}
+.actions{display:flex;flex-wrap:wrap;justify-content:center;gap:12px;margin:28px 0 22px}
+.install,.cta{display:inline-flex;align-items:center;height:44px;border-radius:8px}
+.install{gap:10px;padding:0 7px 0 16px;background:var(--soft);border:1px solid var(--rule);font-size:13.5px}
+.install code{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.install code::before{content:"$ ";color:var(--body)}
+.cta{gap:9px;padding:0 18px;background:#ffcb1f;color:#1a1a19;font-weight:500}
+.cta:hover{background:#ffd85a}
+.hero p{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px 12px;font-size:14px;color:var(--body)}
+.hero p i{width:4px;height:4px;background:currentColor}
 
 /* Sidebar */
 .docs{display:grid;grid-template-columns:210px minmax(0,680px);gap:clamp(32px,6vw,88px);padding:44px 0 110px}
@@ -63,11 +85,17 @@ nav section a:hover,nav a[aria-current],.tree a.active{color:var(--ink)}
 /* Article */
 article{min-width:0;overflow-wrap:anywhere}
 .intro{padding-bottom:0}
-.intro h1{margin-bottom:26px}
-.intro-mark{display:block;width:min(340px,100%);height:auto}
-.intro-mark path:last-child{fill:var(--ink)}
+.intro>p{margin-top:0;font-size:16.5px}
+.bench{margin-top:40px}
+.bench table{width:100%;margin:22px 0 14px;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.bench th,.bench td{padding:9px 0;border-bottom:1px solid var(--line);font-weight:400;text-align:right;color:var(--body)}
+.bench th:first-child{text-align:left}
+.bench thead th{font-size:14px;color:var(--muted);border-color:var(--rule)}
+.bench td{width:26%}
+.bench .best{font-weight:500;color:var(--ink)}
+article .fine{font-size:13.5px;line-height:1.6}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .page{margin-top:44px;padding-top:44px;border-top:1px solid var(--line)}
-.intro + .page{margin-top:24px;padding-top:24px}
 .crumb{display:flex;align-items:center;gap:8px;font-size:11.5px;letter-spacing:.02em;color:var(--muted);margin-bottom:12px;text-transform:lowercase}
 .crumb i,.note::before,dialog form i{width:7px;height:7px;background:var(--accent);flex:none}
 article h2{font-size:28px;font-weight:500;letter-spacing:-.03em;line-height:1.25;text-wrap:balance}
@@ -110,13 +138,29 @@ dialog input::placeholder{color:var(--muted)}
 #results a:hover,#results a:focus{background:var(--soft)}
 
 @media(max-width:860px){
-  .links,.side,.bar .pill{display:none}
+  .links,.side{display:none}
   #menu{display:inline-flex}
   .drawer{position:absolute;top:100%;left:0;right:0;background:var(--paper);border-bottom:1px solid var(--line);max-height:calc(100dvh - 54px);overflow:auto;padding:18px 4% 26px;box-shadow:0 24px 30px -20px #0002}
   .docs{display:block;max-width:680px;padding-top:32px}
+  .star-note{right:72px}
 }
 @media(max-width:560px){
   .wrap{width:90%}
+  .hero{padding-top:48px}
+  .star-note svg{width:48px}
+  .stage{padding:48px 0 38px}
+  .actions{margin:24px 0 20px}
+  .install,.cta{width:min(100%,282px)}
+  .cta{justify-content:center}
+  .install{max-width:100%;padding-left:12px;gap:6px;font-size:12px}
+  .hero p{flex-direction:column}
+  .hero p i{display:none}
   pre{font-size:11.5px;padding:12px}
   footer .wrap{flex-direction:column;justify-content:center;padding:22px 0}
+}
+@media(max-width:480px){
+  .bars{mask-image:linear-gradient(#000,#0002 12%,#0002 33%,#0009 60%,#0004)}
+}
+@media(max-width:359px){
+  .nav-mark{display:none}
 }

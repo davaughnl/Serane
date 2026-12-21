@@ -2,6 +2,7 @@ const cli = "Command line";
 const sdk = "Node.js SDK";
 const intro = "Getting started";
 
+export const brew = "brew install govijr/tap/pikachu";
 export const build = `cmake -S . -B build
 cmake --build build -j
 export PATH="$PWD/build:$PATH"
@@ -35,8 +36,11 @@ export const pages = [
     ["Before you start", "Use a trusted project. Model requests can include code, tool output and instructions from your workspace. Approval rules are not a sandbox.",
       "Start with [installation](installation), then choose a [model provider](providers)."]],
   [intro, "installation", "Installation",
-    "Build the native executable from this checkout. Both the CLI and the SDK need it.",
-    ["Prerequisites", "On macOS or Linux, install CMake 3.20 or newer, a C++20 compiler and the libcurl development files. The default build fetches QuickJS for the `exec` tool."],
+    "Install the native executable with Homebrew or build it from source. Both the CLI and the SDK need it.",
+    ["Homebrew", "On macOS 13 or newer, or on Linux:", ["Shell", `${brew}
+pikachu --help`],
+      "This installs a prebuilt release, so you can skip the build steps below. Next, configure a [provider](providers)."],
+    ["Prerequisites", "To build from source on macOS or Linux, install CMake 3.20 or newer, a C++20 compiler and the libcurl development files. The default build fetches QuickJS for the `exec` tool."],
     ["Build from source", "From the repository root:", ["Shell", build],
       "The PATH change lasts for this shell. For a build without QuickJS, add `-DPIKACHU_EXEC=OFF` to the configure command. Without AXTUI the CLI uses its text interface."],
     ["Install locally", "Optional: install to your home directory and add `~/.local/bin` to your shell’s PATH.", ["Shell", "cmake --install build --prefix ~/.local --strip"],

@@ -1,5 +1,5 @@
-import { Fragment, useState } from "react";
-import { Icon } from "./icons.jsx";
+import { Fragment } from "react";
+import { CopyButton } from "./copy.jsx";
 
 export const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 // Every page is a section of one document, so heading IDs are scoped by page.
@@ -19,22 +19,7 @@ function Highlight({ source }) {
 }
 
 function Listing({ lang, source }) {
-  const [copied, setCopied] = useState(false);
-  async function copy(event) {
-    const code = event.currentTarget.closest(".listing").querySelector("code");
-    try {
-      await navigator.clipboard.writeText(source);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(code);
-      const selection = getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-  }
-  return <div className="listing"><div>{lang}<button className={`copyBtn ${copied ? "copied" : ""}`} aria-label="Copy code" onClick={copy}><Icon name="copy"/><Icon name="check"/></button></div><pre><code><Highlight source={source}/></code></pre></div>;
+  return <div className="listing"><div>{lang}<CopyButton source={source} label="Copy code"/></div><pre><code><Highlight source={source}/></code></pre></div>;
 }
 
 export function Block({ block }) {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { pages } from "../pages.js";
+import { StarButton } from "./github.jsx";
 import { Icon } from "./icons.jsx";
 import { sectionId } from "./content.jsx";
 import { LogoTile, PixelMark, palette } from "./pixel.jsx";
@@ -51,7 +52,7 @@ export function Header({ onTheme, onSearch }) {
     <nav className="links"><Links/></nav>
     <button id="search" aria-label="Search docs" onClick={search}><Icon name="search"/></button>
     <button id="theme" aria-label="Switch theme" onClick={onTheme}><Icon name="moon"/><Icon name="sun"/></button>
-    <a className="pill primary" href="#installation">Get started</a>
+    <StarButton/>
     <button id="menu" aria-label="Navigation" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="menu"/></button>
   </div><nav className="drawer" hidden={!open}><SearchBox onSearch={search}/><DocNav/></nav></header>;
 }
