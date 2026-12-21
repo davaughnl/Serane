@@ -1,0 +1,396 @@
+{
+  "complete": true,
+  "expected_per_harness": 24,
+  "totals": {
+    "Pi": {
+      "median_success_s": 45.026,
+      "timed_successes": 17,
+      "median_attempt_s": 170.636,
+      "usd_per_attempt": 0.0281345825,
+      "usd_per_success": 0.037512776666666664,
+      "attempts": 24,
+      "graded": 24,
+      "solved": 18,
+      "tool_calls": 297,
+      "tool_ok": 282,
+      "usd": 0.67522998,
+      "attempts_with_token_usage": 23,
+      "median_verifier_s": 0.063,
+      "median_common_success_s": 43.4405
+    },
+    "Codex": {
+      "median_success_s": 46.339,
+      "timed_successes": 16,
+      "median_attempt_s": 84.632,
+      "usd_per_attempt": 0.029917916249999996,
+      "usd_per_success": 0.044876874374999993,
+      "attempts": 24,
+      "graded": 24,
+      "solved": 16,
+      "tool_calls": 321,
+      "tool_ok": 283,
+      "usd": 0.7180299899999999,
+      "attempts_with_token_usage": 24,
+      "median_verifier_s": 0.062,
+      "median_common_success_s": 46.339
+    },
+    "OpenCode": {
+      "median_success_s": 49.428,
+      "timed_successes": 17,
+      "median_attempt_s": 93.82900000000001,
+      "usd_per_attempt": 0.04350448416666666,
+      "usd_per_success": 0.05495303263157894,
+      "attempts": 24,
+      "graded": 24,
+      "solved": 19,
+      "tool_calls": 431,
+      "tool_ok": 393,
+      "usd": 1.04410762,
+      "attempts_with_token_usage": 24,
+      "median_verifier_s": 0.0625,
+      "median_common_success_s": 33.992
+    },
+    "Freehand": {
+      "median_success_s": 47.018,
+      "timed_successes": 17,
+      "median_attempt_s": 160.0,
+      "usd_per_attempt": 0.028006735,
+      "usd_per_success": 0.03537692842105263,
+      "attempts": 24,
+      "graded": 24,
+      "solved": 19,
+      "tool_calls": 249,
+      "tool_ok": 249,
+      "usd": 0.67216164,
+      "attempts_with_token_usage": 24,
+      "median_verifier_s": 0.0655,
+      "median_common_success_s": 38.691
+    },
+    "Claude Code": {
+      "median_success_s": 59.965,
+      "timed_successes": 19,
+      "median_attempt_s": 84.612,
+      "usd_per_attempt": 0.04085518083333333,
+      "usd_per_success": 0.049026217,
+      "attempts": 24,
+      "graded": 24,
+      "solved": 20,
+      "tool_calls": 439,
+      "tool_ok": 394,
+      "usd": 0.98052434,
+      "attempts_with_token_usage": 24,
+      "median_verifier_s": 0.061,
+      "median_common_success_s": 31.8515
+    },
+    "Pikachu": {
+      "median_success_s": 32.072,
+      "timed_successes": 16,
+      "median_attempt_s": 112.363,
+      "usd_per_attempt": 0.02326613333333333,
+      "usd_per_success": 0.031021511111111108,
+      "attempts": 24,
+      "graded": 24,
+      "solved": 18,
+      "tool_calls": 298,
+      "tool_ok": 278,
+      "usd": 0.5583872,
+      "attempts_with_token_usage": 24,
+      "median_verifier_s": 0.063,
+      "median_common_success_s": 32.072
+    },
+    "Oh My Pi": {
+      "median_success_s": 44.7625,
+      "timed_successes": 18,
+      "median_attempt_s": 97.828,
+      "usd_per_attempt": 0.02929714333333333,
+      "usd_per_success": 0.03906285777777777,
+      "attempts": 24,
+      "graded": 24,
+      "solved": 18,
+      "tool_calls": 312,
+      "tool_ok": 293,
+      "usd": 0.7031314399999999,
+      "attempts_with_token_usage": 24,
+      "median_verifier_s": 0.0635,
+      "median_common_success_s": 25.591500000000003
+    }
+  },
+  "comparable_tasks": ["cancel-async-tasks", "cattrs-partial-structuring-recovery", "config_fix", "constraints-scheduling", "csv2json", "dedupe_emails", "diffu", "expr_eval", "fizzbuzz", "formula", "logparse", "lru_ttl", "mdtable", "median_fix", "ontology-kg-querying", "rate_fix", "refactor_statsapp", "rename_refactor", "session-window-debug", "sound-change-cascade", "todo_feature", "tomlkit-toml-table-converters", "wal-recovery-ordering", "wordfreq"],
+  "shared_completed_successes": ["config_fix", "constraints-scheduling", "csv2json", "dedupe_emails", "expr_eval", "fizzbuzz", "formula", "logparse", "lru_ttl", "mdtable", "median_fix", "rate_fix", "refactor_statsapp", "rename_refactor", "todo_feature", "wordfreq"],
+  "paired_timings": {
+    "Pi": {
+      "tasks": 17,
+      "previous_median_s": 37,
+      "new_median_s": 45.026,
+      "median_delta_s": -5.199999999999999
+    },
+    "Codex": {
+      "tasks": 16,
+      "previous_median_s": 33.0,
+      "new_median_s": 46.339,
+      "median_delta_s": 2.4894999999999996
+    },
+    "OpenCode": {
+      "tasks": 16,
+      "previous_median_s": 29.0,
+      "new_median_s": 33.992,
+      "median_delta_s": -3.5725
+    },
+    "Freehand": {
+      "tasks": 17,
+      "previous_median_s": 60,
+      "new_median_s": 47.018,
+      "median_delta_s": -0.2839999999999998
+    }
+  },
+  "suites": {
+    "Local inicial": {
+      "Pi": [
+        {"harness": "pi", "task": "config_fix", "exit_code": 0, "wall_s": 8.792, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 6881, "output": 354, "reasoning": 50, "cacheRead": 0, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00120915},
+        {"harness": "pi", "task": "csv2json", "exit_code": 0, "wall_s": 11.028, "verify_wall_s": 0.039, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 7367, "output": 576, "reasoning": 124, "cacheRead": 0, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00139305},
+        {"harness": "pi", "task": "dedupe_emails", "exit_code": 0, "wall_s": 11.279, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 9005, "output": 507, "reasoning": 156, "cacheRead": 0, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00160425},
+        {"harness": "pi", "task": "fizzbuzz", "exit_code": 0, "wall_s": 8.8, "verify_wall_s": 0.059, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 2, "tool_failures": 0, "tokens": {"input": 5060, "output": 427, "reasoning": 88, "cacheRead": 0, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0009725000000000001},
+        {"harness": "pi", "task": "logparse", "exit_code": 0, "wall_s": 8.821, "verify_wall_s": 0.043, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 7522, "output": 366, "reasoning": 53, "cacheRead": 0, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0013113},
+        {"harness": "pi", "task": "median_fix", "exit_code": 0, "wall_s": 45.026, "verify_wall_s": 0.052, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 10963, "output": 2992, "reasoning": 2215, "cacheRead": 1344, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00318077},
+        {"harness": "pi", "task": "rename_refactor", "exit_code": 0, "wall_s": 8.905, "verify_wall_s": 0.061, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 7692, "output": 359, "reasoning": 53, "cacheRead": 0, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0013333},
+        {"harness": "pi", "task": "wordfreq", "exit_code": 0, "wall_s": 13.186, "verify_wall_s": 0.065, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 7864, "output": 615, "reasoning": 105, "cacheRead": 1344, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0015274199999999998}
+      ],
+      "Codex": [
+        {"harness": "codex", "task": "config_fix", "exit_code": 0, "wall_s": 8.236, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 30100, "cached": 19712, "output": 409, "reasoning": 128}, "finished": true}, "usd": 0.00235406},
+        {"harness": "codex", "task": "csv2json", "exit_code": 0, "wall_s": 41.006, "verify_wall_s": 0.039, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 6, "tool_failures": 0, "tokens": {"input": 75669, "cached": 62912, "output": 2319, "reasoning": 1540}, "finished": true}, "usd": 0.00496041},
+        {"harness": "codex", "task": "dedupe_emails", "exit_code": 0, "wall_s": 12.422, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 51812, "cached": 41024, "output": 344, "reasoning": 5}, "finished": true}, "usd": 0.00302092},
+        {"harness": "codex", "task": "fizzbuzz", "exit_code": 0, "wall_s": 9.341, "verify_wall_s": 0.06, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 1, "tokens": {"input": 30619, "cached": 20096, "output": 674, "reasoning": 166}, "finished": true}, "usd": 0.00251833},
+        {"harness": "codex", "task": "logparse", "exit_code": 0, "wall_s": 20.844, "verify_wall_s": 0.037, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 8, "tool_failures": 0, "tokens": {"input": 53266, "cached": 40576, "output": 1112, "reasoning": 365}, "finished": true}, "usd": 0.00367678},
+        {"harness": "codex", "task": "median_fix", "exit_code": 0, "wall_s": 51.672, "verify_wall_s": 0.052, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 68691, "cached": 55872, "output": 2578, "reasoning": 1670}, "finished": true}, "usd": 0.00488801},
+        {"harness": "codex", "task": "rename_refactor", "exit_code": 0, "wall_s": 15.558, "verify_wall_s": 0.044, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 5, "tool_failures": 0, "tokens": {"input": 51508, "cached": 39424, "output": 750, "reasoning": 260}, "finished": true}, "usd": 0.00337032},
+        {"harness": "codex", "task": "wordfreq", "exit_code": 0, "wall_s": 13.608, "verify_wall_s": 0.064, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 7, "tool_failures": 0, "tokens": {"input": 51915, "cached": 39616, "output": 957, "reasoning": 538}, "finished": true}, "usd": 0.0035118299999999996}
+      ],
+      "OpenCode": [
+        {"harness": "opencode", "task": "config_fix", "exit_code": 0, "wall_s": 7.81, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 10687, "output": 101, "reasoning": 266, "cacheRead": 9344, "cacheWrite": 0}}, "usd": 0.0020668699999999997},
+        {"harness": "opencode", "task": "csv2json", "exit_code": 0, "wall_s": 18.556, "verify_wall_s": 0.039, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 5757, "output": 480, "reasoning": 478, "cacheRead": 15296, "cacheWrite": 0}}, "usd": 0.00180143},
+        {"harness": "opencode", "task": "dedupe_emails", "exit_code": 0, "wall_s": 11.568, "verify_wall_s": 0.039, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 1323, "output": 332, "reasoning": 376, "cacheRead": 24064, "cacheWrite": 0}}, "usd": 0.00127437},
+        {"harness": "opencode", "task": "fizzbuzz", "exit_code": 0, "wall_s": 9.394, "verify_wall_s": 0.061, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 10022, "output": 205, "reasoning": 188, "cacheRead": 14976, "cacheWrite": 0}}, "usd": 0.00214908},
+        {"harness": "opencode", "task": "logparse", "exit_code": 0, "wall_s": 14.78, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 6, "tool_failures": 0, "tokens": {"input": 10380, "output": 457, "reasoning": 421, "cacheRead": 27136, "cacheWrite": 0}}, "usd": 0.00281008},
+        {"harness": "opencode", "task": "median_fix", "exit_code": 0, "wall_s": 9.586, "verify_wall_s": 0.051, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 1460, "output": 238, "reasoning": 248, "cacheRead": 19008, "cacheWrite": 0}}, "usd": 0.00103224},
+        {"harness": "opencode", "task": "rename_refactor", "exit_code": 0, "wall_s": 16.4, "verify_wall_s": 0.044, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 10, "tool_failures": 0, "tokens": {"input": 7019, "output": 411, "reasoning": 326, "cacheRead": 25024, "cacheWrite": 0}}, "usd": 0.00217207},
+        {"harness": "opencode", "task": "wordfreq", "exit_code": 0, "wall_s": 15.269, "verify_wall_s": 0.064, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 2407, "output": 455, "reasoning": 725, "cacheRead": 24192, "cacheWrite": 0}}, "usd": 0.0016768100000000001}
+      ],
+      "Freehand": [
+        {"harness": "freehand", "task": "config_fix", "exit_code": 0, "wall_s": 6.716, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 2, "tool_failures": 0, "tokens": {"input": 3523, "cached": 0, "output": 338}, "finished": true}, "usd": 0.00069745},
+        {"harness": "freehand", "task": "csv2json", "exit_code": 0, "wall_s": 15.327, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 6033, "cached": 0, "output": 797}, "finished": true}, "usd": 0.0013034499999999998},
+        {"harness": "freehand", "task": "dedupe_emails", "exit_code": 0, "wall_s": 12.638, "verify_wall_s": 0.067, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 2, "tool_failures": 0, "tokens": {"input": 4142, "cached": 0, "output": 786}, "finished": true}, "usd": 0.0010143},
+        {"harness": "freehand", "task": "fizzbuzz", "exit_code": 0, "wall_s": 7.416, "verify_wall_s": 0.06, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 2, "tool_failures": 0, "tokens": {"input": 3729, "cached": 0, "output": 396}, "finished": true}, "usd": 0.00075735},
+        {"harness": "freehand", "task": "logparse", "exit_code": 0, "wall_s": 30.364, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 8, "tool_failures": 0, "tokens": {"input": 21541, "cached": 0, "output": 1642}, "finished": true}, "usd": 0.00405215},
+        {"harness": "freehand", "task": "median_fix", "exit_code": 0, "wall_s": 11.457, "verify_wall_s": 0.051, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 2, "tool_failures": 0, "tokens": {"input": 4267, "cached": 0, "output": 676}, "finished": true}, "usd": 0.0009780499999999998},
+        {"harness": "freehand", "task": "rename_refactor", "exit_code": 0, "wall_s": 8.01, "verify_wall_s": 0.043, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 2, "tool_failures": 0, "tokens": {"input": 4089, "cached": 0, "output": 389}, "finished": true}, "usd": 0.00080785},
+        {"harness": "freehand", "task": "wordfreq", "exit_code": 0, "wall_s": 17.344, "verify_wall_s": 0.064, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 6499, "cached": 0, "output": 1038}, "finished": true}, "usd": 0.00149385}
+      ],
+      "Claude Code": [
+        {"harness": "claude", "task": "config_fix", "exit_code": 0, "wall_s": 10.278, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 6007, "cached": 0, "output": 509}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00115555},
+        {"harness": "claude", "task": "csv2json", "exit_code": 0, "wall_s": 8.254, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 2, "tool_failures": 0, "tokens": {"input": 4323, "cached": 1152, "output": 436}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00072821},
+        {"harness": "claude", "task": "dedupe_emails", "exit_code": 0, "wall_s": 19.225, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 6, "tool_failures": 0, "tokens": {"input": 12197, "cached": 0, "output": 1058}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00235855},
+        {"harness": "claude", "task": "fizzbuzz", "exit_code": 0, "wall_s": 5.804, "verify_wall_s": 0.059, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 1, "tool_failures": 0, "tokens": {"input": 2597, "cached": 0, "output": 372}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00057555},
+        {"harness": "claude", "task": "logparse", "exit_code": 0, "wall_s": 25.484, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 8238, "cached": 0, "output": 540}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.0015057},
+        {"harness": "claude", "task": "median_fix", "exit_code": 0, "wall_s": 12.079, "verify_wall_s": 0.052, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 6989, "cached": 0, "output": 965}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00153085},
+        {"harness": "claude", "task": "rename_refactor", "exit_code": 0, "wall_s": 8.17, "verify_wall_s": 0.044, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 8, "tool_failures": 0, "tokens": {"input": 8468, "cached": 0, "output": 481}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.0015107},
+        {"harness": "claude", "task": "wordfreq", "exit_code": 0, "wall_s": 11.77, "verify_wall_s": 0.063, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 5, "tool_failures": 0, "tokens": {"input": 7797, "cached": 0, "output": 758}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.0015485499999999999}
+      ],
+      "Pikachu": [
+        {"harness": "pikachu", "task": "config_fix", "exit_code": 0, "wall_s": 8.544, "verify_wall_s": 0.04, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 13811, "cached": 0, "output": 268, "reasoning": 105}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00220565},
+        {"harness": "pikachu", "task": "csv2json", "exit_code": 0, "wall_s": 11.156, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 14527, "cached": 0, "output": 496, "reasoning": 144}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.0024270499999999996},
+        {"harness": "pikachu", "task": "dedupe_emails", "exit_code": 0, "wall_s": 10.022, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 14760, "cached": 0, "output": 434, "reasoning": 159}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.002431},
+        {"harness": "pikachu", "task": "fizzbuzz", "exit_code": 0, "wall_s": 7.278, "verify_wall_s": 0.06, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 14001, "cached": 0, "output": 271, "reasoning": 26}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.0022356500000000005},
+        {"harness": "pikachu", "task": "logparse", "exit_code": 0, "wall_s": 11.988, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 14711, "cached": 0, "output": 443, "reasoning": 117}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00242815},
+        {"harness": "pikachu", "task": "median_fix", "exit_code": 0, "wall_s": 8.609, "verify_wall_s": 0.051, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 14276, "cached": 0, "output": 373, "reasoning": 32}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.0023279},
+        {"harness": "pikachu", "task": "rename_refactor", "exit_code": 0, "wall_s": 7.024, "verify_wall_s": 0.043, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 14150, "cached": 0, "output": 229, "reasoning": 54}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.002237},
+        {"harness": "pikachu", "task": "wordfreq", "exit_code": 0, "wall_s": 22.94, "verify_wall_s": 0.066, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 18731, "cached": 0, "output": 1050, "reasoning": 605}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.0033346499999999998}
+      ],
+      "Oh My Pi": [
+        {"harness": "omp", "task": "config_fix", "exit_code": 0, "wall_s": 14.333, "verify_wall_s": 0.05, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 9794, "output": 183, "reasoning": 11, "cacheRead": 28416, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0024130799999999997},
+        {"harness": "omp", "task": "csv2json", "exit_code": 0, "wall_s": 17.373, "verify_wall_s": 0.048, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 10430, "output": 570, "reasoning": 280, "cacheRead": 38976, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00301878},
+        {"harness": "omp", "task": "dedupe_emails", "exit_code": 0, "wall_s": 15.793, "verify_wall_s": 0.039, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 10794, "output": 1000, "reasoning": 835, "cacheRead": 29632, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00300806},
+        {"harness": "omp", "task": "fizzbuzz", "exit_code": 0, "wall_s": 6.37, "verify_wall_s": 0.063, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 2, "tool_failures": 0, "tokens": {"input": 9871, "output": 278, "reasoning": 129, "cacheRead": 18944, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0021879699999999996},
+        {"harness": "omp", "task": "logparse", "exit_code": 0, "wall_s": 14.402, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 10536, "output": 585, "reasoning": 202, "cacheRead": 29440, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0027561},
+        {"harness": "omp", "task": "median_fix", "exit_code": 0, "wall_s": 10.098, "verify_wall_s": 0.053, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 10169, "output": 551, "reasoning": 272, "cacheRead": 29056, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0026725300000000002},
+        {"harness": "omp", "task": "rename_refactor", "exit_code": 0, "wall_s": 12.901, "verify_wall_s": 0.044, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 7, "tool_failures": 1, "tokens": {"input": 10405, "output": 481, "reasoning": 111, "cacheRead": 38784, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00296477},
+        {"harness": "omp", "task": "wordfreq", "exit_code": 0, "wall_s": 13.244, "verify_wall_s": 0.064, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local inicial", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 17101, "output": 772, "reasoning": 243, "cacheRead": 22016, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0036116300000000002}
+      ]
+    },
+    "Local difícil": {
+      "Pi": [
+        {"harness": "pi", "task": "diffu", "exit_code": 0, "wall_s": 1118.263, "verify_wall_s": 0.043, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 22, "tool_failures": 0, "tokens": {"input": 79028, "output": 66987, "reasoning": 53134, "cacheRead": 1160064, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.08014962},
+        {"harness": "pi", "task": "expr_eval", "exit_code": 0, "wall_s": 213.772, "verify_wall_s": 0.259, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 6, "tool_failures": 1, "tokens": {"input": 18578, "output": 11030, "reasoning": 6183, "cacheRead": 43072, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00959386},
+        {"harness": "pi", "task": "formula", "exit_code": 0, "wall_s": 225.447, "verify_wall_s": 0.039, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 8, "tool_failures": 2, "tokens": {"input": 21943, "output": 15345, "reasoning": 10591, "cacheRead": 91904, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.013721069999999998},
+        {"harness": "pi", "task": "lru_ttl", "exit_code": 0, "wall_s": 251.972, "verify_wall_s": 0.036, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 18, "tool_failures": 1, "tokens": {"input": 23915, "output": 16498, "reasoning": 9825, "cacheRead": 270720, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.01995785},
+        {"harness": "pi", "task": "mdtable", "exit_code": 0, "wall_s": 263.125, "verify_wall_s": 0.043, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 7, "tool_failures": 0, "tokens": {"input": 22437, "output": 16224, "reasoning": 14044, "cacheRead": 79104, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.013850669999999999},
+        {"harness": "pi", "task": "rate_fix", "exit_code": 0, "wall_s": 41.855, "verify_wall_s": 0.035, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 5, "tool_failures": 1, "tokens": {"input": 10825, "output": 2662, "reasoning": 739, "cacheRead": 8320, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00320435},
+        {"harness": "pi", "task": "refactor_statsapp", "exit_code": 0, "wall_s": 127.5, "verify_wall_s": 0.081, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 17, "tool_failures": 0, "tokens": {"input": 28322, "output": 8585, "reasoning": 5344, "cacheRead": 43648, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00985024},
+        {"harness": "pi", "task": "todo_feature", "exit_code": 0, "wall_s": 96.388, "verify_wall_s": 0.264, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 9, "tool_failures": 1, "tokens": {"input": 24937, "output": 6493, "reasoning": 3974, "cacheRead": 25344, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00774737}
+      ],
+      "Codex": [
+        {"harness": "codex", "task": "diffu", "exit_code": 124, "wall_s": 1200.021, "verify_wall_s": 0.024, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Local difícil", "metrics": {"tool_calls": 1, "tool_failures": 0, "tokens": {"input": 10122, "cached": 8576, "output": 62, "reasoning": 10}, "finished": false}, "usd": 0.00052018},
+        {"harness": "codex", "task": "expr_eval", "exit_code": 0, "wall_s": 97.091, "verify_wall_s": 0.26, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 61, "tool_failures": 21, "tokens": {"input": 215787, "cached": 193024, "output": 10102, "reasoning": 5163}, "finished": true}, "usd": 0.014256169999999999},
+        {"harness": "codex", "task": "formula", "exit_code": 0, "wall_s": 86.375, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 75957, "cached": 46272, "output": 8675, "reasoning": 5995}, "finished": true}, "usd": 0.010178409999999999},
+        {"harness": "codex", "task": "lru_ttl", "exit_code": 0, "wall_s": 218.936, "verify_wall_s": 0.035, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 8, "tool_failures": 1, "tokens": {"input": 248658, "cached": 222464, "output": 15006, "reasoning": 7460}, "finished": true}, "usd": 0.01810602},
+        {"harness": "codex", "task": "mdtable", "exit_code": 0, "wall_s": 59.177, "verify_wall_s": 0.042, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 6, "tool_failures": 1, "tokens": {"input": 88518, "cached": 73472, "output": 3670, "reasoning": 2055}, "finished": true}, "usd": 0.006296059999999999},
+        {"harness": "codex", "task": "rate_fix", "exit_code": 0, "wall_s": 75.169, "verify_wall_s": 0.04, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 13, "tool_failures": 5, "tokens": {"input": 173154, "cached": 153792, "output": 7829, "reasoning": 4203}, "finished": true}, "usd": 0.01143256},
+        {"harness": "codex", "task": "refactor_statsapp", "exit_code": 0, "wall_s": 39.604, "verify_wall_s": 0.082, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 24, "tool_failures": 0, "tokens": {"input": 87261, "cached": 70592, "output": 3940, "reasoning": 2071}, "finished": true}, "usd": 0.0065881099999999995},
+        {"harness": "codex", "task": "todo_feature", "exit_code": 0, "wall_s": 298.848, "verify_wall_s": 0.272, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 11, "tool_failures": 1, "tokens": {"input": 353571, "cached": 307264, "output": 21150, "reasoning": 11243}, "finished": true}, "usd": 0.02673897}
+      ],
+      "OpenCode": [
+        {"harness": "opencode", "task": "diffu", "exit_code": 124, "wall_s": 1200.029, "verify_wall_s": 0.051, "timeout_reached": true, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 38, "tool_failures": 5, "tokens": {"input": 107414, "output": 11847, "reasoning": 48386, "cacheRead": 1689408, "cacheWrite": 0}}, "usd": 0.09691084},
+        {"harness": "opencode", "task": "expr_eval", "exit_code": 0, "wall_s": 126.608, "verify_wall_s": 0.308, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 9, "tool_failures": 0, "tokens": {"input": 36458, "output": 3605, "reasoning": 9599, "cacheRead": 87040, "cacheWrite": 0}}, "usd": 0.0146819},
+        {"harness": "opencode", "task": "formula", "exit_code": 0, "wall_s": 278.585, "verify_wall_s": 0.039, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 7, "tool_failures": 0, "tokens": {"input": 30731, "output": 2981, "reasoning": 17105, "cacheRead": 76928, "cacheWrite": 0}}, "usd": 0.01696049},
+        {"harness": "opencode", "task": "lru_ttl", "exit_code": 0, "wall_s": 127.016, "verify_wall_s": 0.037, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 16, "tool_failures": 7, "tokens": {"input": 32370, "output": 3321, "reasoning": 5181, "cacheRead": 147776, "cacheWrite": 0}}, "usd": 0.01353978},
+        {"harness": "opencode", "task": "mdtable", "exit_code": 0, "wall_s": 63.871, "verify_wall_s": 0.04, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 7, "tool_failures": 0, "tokens": {"input": 22630, "output": 1320, "reasoning": 2787, "cacheRead": 27968, "cacheWrite": 0}}, "usd": 0.006287040000000001},
+        {"harness": "opencode", "task": "rate_fix", "exit_code": 0, "wall_s": 51.294, "verify_wall_s": 0.036, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 9, "tool_failures": 4, "tokens": {"input": 24051, "output": 3157, "reasoning": 2694, "cacheRead": 37824, "cacheWrite": 0}}, "usd": 0.00766787},
+        {"harness": "opencode", "task": "refactor_statsapp", "exit_code": 0, "wall_s": 123.787, "verify_wall_s": 0.088, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 18, "tool_failures": 0, "tokens": {"input": 14475, "output": 1755, "reasoning": 6004, "cacheRead": 75712, "cacheWrite": 0}}, "usd": 0.00832211},
+        {"harness": "opencode", "task": "todo_feature", "exit_code": 0, "wall_s": 49.428, "verify_wall_s": 0.272, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 9, "tool_failures": 0, "tokens": {"input": 32178, "output": 1859, "reasoning": 3346, "cacheRead": 36928, "cacheWrite": 0}}, "usd": 0.00853704}
+      ],
+      "Freehand": [
+        {"harness": "freehand", "task": "diffu", "exit_code": 0, "wall_s": 952.217, "verify_wall_s": 0.043, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 11, "tool_failures": 0, "tokens": {"input": 595761, "cached": 520000, "output": 66689}, "finished": true}, "usd": 0.06030865},
+        {"harness": "freehand", "task": "expr_eval", "exit_code": 0, "wall_s": 638.255, "verify_wall_s": 0.266, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 18, "tool_failures": 0, "tokens": {"input": 397471, "cached": 352128, "output": 31975}, "finished": true}, "usd": 0.03335279},
+        {"harness": "freehand", "task": "formula", "exit_code": 0, "wall_s": 378.252, "verify_wall_s": 0.043, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 5, "tool_failures": 0, "tokens": {"input": 106765, "cached": 75264, "output": 25846}, "finished": true}, "usd": 0.01990607},
+        {"harness": "freehand", "task": "lru_ttl", "exit_code": 0, "wall_s": 188.721, "verify_wall_s": 0.037, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 7, "tool_failures": 0, "tokens": {"input": 85380, "cached": 65856, "output": 14267}, "finished": true}, "usd": 0.01203778},
+        {"harness": "freehand", "task": "mdtable", "exit_code": 0, "wall_s": 76.76, "verify_wall_s": 0.039, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 21845, "cached": 11840, "output": 5268}, "finished": true}, "usd": 0.0044899499999999995},
+        {"harness": "freehand", "task": "rate_fix", "exit_code": 0, "wall_s": 175.742, "verify_wall_s": 0.037, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 8, "tool_failures": 0, "tokens": {"input": 85014, "cached": 54976, "output": 13144}, "finished": true}, "usd": 0.012726979999999999},
+        {"harness": "freehand", "task": "refactor_statsapp", "exit_code": 0, "wall_s": 47.018, "verify_wall_s": 0.075, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 5, "tool_failures": 0, "tokens": {"input": 19627, "cached": 4416, "output": 3204}, "finished": true}, "usd": 0.00401613},
+        {"harness": "freehand", "task": "todo_feature", "exit_code": 0, "wall_s": 130.046, "verify_wall_s": 0.289, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 7, "tool_failures": 0, "tokens": {"input": 55559, "cached": 38784, "output": 8571}, "finished": true}, "usd": 0.00796527}
+      ],
+      "Claude Code": [
+        {"harness": "claude", "task": "diffu", "exit_code": 0, "wall_s": 415.574, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 16, "tool_failures": 1, "tokens": {"input": 512641, "cached": 461056, "output": 39617}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.04137793},
+        {"harness": "claude", "task": "expr_eval", "exit_code": 0, "wall_s": 59.965, "verify_wall_s": 0.262, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 5, "tool_failures": 0, "tokens": {"input": 24181, "cached": 13440, "output": 5797}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00491285},
+        {"harness": "claude", "task": "formula", "exit_code": 0, "wall_s": 123.064, "verify_wall_s": 0.039, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 6, "tool_failures": 2, "tokens": {"input": 70179, "cached": 54976, "output": 12724}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.010291729999999999},
+        {"harness": "claude", "task": "lru_ttl", "exit_code": 0, "wall_s": 90.041, "verify_wall_s": 0.036, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 10, "tool_failures": 4, "tokens": {"input": 78258, "cached": 52480, "output": 9166}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.010024100000000001},
+        {"harness": "claude", "task": "mdtable", "exit_code": 0, "wall_s": 72.339, "verify_wall_s": 0.041, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 6, "tool_failures": 0, "tokens": {"input": 35888, "cached": 17344, "output": 7301}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00695242},
+        {"harness": "claude", "task": "rate_fix", "exit_code": 0, "wall_s": 92.49, "verify_wall_s": 0.035, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 11, "tool_failures": 3, "tokens": {"input": 58617, "cached": 35072, "output": 6018}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00759291},
+        {"harness": "claude", "task": "refactor_statsapp", "exit_code": 0, "wall_s": 171.938, "verify_wall_s": 0.073, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 14, "tool_failures": 0, "tokens": {"input": 107570, "cached": 83200, "output": 16468}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.014385499999999999},
+        {"harness": "claude", "task": "todo_feature", "exit_code": 0, "wall_s": 79.183, "verify_wall_s": 0.27, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 17, "tool_failures": 0, "tokens": {"input": 83675, "cached": 58432, "output": 7685}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00938191}
+      ],
+      "Pikachu": [
+        {"harness": "pikachu", "task": "diffu", "exit_code": 124, "wall_s": 1200.018, "verify_wall_s": 0.023, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Local difícil", "metrics": {"tool_calls": 14, "tool_failures": 4, "tokens": {"input": 697756, "cached": 613056, "output": 67647, "reasoning": 61285}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.06492018},
+        {"harness": "pikachu", "task": "expr_eval", "exit_code": 0, "wall_s": 149.995, "verify_wall_s": 0.257, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 44163, "cached": 24000, "output": 9112, "reasoning": 6657}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.008300450000000001},
+        {"harness": "pikachu", "task": "formula", "exit_code": 0, "wall_s": 421.429, "verify_wall_s": 0.038, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 5, "tool_failures": 0, "tokens": {"input": 119921, "cached": 83392, "output": 25200, "reasoning": 21702}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.02058111},
+        {"harness": "pikachu", "task": "lru_ttl", "exit_code": 0, "wall_s": 216.603, "verify_wall_s": 0.035, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 7, "tool_failures": 3, "tokens": {"input": 81170, "cached": 49216, "output": 13325, "reasoning": 8893}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.01293208},
+        {"harness": "pikachu", "task": "mdtable", "exit_code": 0, "wall_s": 122.649, "verify_wall_s": 0.039, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 6, "tool_failures": 0, "tokens": {"input": 57458, "cached": 38976, "output": 6770, "reasoning": 5367}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00732658},
+        {"harness": "pikachu", "task": "rate_fix", "exit_code": 0, "wall_s": 41.204, "verify_wall_s": 0.035, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 5, "tool_failures": 0, "tokens": {"input": 22207, "cached": 8832, "output": 2376, "reasoning": 831}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00345921},
+        {"harness": "pikachu", "task": "refactor_statsapp", "exit_code": 0, "wall_s": 74.645, "verify_wall_s": 0.073, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 5, "tool_failures": 0, "tokens": {"input": 35227, "cached": 11456, "output": 4210, "reasoning": 2758}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00601433},
+        {"harness": "pikachu", "task": "todo_feature", "exit_code": 0, "wall_s": 102.077, "verify_wall_s": 0.263, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 8, "tool_failures": 1, "tokens": {"input": 52209, "cached": 32512, "output": 5910, "reasoning": 3534}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00688491}
+      ],
+      "Oh My Pi": [
+        {"harness": "omp", "task": "diffu", "exit_code": 124, "wall_s": 1200.086, "verify_wall_s": 0.036, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Local difícil", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 664, "output": 62, "reasoning": 16, "cacheRead": 19008, "cacheWrite": 0}, "finished": false, "session_recovered": false}, "usd": 0.00070084},
+        {"harness": "omp", "task": "expr_eval", "exit_code": 0, "wall_s": 55.715, "verify_wall_s": 0.261, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 7, "tool_failures": 0, "tokens": {"input": 16142, "output": 5093, "reasoning": 3636, "cacheRead": 63616, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00687628},
+        {"harness": "omp", "task": "formula", "exit_code": 0, "wall_s": 226.644, "verify_wall_s": 0.061, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 6, "tool_failures": 1, "tokens": {"input": 52962, "output": 13241, "reasoning": 8914, "cacheRead": 53376, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.01616608},
+        {"harness": "omp", "task": "lru_ttl", "exit_code": 0, "wall_s": 156.596, "verify_wall_s": 0.055, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 5, "tool_failures": 0, "tokens": {"input": 34468, "output": 15371, "reasoning": 11647, "cacheRead": 34112, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.013879059999999999},
+        {"harness": "omp", "task": "mdtable", "exit_code": 0, "wall_s": 33.81, "verify_wall_s": 0.049, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 12218, "output": 2441, "reasoning": 1585, "cacheRead": 41600, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0043012},
+        {"harness": "omp", "task": "rate_fix", "exit_code": 0, "wall_s": 66.702, "verify_wall_s": 0.048, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 6, "tool_failures": 2, "tokens": {"input": 6469, "output": 6343, "reasoning": 2415, "cacheRead": 66368, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00613289},
+        {"harness": "omp", "task": "refactor_statsapp", "exit_code": 0, "wall_s": 265.359, "verify_wall_s": 0.079, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 11, "tool_failures": 0, "tokens": {"input": 35752, "output": 15056, "reasoning": 12935, "cacheRead": 104320, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.0160204},
+        {"harness": "omp", "task": "todo_feature", "exit_code": 0, "wall_s": 81.982, "verify_wall_s": 0.3, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Local difícil", "metrics": {"tool_calls": 6, "tool_failures": 0, "tokens": {"input": 27746, "output": 4827, "reasoning": 4132, "cacheRead": 64256, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00850308}
+      ]
+    },
+    "Terminal-Bench 4.1": {
+      "Pi": [
+        {"harness": "pi", "task": "ontology-kg-querying", "exit_code": 124, "wall_s": 1200.019, "verify_wall_s": 17.292, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 40, "tool_failures": 1, "tokens": {"input": 301652, "output": 76709, "reasoning": 64350, "cacheRead": 3447232, "cacheWrite": 0}, "finished": false, "session_recovered": false}, "usd": 0.18701925999999996},
+        {"harness": "pi", "task": "session-window-debug", "exit_code": 0, "wall_s": 756.119, "verify_wall_s": 5.023, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 34, "tool_failures": 4, "tokens": {"input": 77193, "output": 48557, "reasoning": 33184, "cacheRead": 1026560, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.06665425},
+        {"harness": "pi", "task": "sound-change-cascade", "exit_code": 124, "wall_s": 1200.025, "verify_wall_s": 3.659, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 11, "tool_failures": 0, "tokens": {"input": 84446, "output": 60783, "reasoning": 58560, "cacheRead": 142720, "cacheWrite": 0}, "finished": false, "session_recovered": false}, "usd": 0.04733999999999999},
+        {"harness": "pi", "task": "wal-recovery-ordering", "exit_code": 0, "wall_s": 827.823, "verify_wall_s": 59.496, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 29, "tool_failures": 1, "tokens": {"input": 81346, "output": 55825, "reasoning": 39389, "cacheRead": 752384, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.06268592}
+      ],
+      "Codex": [
+        {"harness": "codex", "task": "ontology-kg-querying", "exit_code": 0, "wall_s": 558.623, "verify_wall_s": 17.583, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 29, "tool_failures": 0, "tokens": {"input": 3790726, "cached": 3576192, "output": 59445, "reasoning": 43107}, "finished": true}, "usd": 0.16918835999999998},
+        {"harness": "codex", "task": "session-window-debug", "exit_code": 0, "wall_s": 449.673, "verify_wall_s": 5.397, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 13, "tool_failures": 2, "tokens": {"input": 655077, "cached": 588864, "output": 49368, "reasoning": 31502}, "finished": true}, "usd": 0.052281869999999994},
+        {"harness": "codex", "task": "sound-change-cascade", "exit_code": 124, "wall_s": 1200.024, "verify_wall_s": 5.288, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 10, "tool_failures": 2, "tokens": {"input": 292419, "cached": 199552, "output": 93620, "reasoning": 89868}, "finished": false}, "usd": 0.06672660999999999},
+        {"harness": "codex", "task": "wal-recovery-ordering", "exit_code": 0, "wall_s": 369.918, "verify_wall_s": 61.061, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 30, "tool_failures": 0, "tokens": {"input": 780718, "cached": 712768, "output": 40475, "reasoning": 26226}, "finished": true}, "usd": 0.05181304}
+      ],
+      "OpenCode": [
+        {"harness": "opencode", "task": "ontology-kg-querying", "exit_code": 0, "wall_s": 1190.891, "verify_wall_s": 16.385, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 68, "tool_failures": 4, "tokens": {"input": 228514, "output": 20052, "reasoning": 62157, "cacheRead": 9007296, "cacheWrite": 0}}, "usd": 0.34560048},
+        {"harness": "opencode", "task": "session-window-debug", "exit_code": 0, "wall_s": 328.392, "verify_wall_s": 5.017, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 24, "tool_failures": 1, "tokens": {"input": 90535, "output": 7635, "reasoning": 25945, "cacheRead": 505600, "cacheWrite": 0}}, "usd": 0.04553825},
+        {"harness": "opencode", "task": "sound-change-cascade", "exit_code": 124, "wall_s": 1200.026, "verify_wall_s": 3.551, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 20, "tool_failures": 1, "tokens": {"input": 163112, "output": 3738, "reasoning": 89578, "cacheRead": 928064, "cacheWrite": 0}}, "usd": 0.09896672000000001},
+        {"harness": "opencode", "task": "wal-recovery-ordering", "exit_code": 0, "wall_s": 578.762, "verify_wall_s": 67.315, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 59, "tool_failures": 3, "tokens": {"input": 121717, "output": 12319, "reasoning": 31195, "cacheRead": 1310592, "cacheWrite": 0}}, "usd": 0.07933231}
+      ],
+      "Freehand": [
+        {"harness": "freehand", "task": "ontology-kg-querying", "exit_code": 124, "wall_s": 1200.022, "verify_wall_s": 16.446, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 33, "tool_failures": 0, "tokens": {"input": 3751672, "cached": 3556352, "output": 79651}, "finished": false}, "usd": 0.17581406},
+        {"harness": "freehand", "task": "session-window-debug", "exit_code": 0, "wall_s": 662.29, "verify_wall_s": 5.468, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 18, "tool_failures": 0, "tokens": {"input": 529224, "cached": 462592, "output": 44272}, "finished": true}, "usd": 0.046008560000000004},
+        {"harness": "freehand", "task": "sound-change-cascade", "exit_code": 124, "wall_s": 1200.021, "verify_wall_s": 4.214, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 6, "tool_failures": 0, "tokens": {"input": 96329, "cached": 55232, "output": 37599}, "finished": false}, "usd": 0.02662101},
+        {"harness": "freehand", "task": "wal-recovery-ordering", "exit_code": 0, "wall_s": 1196.601, "verify_wall_s": 92.37, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 21, "tool_failures": 0, "tokens": {"input": 1003245, "cached": 913280, "output": 67524}, "finished": true}, "usd": 0.07465515}
+      ],
+      "Claude Code": [
+        {"harness": "claude", "task": "ontology-kg-querying", "exit_code": 124, "wall_s": 1200.018, "verify_wall_s": 4.648, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 23, "tool_failures": 0, "tokens": {"input": 1407830, "cached": 1189952, "output": 67815}, "finished": false, "models_seen": ["glm-5.3-flash"]}, "usd": 0.10228776},
+        {"harness": "claude", "task": "session-window-debug", "exit_code": 0, "wall_s": 854.786, "verify_wall_s": 5.193, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 55, "tool_failures": 14, "tokens": {"input": 2847653, "cached": 2709440, "output": 77632}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.14083115000000002},
+        {"harness": "claude", "task": "sound-change-cascade", "exit_code": 124, "wall_s": 1200.022, "verify_wall_s": 3.174, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 21, "tool_failures": 0, "tokens": {"input": 949784, "cached": 831872, "output": 113867}, "finished": false, "models_seen": ["glm-5.3-flash"]}, "usd": 0.09957646},
+        {"harness": "claude", "task": "wal-recovery-ordering", "exit_code": 0, "wall_s": 340.54, "verify_wall_s": 56.694, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 28, "tool_failures": 0, "tokens": {"input": 372391, "cached": 308544, "output": 32004}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.03483537}
+      ],
+      "Pikachu": [
+        {"harness": "pikachu", "task": "ontology-kg-querying", "exit_code": 124, "wall_s": 1200.019, "verify_wall_s": 16.043, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 63, "tool_failures": 0, "tokens": {"input": 2010244, "cached": 1835840, "output": 66616, "reasoning": 52422}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.1145438},
+        {"harness": "pikachu", "task": "session-window-debug", "exit_code": 124, "wall_s": 1200.019, "verify_wall_s": 4.884, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 9, "tool_failures": 0, "tokens": {"input": 7321, "cached": 0, "output": 212, "reasoning": 17}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.0012041499999999998},
+        {"harness": "pikachu", "task": "sound-change-cascade", "exit_code": 124, "wall_s": 1200.021, "verify_wall_s": 3.142, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 6, "tool_failures": 0, "tokens": {"input": 73636, "cached": 42368, "output": 46374, "reasoning": 44073}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.02914824},
+        {"harness": "pikachu", "task": "wal-recovery-ordering", "exit_code": 0, "wall_s": 800.065, "verify_wall_s": 56.186, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 32, "tool_failures": 1, "tokens": {"input": 923674, "cached": 783104, "output": 45953, "reasoning": 30750}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.06755512}
+      ],
+      "Oh My Pi": [
+        {"harness": "omp", "task": "ontology-kg-querying", "exit_code": 124, "wall_s": 1200.038, "verify_wall_s": 16.918, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 67, "tool_failures": 3, "tokens": {"input": 189749, "output": 67841, "reasoning": 57288, "cacheRead": 5501120, "cacheWrite": 0}, "finished": false, "session_recovered": false}, "usd": 0.22741645},
+        {"harness": "omp", "task": "session-window-debug", "exit_code": 0, "wall_s": 407.918, "verify_wall_s": 8.404, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 16, "tool_failures": 1, "tokens": {"input": 107683, "output": 33972, "reasoning": 28876, "cacheRead": 198272, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.03908661},
+        {"harness": "omp", "task": "sound-change-cascade", "exit_code": 124, "wall_s": 1200.02, "verify_wall_s": 3.442, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 7, "tool_failures": 0, "tokens": {"input": 36537, "output": 50123, "reasoning": 49485, "cacheRead": 34176, "cacheWrite": 0}, "finished": false, "session_recovered": false}, "usd": 0.03156733},
+        {"harness": "omp", "task": "wal-recovery-ordering", "exit_code": 0, "wall_s": 250.14, "verify_wall_s": 60.178, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Terminal-Bench 4.1", "metrics": {"tool_calls": 13, "tool_failures": 0, "tokens": {"input": 52130, "output": 25371, "reasoning": 18423, "cacheRead": 249600, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.027993}
+      ]
+    },
+    "Harness Hub · TB 2.1": {
+      "Pi": [
+        {"harness": "pi", "task": "cancel-async-tasks", "exit_code": 124, "wall_s": 900.02, "verify_wall_s": 1.983, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 0, "tool_failures": 0, "tokens": {"input": 0, "output": 0, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0}, "finished": false, "session_recovered": false}, "usd": 0.0},
+        {"harness": "pi", "task": "constraints-scheduling", "exit_code": 0, "wall_s": 85.758, "verify_wall_s": 0.779, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 6, "tool_failures": 0, "tokens": {"input": 21289, "output": 5436, "reasoning": 2873, "cacheRead": 6656, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.00611103}
+      ],
+      "Codex": [
+        {"harness": "codex", "task": "cancel-async-tasks", "exit_code": 0, "wall_s": 279.769, "verify_wall_s": 12.898, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 12, "tool_failures": 2, "tokens": {"input": 345214, "cached": 301568, "output": 21758, "reasoning": 14928}, "finished": true}, "usd": 0.02647294},
+        {"harness": "codex", "task": "constraints-scheduling", "exit_code": 0, "wall_s": 82.889, "verify_wall_s": 0.597, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 4, "tool_failures": 0, "tokens": {"input": 65962, "cached": 49920, "output": 4395, "reasoning": 2199}, "finished": true}, "usd": 0.0061014}
+      ],
+      "OpenCode": [
+        {"harness": "opencode", "task": "cancel-async-tasks", "exit_code": 0, "wall_s": 516.725, "verify_wall_s": 13.988, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 26, "tool_failures": 6, "tokens": {"input": 73953, "output": 5790, "reasoning": 35216, "cacheRead": 684352, "cacheWrite": 0}}, "usd": 0.052126509999999994},
+        {"harness": "opencode", "task": "constraints-scheduling", "exit_code": 0, "wall_s": 51.393, "verify_wall_s": 0.649, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 7, "tool_failures": 0, "tokens": {"input": 31860, "output": 2969, "reasoning": 1831, "cacheRead": 23104, "cacheWrite": 0}}, "usd": 0.00787212}
+      ],
+      "Freehand": [
+        {"harness": "freehand", "task": "cancel-async-tasks", "exit_code": 124, "wall_s": 900.027, "verify_wall_s": 13.899, "timeout_reached": true, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 3, "tool_failures": 0, "tokens": {"input": 81669, "cached": 39296, "output": 45897}, "finished": false}, "usd": 0.03048333},
+        {"harness": "freehand", "task": "constraints-scheduling", "exit_code": 0, "wall_s": 144.258, "verify_wall_s": 0.611, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 9, "tool_failures": 0, "tokens": {"input": 61091, "cached": 36224, "output": 9459}, "finished": true}, "usd": 0.009546269999999999}
+      ],
+      "Claude Code": [
+        {"harness": "claude", "task": "cancel-async-tasks", "exit_code": 0, "wall_s": 571.566, "verify_wall_s": 18.503, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 18, "tool_failures": 8, "tokens": {"input": 136662, "cached": 104128, "output": 47788}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.03189794},
+        {"harness": "claude", "task": "constraints-scheduling", "exit_code": 0, "wall_s": 38.219, "verify_wall_s": 0.63, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 6, "tool_failures": 0, "tokens": {"input": 18375, "cached": 11264, "output": 3952}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.00338057}
+      ],
+      "Pikachu": [
+        {"harness": "pikachu", "task": "cancel-async-tasks", "exit_code": 124, "wall_s": 900.02, "verify_wall_s": 13.902, "timeout_reached": true, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 7, "tool_failures": 1, "tokens": {"input": 100366, "cached": 46656, "output": 46899, "reasoning": 43473}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.03290568},
+        {"harness": "pikachu", "task": "constraints-scheduling", "exit_code": 0, "wall_s": 57.151, "verify_wall_s": 0.603, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 5, "tool_failures": 0, "tokens": {"input": 27165, "cached": 5952, "output": 3595, "reasoning": 1600}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.005158009999999999}
+      ],
+      "Oh My Pi": [
+        {"harness": "omp", "task": "cancel-async-tasks", "exit_code": 0, "wall_s": 411.643, "verify_wall_s": 14.242, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 12, "tool_failures": 1, "tokens": {"input": 56683, "output": 36008, "reasoning": 32091, "cacheRead": 385984, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.03808597},
+        {"harness": "omp", "task": "constraints-scheduling", "exit_code": 0, "wall_s": 113.674, "verify_wall_s": 0.641, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · TB 2.1", "metrics": {"tool_calls": 14, "tool_failures": 2, "tokens": {"input": 22332, "output": 10584, "reasoning": 5606, "cacheRead": 196608, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.014540039999999999}
+      ]
+    },
+    "Harness Hub · DeepSWE 1.1": {
+      "Pi": [
+        {"harness": "pi", "task": "cattrs-partial-structuring-recovery", "exit_code": 124, "wall_s": 1200.04, "verify_wall_s": 2.226, "timeout_reached": true, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 34, "tool_failures": 1, "tokens": {"input": 119752, "output": 66278, "reasoning": 53153, "cacheRead": 924672, "cacheWrite": 0}, "finished": false, "session_recovered": false}, "usd": 0.07884196},
+        {"harness": "pi", "task": "tomlkit-toml-table-converters", "exit_code": 124, "wall_s": 1200.028, "verify_wall_s": 3.854, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 25, "tool_failures": 2, "tokens": {"input": 90985, "output": 52056, "reasoning": 49251, "cacheRead": 543168, "cacheWrite": 0}, "finished": false, "session_recovered": false}, "usd": 0.05597079}
+      ],
+      "Codex": [
+        {"harness": "codex", "task": "cattrs-partial-structuring-recovery", "exit_code": 0, "wall_s": 115.657, "verify_wall_s": 2.628, "timeout_reached": false, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 12, "tool_failures": 0, "tokens": {"input": 480897, "cached": 418176, "output": 3982, "reasoning": 2722}, "finished": true}, "usd": 0.023944429999999996},
+        {"harness": "codex", "task": "tomlkit-toml-table-converters", "exit_code": 124, "wall_s": 1200.056, "verify_wall_s": 3.81, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 41, "tool_failures": 2, "tokens": {"input": 4293436, "cached": 4154560, "output": 107232, "reasoning": 76687}, "finished": false}, "usd": 0.1990842}
+      ],
+      "OpenCode": [
+        {"harness": "opencode", "task": "cattrs-partial-structuring-recovery", "exit_code": 124, "wall_s": 1200.03, "verify_wall_s": 2.023, "timeout_reached": true, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 56, "tool_failures": 6, "tokens": {"input": 147256, "output": 17209, "reasoning": 49397, "cacheRead": 3871232, "cacheWrite": 0}}, "usd": 0.17152836},
+        {"harness": "opencode", "task": "tomlkit-toml-table-converters", "exit_code": 124, "wall_s": 1200.048, "verify_wall_s": 2.784, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 18, "tool_failures": 1, "tokens": {"input": 88683, "output": 1510, "reasoning": 58986, "cacheRead": 390080, "cacheWrite": 0}}, "usd": 0.05525285}
+      ],
+      "Freehand": [
+        {"harness": "freehand", "task": "cattrs-partial-structuring-recovery", "exit_code": 124, "wall_s": 1200.024, "verify_wall_s": 3.54, "timeout_reached": true, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 46, "tool_failures": 0, "tokens": {"input": 1919272, "cached": 1802752, "output": 64028}, "finished": false}, "usd": 0.10357456},
+        {"harness": "freehand", "task": "tomlkit-toml-table-converters", "exit_code": 124, "wall_s": 1200.038, "verify_wall_s": 3.826, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 24, "tool_failures": 0, "tokens": {"input": 291113, "cached": 238336, "output": 48968}, "finished": false}, "usd": 0.039550629999999996}
+      ],
+      "Claude Code": [
+        {"harness": "claude", "task": "cattrs-partial-structuring-recovery", "exit_code": 0, "wall_s": 1119.318, "verify_wall_s": 1.916, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 111, "tool_failures": 2, "tokens": {"input": 6433811, "cached": 6267712, "output": 61062}, "finished": true, "models_seen": ["glm-5.3-flash"]}, "usd": 0.24347720999999997},
+        {"harness": "claude", "task": "tomlkit-toml-table-converters", "exit_code": 124, "wall_s": 1200.018, "verify_wall_s": 2.575, "timeout_reached": true, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 59, "tool_failures": 11, "tokens": {"input": 4644343, "cached": 4493184, "output": 101871}, "finished": false, "models_seen": ["glm-5.3-flash"]}, "usd": 0.20840487}
+      ],
+      "Pikachu": [
+        {"harness": "pikachu", "task": "cattrs-partial-structuring-recovery", "exit_code": 124, "wall_s": 1200.02, "verify_wall_s": 1.939, "timeout_reached": true, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 49, "tool_failures": 7, "tokens": {"input": 2167634, "cached": 2020864, "output": 67542, "reasoning": 49160}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.11641241999999999},
+        {"harness": "pikachu", "task": "tomlkit-toml-table-converters", "exit_code": 124, "wall_s": 1200.022, "verify_wall_s": 3.448, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 48, "tool_failures": 3, "tokens": {"input": 606520, "cached": 522176, "output": 26194, "reasoning": 21825}, "models_seen": ["glm-5.3-flash"]}, "usd": 0.04141388}
+      ],
+      "Oh My Pi": [
+        {"harness": "omp", "task": "cattrs-partial-structuring-recovery", "exit_code": 0, "wall_s": 933.661, "verify_wall_s": 2.123, "timeout_reached": false, "verify_exit": 0, "verifier_exit_code": 0, "reward": 1.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 82, "tool_failures": 6, "tokens": {"input": 115084, "output": 63035, "reasoning": 52467, "cacheRead": 4598400, "cacheWrite": 0}, "finished": true, "session_recovered": false}, "usd": 0.18673209999999998},
+        {"harness": "omp", "task": "tomlkit-toml-table-converters", "exit_code": 124, "wall_s": 1200.023, "verify_wall_s": 2.839, "timeout_reached": true, "verify_exit": 1, "verifier_exit_code": 0, "reward": 0.0, "suite": "Harness Hub · DeepSWE 1.1", "metrics": {"tool_calls": 22, "tool_failures": 2, "tokens": {"input": 63075, "output": 36861, "reasoning": 34969, "cacheRead": 486848, "cacheWrite": 0}, "finished": false, "session_recovered": false}, "usd": 0.04249719}
+      ]
+    }
+  }
+}
