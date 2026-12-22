@@ -361,10 +361,14 @@ bool Agent::send_now() const {
 }
 
 bool Agent::add_messages(const std::string& note) {
-  const std::vector<std::string> texts = fe_->take_messages();
+  std::vector<std::string> texts = fe_->take_messages();
   if (texts.empty()) return false;
   Array content;
   if (!note.empty()) content.push_back(Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, note)}}));
+  std::string hook_notes;
+  std::erase_if(texts, [&](const std::string& text) { return !accept_message(text, hook_notes); });
+  if (texts.empty()) return false;
+  if (!hook_notes.empty()) content.push_back(Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, hook_notes)}}));
   for (const std::string& text : texts) content.push_back(Value(Object{{"type", "text"}, {"text", text}}));
   Value message(Object{{"role", "user"}, {"content", Value(std::move(content))}});
   mark_effort(message);
@@ -393,6 +397,7 @@ void Agent::clear() {
   tool_attempts_ = tool_executions_ = parallel_reads_ = tool_ms_ = 0;
   feedback_pending_ = false;
   instructions_.reset();
+  plugins_due_ = true;
   known_mcp_ = {};
   if (const size_t n = processes_.stop_all())
     fe_->notice(Frontend::Level::Info, "stopped " + std::to_string(n) + (n == 1 ? " process" : " processes"));
@@ -438,6 +443,7 @@ size_t Agent::unaccepted() const {
 void Agent::forget_context() {
   known_mcp_ = {};
   instructions_.reset();
+  plugins_due_ = true;
   processes_.forget();
   feedback_.forget_content();
   feedback_pending_ = true;
@@ -460,6 +466,7 @@ void Agent::undo_turn(std::string undone) {
   processes_.forget();
   feedback_.forget_content();
   instructions_ = turn_.instructions;
+  plugins_due_ = turn_.plugins_due;
   known_mcp_ = turn_.known_mcp;
 }
 

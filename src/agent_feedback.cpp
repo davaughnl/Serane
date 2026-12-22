@@ -3,6 +3,7 @@
 #include "read_batch.hpp"
 #include "mcp.hpp"
 #include "calls.hpp"
+#include "plugins.hpp"
 #include "tags.hpp"
 
 namespace ax {
@@ -125,6 +126,12 @@ std::vector<std::string> Agent::deliver(Boundary at) {
   }
   const std::string tools = mcp_news();
   if (cfg_.instructions) add(report(instructions_.start()));
+  // A child agent only gets its task: whoever delegates can name a skill's file in it.
+  if (std::exchange(plugins_due_, false) && !cfg_.policy) {
+    if (cfg_.plugins) add(tagged(kNoteTag, cfg_.plugins->skill_catalog()));
+    const char* reason = at == Boundary::Compaction || starts_with_summary() ? "compact" : resumed_ ? "resume" : "start";
+    add(tagged(kNoteTag, ask_hooks(HookEvent::SessionStart, {{"reason", reason}}).notes));
+  }
   add(tools);
   add(tagged(kNoteTag, news));
   return out;

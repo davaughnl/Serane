@@ -15,6 +15,8 @@
 
 #include "acp.hpp"
 #include "patch.hpp"
+#include "plugins.hpp"
+#include "repl.hpp"
 
 #include "provider.hpp"
 #include "file_io.hpp"
@@ -408,9 +410,15 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
         if (f.project && !project_trusted(cwd)) continue;
         for (auto& c : f.servers) servers.push_back(std::move(c));
       }
+      if (cfg.use_plugins) {  // a project's only if the user approved them in the terminal
+        cfg.plugins = load_plugins(cwd, {{}, is_command}, warnings);
+        if (cfg.plugins)
+          for (const Plugin& p : cfg.plugins->plugins()) servers.insert(servers.end(), p.servers.begin(), p.servers.end());
+      }
       for (const auto& w : warnings) std::fprintf(stderr, "pikachu: %s\n", w.c_str());
       s->mcp = std::make_unique<McpManager>();
       s->mcp->start(std::move(servers), cwd);
+      cfg.hooks = connect_hooks(cfg.plugins.get(), *s->mcp);
       s->fe = std::make_unique<AcpFrontend>(peer, s->id, cwd, &s->cancel);
       s->agent = std::make_unique<Agent>(cfg, s->fe.get(), s->mcp.get(), &s->cancel);
       s->fe->set_agent(s->agent.get());
@@ -433,12 +441,14 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
         created->fe->update(Value(Object{{"sessionUpdate", "config_option_update"},
                                          {"configOptions", config_options(current, created->models)}}));
       }).detach();
-      peer.notify("session/update",
-                  Value(Object{{"sessionId", sid},
-                               {"update", Value(Object{{"sessionUpdate", "available_commands_update"},
-                                                       {"availableCommands",
-                                                        Value(Array{Value(Object{{"name", "compact"},
-                                                                                 {"description", "Summarize the conversation to free up context"}})})}})}}));
+      Array commands{Value(Object{{"name", "compact"}, {"description", "Summarize the conversation to free up context"}})};
+      if (cfg.plugins)
+        for (const Plugin& p : cfg.plugins->plugins())
+          for (const PromptCommand& c : p.commands)
+            commands.push_back(Value(Object{{"name", c.name.substr(1)}, {"description", c.about.empty() ? "From the plugin " + p.name : c.about}}));
+      peer.notify("session/update", Value(Object{{"sessionId", sid},
+                                                 {"update", Value(Object{{"sessionUpdate", "available_commands_update"},
+                                                                         {"availableCommands", Value(std::move(commands))}})}}));
     } else if (method == "session/prompt") {
       Session* s = find(params);
       if (!s) return peer.respond_error(id, -32002, "unknown session");
@@ -463,6 +473,8 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
                                                               {"text", ok ? "Conversation compacted into a summary." : "Compaction failed."}})}}));
           stop = "end_turn";
         } else {
+          if (const auto& plugins = s->agent->config().plugins; plugins && !content.empty())
+            if (std::string text = plugins->expand(content[0]["text"].as_str()); !text.empty()) content[0].set("text", std::move(text));
           stop = s->agent->run_turn(std::move(content));
         }
         if (stop == "max_turns") stop = "max_turn_requests";

@@ -40,6 +40,8 @@ struct CommandInfo {
 // The commands a session runs. They wait until the turn ends if they're queued.
 const std::vector<CommandInfo>& session_commands();
 bool is_command(const std::string& text);
+// Adds one, such as a plugin's. Only before the session starts: other threads read the list.
+void add_session_command(CommandInfo command);
 
 class Repl {
  public:

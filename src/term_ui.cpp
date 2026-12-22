@@ -253,6 +253,7 @@ Frontend::Approval TerminalFrontend::approve(const std::string&, const std::stri
                                              const std::string& about, std::string& feedback) {
   feedback.clear();
   if (!can_ask_user()) {
+    if (!about.empty()) t_.styled(ansi::dim, "  " + visible(about) + "\n");
     t_.styled(ansi::yellow, "  denied: approval needs a terminal (stdin is not a TTY); pass -y to allow tools\n");
     return Approval::Deny;
   }

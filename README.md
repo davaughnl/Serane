@@ -501,6 +501,19 @@ action returns the full definition of a named tool, including definitions too la
 
 The same servers are passed to ACP agents in `pikachu -a` mode.
 
+### Plugins
+
+A plugin is a folder with skills, slash commands, MCP servers and hooks, which can stop a tool call or a message. Its code runs in its own processes, never inside pikachu.
+
+```sh
+pikachu plugin add https://github.com/you/my-plugin#v1   # or a folder; asks first
+pikachu plugin list
+pikachu plugin remove my-plugin
+```
+
+A project's own plugins, in `.pikachu/plugins`, need your approval, and need it again whenever they change. See
+[docs/plugins.md](docs/plugins.md) to write one.
+
 ### Team mode
 
 Off by default. With `--team` (or `PIKACHU_TEAM=on`, or `"enabled": true` in a `team.json`), the model becomes an
@@ -590,6 +603,8 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/rpc.cpp` | Child processes + newline-delimited JSON-RPC peer (shared by MCP and ACP) |
 | `src/mcp_catalog.cpp` | What the model is told about MCP tools: the list, search and definitions |
 | `src/mcp.cpp` | MCP client: config, stdio + Streamable HTTP, dual-version lifecycle, tool bridging |
+| `src/plugins.cpp`, `src/plugin_prompts.cpp`, `src/plugin_cli.cpp` | Plugins: loading and approving them, skills and commands, `pikachu plugin` |
+| `src/hooks.cpp`, `src/agent_hooks.cpp` | Plugins' hooks: asking their servers, and what the agent does with the answers |
 | `src/acp_agent.cpp` | `pikachu acp`: ACP agent (sessions, streaming updates, permissions, modes, config options) |
 | `src/acp_client.cpp` | `pikachu -a`: ACP client (launchers, auth, permissions, fs, plans, usage) |
 | `src/term_ui.cpp` | Terminal frontend |

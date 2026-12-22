@@ -26,6 +26,8 @@
 #include "history.hpp"
 #include "login_env.hpp"
 #include "mcp.hpp"
+#include "plugin_cli.hpp"
+#include "plugins.hpp"
 #include "process.hpp"
 #include "repl.hpp"
 #include "session.hpp"
@@ -54,6 +56,8 @@ void usage() {
       "  pikachu sessions [--all]        list the conversations saved in this folder, or in all of them\n"
       "  pikachu sessions <chat>         show one\n"
       "  pikachu agents                  list ACP agents pikachu can drive\n"
+      "  pikachu plugin add <folder or git URL[#tag]> | list | remove <name>\n"
+      "                                  plugins: skills, commands and MCP servers (-y: don't ask)\n"
       "  pikachu team                    list team-mode roles and the model that fills each\n"
       "  pikachu mcp                     connect to configured MCP servers and list their tools\n\n"
       "options:\n"
@@ -93,6 +97,7 @@ void usage() {
       "      --no-wake         don't let the model be woken by processes, files or timers while you're idle\n"
       "      --max-wakes <n>   woken turns in a row without a message from you (default 5)\n"
       "      --no-instructions do not load AGENTS.md or CLAUDE.md files\n"
+      "      --no-plugins      do not load plugins\n"
       "      --no-color        plain output\n"
       "      --plain           the text interface, in terminals that can show the pixel one (or PIKACHU_UI=plain)\n"
       "  -h, --help            show this help\n"
@@ -100,6 +105,8 @@ void usage() {
       "files:\n"
       "  ~/.pikachu/models.json           custom providers, API formats, model limits and compatibility\n"
       "  ~/.pikachu/mcp.json, ./.mcp.json  MCP servers ({\"mcpServers\": {...}}; project files need trust)\n"
+      "  ~/.pikachu/plugins/, ./.pikachu/plugins/\n"
+      "                                   plugins; a project's need your approval whenever they change\n"
       "  AGENTS.md (or CLAUDE.md)         project instructions; ~/.pikachu/AGENTS.md applies to all projects\n"
       "  ~/.pikachu/team.json, ./.pikachu/team.json\n"
       "                                   team-mode roles ({\"enabled\", \"roles\": {name: {provider, model,\n"
@@ -140,7 +147,7 @@ void usage() {
       "while pikachu works: Enter queues a message, which the model gets after its current tool calls, or as\n"
       "the next prompt. Ctrl-S sends it now: a reply is interrupted, and a command keeps running in the\n"
       "background. Up takes queued messages back. Ctrl-C stops, and sends nothing.\n\n"
-      "interactive commands: /model [id or number]  /effort [level]  /compact  /clear  /usage  /mcp  /ps  /stop <id>  /exit\n"
+      "interactive commands: /model [id or number]  /effort [level]  /compact  /clear  /usage  /mcp  /plugins  /ps  /stop <id>  /exit\n"
       "  /team [on|off]    list team-mode roles, or turn team mode on or off for new conversations\n"
       "  /history [all]    list saved conversations, numbered; <chat> below can be one of these numbers\n"
       "  /show [<chat>]    show this conversation, or another one, with its turns numbered\n"
@@ -159,8 +166,8 @@ const char* env(const char* k) {
   return (v && *v) ? v : nullptr;
 }
 
-// MCP servers from the user's config plus the project's, if the user trusts it.
-std::vector<ax::McpServerConfig> mcp_servers(const std::string& cwd, ax::Term& term, bool may_ask) {
+// MCP servers from the user's config, the project's if the user trusts it, and plugins'.
+std::vector<ax::McpServerConfig> mcp_servers(const std::string& cwd, ax::Term& term, bool may_ask, const ax::PluginSet* plugins) {
   std::vector<std::string> warnings;
   std::vector<ax::McpServerConfig> out;
   for (auto& f : ax::load_mcp_config(cwd, warnings)) {
@@ -182,6 +189,8 @@ std::vector<ax::McpServerConfig> mcp_servers(const std::string& cwd, ax::Term& t
     }
     for (auto& s : f.servers) out.push_back(std::move(s));
   }
+  if (plugins)
+    for (const ax::Plugin& p : plugins->plugins()) out.insert(out.end(), p.servers.begin(), p.servers.end());
   for (const auto& w : warnings) term.styled(ax::ansi::yellow, "warning: " + w + "\n");
   return out;
 }
@@ -196,7 +205,7 @@ int main(int argc, char** argv) {
   cfg.color = isatty(STDOUT_FILENO) && !env("NO_COLOR");
   std::string prompt, agent_id, command, provider, model;
   ax::Open what;
-  std::vector<std::string> attach_args;
+  std::vector<std::string> attach_args, plugin_args;
   bool use_mcp = true, effort_set = false, all = false, at_set = false, compact_at_set = false, resume_last = false, resume_pick = false, resume_id = false, no_save = false;
   bool no_wake = false, plain = env("PIKACHU_UI") && std::string(env("PIKACHU_UI")) == "plain";
   std::optional<bool> team_flag;
@@ -272,6 +281,7 @@ int main(int argc, char** argv) {
     else if (a == "--no-thinking") cfg.show_thinking = false;
     else if (a == "--no-fallback") cfg.fallbacks = false;
     else if (a == "--no-mcp") use_mcp = false;
+    else if (a == "--no-plugins") cfg.use_plugins = false;
     else if (a == "--no-compact") cfg.auto_compact = false;
     else if (a == "--compact-at") {
       if (!cfg.compact_at.parse(next("--compact-at"))) {
@@ -291,9 +301,11 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "pikachu: unknown option %s (try --help)\n", a.c_str());
       return 2;
     } else if (prompt.empty() && command.empty() && (a == "acp" || a == "agents" || a == "mcp" || a == "login" || a == "logout" || a == "models" ||
-               a == "undo" || a == "redo" || a == "restore" || a == "undo-cleanup" || a == "team" ||
+               a == "undo" || a == "redo" || a == "restore" || a == "undo-cleanup" || a == "team" || a == "plugin" ||
                                                         a == "sessions")) {
       command = a;
+    } else if (command == "plugin") {
+      plugin_args.push_back(a);
     } else {
       prompt += (prompt.empty() ? "" : " ") + a;
     }
@@ -444,6 +456,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  if (command == "plugin") return ax::plugin_cli(plugin_args, cfg.cwd, cfg.approvals == ax::ApprovalMode::Yolo, term);
   if (command == "undo-cleanup") {  // started by Undo::tidy()
     std::string error;
     if (ax::Undo(cfg.cwd).clean_up(error)) return 0;
@@ -495,8 +508,12 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  auto load_plugins = [&] {
+    if (cfg.use_plugins) cfg.plugins = ax::load_session_plugins(cfg.cwd, term, tty_in);
+  };
   if (command == "mcp") {
-    auto servers = mcp_servers(cfg.cwd, term, tty_in);
+    load_plugins();
+    auto servers = mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get());
     if (servers.empty()) {
       term.out("no MCP servers configured (~/.pikachu/mcp.json or ./.mcp.json)\n");
       return 0;
@@ -515,7 +532,10 @@ int main(int argc, char** argv) {
 
   if (!agent_id.empty()) {
     ax::stop_processes_on({SIGTERM, SIGHUP});  // and put the terminal back
-    auto servers = use_mcp ? mcp_servers(cfg.cwd, term, tty_in) : std::vector<ax::McpServerConfig>{};
+    load_plugins();  // that agent can use their MCP servers, but nothing else of them
+    if (!ax::hook_servers(cfg.plugins.get()).empty())
+      term.styled(ax::ansi::yellow, "warning: plugins' hooks don't check what other agents do\n");
+    auto servers = use_mcp ? mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get()) : std::vector<ax::McpServerConfig>{};
     int rc = ax::run_acp_client(agent_id, cfg, prompt, servers);
     std::fflush(stdout);
     std::_Exit(rc);
@@ -570,8 +590,12 @@ int main(int argc, char** argv) {
   if (!ax::apply_team(cfg, team, team_flag, term)) return 1;
 
   ax::stop_processes_on({SIGTERM, SIGHUP});
+  load_plugins();
+  if (cfg.plugins)
+    if (std::string text = cfg.plugins->expand(prompt); !text.empty()) prompt = std::move(text);
   ax::McpManager mcp;
-  if (use_mcp) mcp.start(mcp_servers(cfg.cwd, term, tty_in), cfg.cwd);  // connects while you type
+  mcp.start(use_mcp ? mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get()) : ax::hook_servers(cfg.plugins.get()), cfg.cwd);  // connects while you type
+  cfg.hooks = ax::connect_hooks(cfg.plugins.get(), mcp);
   ax::TerminalFrontend fe(term, cfg.show_thinking);
   cfg.wakes = prompt.empty() && !no_wake;  // interactive sessions only: someone sees and approves woken turns
   cfg.leave_running = !prompt.empty();

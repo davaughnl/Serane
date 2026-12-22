@@ -102,6 +102,11 @@ add_library(axcore STATIC
   src/choices.cpp
   src/update.cpp
   src/update_cli.cpp
+  src/plugins.cpp
+  src/plugin_prompts.cpp
+  src/plugin_cli.cpp
+  src/hooks.cpp
+  src/agent_hooks.cpp
 )
 target_include_directories(axcore PUBLIC src)
 # install.sh is built in, so an update runs the installer this version was tested with.
@@ -211,6 +216,9 @@ add_test(NAME git_changes COMMAND git_changes_tests)
 add_executable(team_tests tests/test_team.cpp)
 target_link_libraries(team_tests PRIVATE axcore)
 add_test(NAME team COMMAND team_tests)
+add_executable(plugin_tests tests/test_plugins.cpp)
+target_link_libraries(plugin_tests PRIVATE axcore)
+add_test(NAME plugins COMMAND plugin_tests)
 add_executable(catalog_tests tests/test_catalog.cpp)
 target_link_libraries(catalog_tests PRIVATE axcore)
 add_test(NAME catalog COMMAND catalog_tests)
@@ -257,6 +265,10 @@ if(Python3_FOUND)
   set_tests_properties(update_integration PROPERTIES TIMEOUT 120)
   add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
+  add_test(NAME plugins_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/plugin_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(plugins_integration PROPERTIES TIMEOUT 120)
+  add_test(NAME hooks_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/hook_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(hooks_integration PROPERTIES TIMEOUT 120)
   add_test(NAME handoff COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/handoff_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(handoff PROPERTIES TIMEOUT 120)
 endif()

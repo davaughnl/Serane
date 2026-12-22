@@ -6,6 +6,8 @@
 #include <cstdlib>
 
 #include "composer.hpp"
+#include "plugin_cli.hpp"
+#include "plugins.hpp"
 #include "process.hpp"
 #include "provider.hpp"
 #include "team_cli.hpp"
@@ -23,8 +25,9 @@ std::string trimmed(std::string s) {
 }
 }  // namespace
 
-const std::vector<CommandInfo>& session_commands() {
-  static const std::vector<CommandInfo> c = {
+namespace {
+std::vector<CommandInfo>& command_list() {
+  static std::vector<CommandInfo> c = {
       {"/undo", "undo the file changes of the last turn"},
       {"/redo", "take the last /undo back"},
       {"/restore", "list saved states of the files, or go back to one"},
@@ -44,12 +47,17 @@ const std::vector<CommandInfo>& session_commands() {
       {"/ps", "the processes the model started"},
       {"/stop", "stop a process: /stop <id>"},
       {"/mcp", "MCP servers and their state"},
+      {"/plugins", "the plugins in use, and what they add"},
       {"/wakes", "wake rules (off: cancel them all)"},
       {"/team", "team mode's roles (on, off)"},
       {"/update", "install the latest version of pikachu"},
   };
   return c;
 }
+}  // namespace
+
+const std::vector<CommandInfo>& session_commands() { return command_list(); }
+void add_session_command(CommandInfo command) { command_list().push_back(std::move(command)); }
 
 bool is_command(const std::string& text) {
   const std::string word = text.substr(0, text.find_first_of(" \t\n"));
@@ -346,6 +354,10 @@ bool Repl::command(const std::string& input, bool& quit) {
     for (const auto& l : lines) term_.out(l + "\n");
     return true;
   }
+  if (input == "/plugins") {
+    print_plugins(term_, agent_->config().plugins.get());
+    return true;
+  }
   if (input == "/usage") {
     const auto& u = agent_->totals();
     term_.out("input " + fmt_tokens(u.input) + " · cache read " + fmt_tokens(u.cache_read) + " · cache write " +
@@ -353,6 +365,11 @@ bool Repl::command(const std::string& input, bool& quit) {
               fmt_tokens(agent_->context_tokens()) + "\n");
     return true;
   }
+  if (const auto& plugins = agent_->config().plugins)
+    if (std::string prompt = plugins->expand(input); !prompt.empty()) {
+      message_ = std::move(prompt);
+      return true;
+    }
   return false;
 }
 
@@ -429,10 +446,10 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       Choices choices{"Choose a command"};
       for (const auto& command : session_commands()) choices.items.push_back({command.name, command.about, command.name});
       repl.present_choices(std::move(choices));
-      continue;
-    }
-    bool quit = false;
-    if (repl.command(input, quit)) {
+      input = repl.take_message();
+      if (input.empty()) continue;
+      term.prompt(input);
+    } else if (bool quit = false; repl.command(input, quit)) {
       if (quit) break;
       input = repl.take_message();
       if (input.empty()) continue;
