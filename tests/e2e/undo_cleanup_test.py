@@ -81,7 +81,14 @@ def saves(path=None):
 
 
 def disk(path):
-    return sum(os.lstat(os.path.join(d, f)).st_blocks * 512 for d, _, files in os.walk(path) for f in files)
+    size = 0
+    for d, _, files in os.walk(path):
+        for f in files:
+            try:
+                size += os.lstat(os.path.join(d, f)).st_blocks * 512
+            except FileNotFoundError:  # a clean-up is running
+                pass
+    return size
 
 
 def sound(path=None):
@@ -174,6 +181,9 @@ def test_size_limit():
           f"{size} -> {after}, {len(before)} -> {len(left)}")
     check(sound()[0], "and the rest are sound", sound()[1])
     ids_then, changed = saves(), os.stat(store() + "/cleaned").st_mtime_ns
+    # What a git that is stopped at a bad moment leaves, and won't work with.
+    for name in ("packed-refs.new", "packed-refs.lock", "gc.pid"):
+        open(f"{store()}/{name}", "w").close()
     ax("undo-cleanup", env=limit)
     check(saves() == ids_then and os.stat(store() + "/cleaned").st_mtime_ns > changed, "cleaning up again drops nothing more")
     ax("undo")
