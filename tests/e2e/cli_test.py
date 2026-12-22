@@ -1,5 +1,5 @@
 """End-to-end checks of the ax binary against a mock API. argv: ax binary."""
-import http.server, json, os, pty, queue, re, resource, select, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import contextlib, http.server, json, os, pty, queue, re, resource, select, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 from contextlib import ExitStack
 
@@ -102,10 +102,20 @@ def encode(events):
     return "".join(f"event: {e}\ndata: {json.dumps({'type': e, **d})}\n\n" for e, d in events).encode()
 
 
+left = []  # process groups that single prompts left running
+
+
+def stop_left():
+    while left:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(left.pop(), signal.SIGKILL)
+
+
 def one_shot(script, *args):
     api = Api(script)
     p = subprocess.run([AX, *args, "hi"], cwd=ws, env=api.env, stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, timeout=30)
+    left.extend(int(pid) for pid in re.findall(r"stop it with: kill -- -(\d+)", p.stdout))
     return p.returncode, p.stdout + p.stderr, api
 
 
@@ -421,9 +431,16 @@ def test_processes():
     first, second = (r["content"] for r in api.results())
     check(code == 0 and "started" in first and "[process 1: still running; full output: " in first and
           "(no new output)" in second, "a command can outlive its wait", out + first + second)
-    check("stopping these processes" in out and gone("p1"), "processes stop when ax exits", out)
     log = re.search("full output: ([^]]+)", first).group(1)
-    check(not os.path.exists(os.path.dirname(log)), "their logs are deleted", log)
+    check("left running" in out and alive(f"{ws}/p1") and alive(f"{ws}/p1_job") and os.path.exists(log),
+          "processes and their logs outlive a single prompt", out)
+    subprocess.run(["bash", "-c", re.search(r"stop it with: (kill -- -\d+)", out).group(1)], check=True)
+    check(gone("p1"), "and stop with the command shown", out)
+    left.clear()
+    shutil.rmtree(os.path.dirname(log))
+    out, api = interactive([[start("p0")], "done"], ["hi"])
+    log = re.search("full output: ([^]]+)", api.results()[0]["content"]).group(1)
+    check(gone("p0") and not os.path.exists(os.path.dirname(log)), "after a conversation they stop, and their logs are deleted", out)
 
     # Without -y: reading a log, checking and stopping never ask. Typing always does.
     log_read = [["bash", {"command": "seq 1 20000", "wait_ms": 10000}]]
@@ -1767,5 +1784,6 @@ if __name__ == "__main__":
                      test_mcp_images, test_keys, test_sessions, test_session_crashes, test_session_cuts, test_session_full_disk,
                      test_session_mcp, test_history, test_fork, test_attach, test_stuck_mcp, test_caching, test_folding):
             with ExitStack() as servers:
+                servers.callback(stop_left)
                 test()
     print("all CLI tests passed")

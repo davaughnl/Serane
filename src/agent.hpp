@@ -71,6 +71,7 @@ struct Config {
   bool feedback = true;        // syntax checks, change reports and stale-file notes on tool results
   bool watch = true;           // bring change reports up to date from a native file watcher (macOS)
   bool wakes = false;          // offer the wake tool and let events start turns (interactive terminal only)
+  bool leave_running = false;  // processes outlive this run (a single prompt), and the model is told so
   int max_wakes = 5;           // woken turns in a row without a message from the user
   bool instructions = true;    // load AGENTS.md files
   bool save = false;           // save conversations, so they can be resumed
@@ -298,6 +299,7 @@ class Agent {
   json::Object script_store_;  // what exec scripts store() for later ones
   ToolResult run_tasks(const json::Value& input);  // the `task` tool; see agent_team.cpp
   std::string refuse(const std::string& name, const json::Value& input) const;  // why it can't run, or ""
+  void follow_up(bool cut_off, int n, int most);  // asks the model to go on after a reply that stopped short
   std::string report(const Instructions::Loaded& loaded);  // tells the user; returns the text, tagged
   // Only ax can write these tags: they hold a random code, so a file or a command's output can't
   // pass itself off as a note or as instructions.

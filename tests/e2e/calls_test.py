@@ -1,5 +1,5 @@
 """Code mode: MCP calls from commands, with mock servers and a mock API. argv: pikachu binary, and optionally the tests to run."""
-import http.server, json, os, pty, re, select, signal, socket, subprocess, sys, tempfile, time
+import http.server, json, os, pty, re, select, shutil, signal, socket, subprocess, sys, tempfile, time
 from contextlib import ExitStack
 
 from mock_http import serve
@@ -267,13 +267,18 @@ def test_approvals():
 def test_only_while_waiting():
     saved = os.path.join(ws, "saved")
     script = f"printf '%s' \"$PIKACHU_CALLS\" > saved; (sleep 2; {CALL}mcp__s__text > late 2>&1; echo $? >> late) & disown; echo started"
-    api, _, _ = run([[bash(script + "; sleep 60", wait_ms=500)], [bash("sleep 4; cat late; echo \"[$PIKACHU_CALLS]\"")], "done"], "-y", "--no-save")
+    api, out, _ = run([[bash(script + "; sleep 60", wait_ms=500)], [bash("sleep 4; cat late; echo \"[$PIKACHU_CALLS]\"")], "done"], "-y", "--no-save")
     first, second = api.results(1)[0], api.results(2)[0]
     key = open(saved).read()
     check("it can't call MCP tools any more" in first and "pikachu has stopped waiting for this command" in second and "\n3\n" in second and
           not calls(), "a command can't call tools after bash stops waiting", first + second)
     check(key not in second and "/calls-" in second, "each command has a key of its own", second)
-    check(not os.path.exists(key.rsplit(":", 1)[0]) and not os.listdir(tmp), "nothing is left behind", str(os.listdir(tmp)))
+    # The command outlives the run, so its log does too.
+    os.killpg(int(re.search(r"stop it with: kill -- -(\d+)", out).group(1)), signal.SIGKILL)
+    files = [os.path.join(d, f) for d, _, names in os.walk(tmp) for f in names]
+    check(not os.path.exists(key.rsplit(":", 1)[0]) and [os.path.basename(f) for f in files] == ["1.log"],
+          "nothing but its log is left behind", str(files))
+    shutil.rmtree(os.path.dirname(files[0]))
 
     result, _, _ = one("echo \"[$PIKACHU_CALLS]\" | cat; " + CALL + "mcp__s__text", "--no-mcp")
     check("[]" in result and "command not found" in result, "without servers there is nothing to use", result)

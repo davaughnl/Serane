@@ -179,6 +179,87 @@ bool Processes::stop(int id) {
   return true;  // news() tells the model
 }
 
+namespace {
+
+// Copies what a process we leave behind prints to its log, until it closes its output: without a reader, it
+// would die of SIGPIPE at its next line. This runs in a fork of a program with threads, so it only makes
+// system calls, and it keeps none of our files open, or whoever started pikachu would wait for them to close.
+[[noreturn]] void drain(int out, int log, size_t room) {
+  setsid();
+  sigset_t none;
+  sigemptyset(&none);
+  sigprocmask(SIG_SETMASK, &none, nullptr);
+  signal(SIGTERM, SIG_DFL);
+  signal(SIGHUP, SIG_IGN);
+  signal(SIGINT, SIG_IGN);
+  const int null = open("/dev/null", O_RDWR);
+  for (int fd = 0; fd <= 2; ++fd) dup2(null, fd);
+  const long most = std::min(sysconf(_SC_OPEN_MAX), 65536L);
+  for (int fd = 3; fd < most; ++fd)
+    if (fd != out && fd != log) close(fd);
+  if (chdir("/") != 0) {}
+  fcntl(out, F_SETFL, fcntl(out, F_GETFL) & ~O_NONBLOCK);
+  char buf[16384];
+  for (;;) {
+    const ssize_t n = read(out, buf, sizeof buf);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) _exit(0);
+    const size_t keep = std::min(static_cast<size_t>(n), room);
+    for (size_t done = 0; log >= 0 && done < keep;) {
+      const ssize_t w = write(log, buf + done, keep - done);
+      if (w > 0) done += static_cast<size_t>(w);
+      else if (w == 0 || errno != EINTR) break;
+    }
+    room -= keep;  // past the limit it is still read, only not kept
+  }
+}
+
+}  // namespace
+
+std::vector<std::string> Processes::leave_running() {
+  std::vector<std::shared_ptr<Proc>> procs;
+  {
+    std::lock_guard<std::mutex> g(mu_);
+    procs = procs_;
+  }
+  std::vector<std::string> out;
+  for (const auto& p : procs) {
+    int fd = -1;
+    {
+      std::unique_lock<std::mutex> lk(p->mu);
+      if (!p->background || p->ended || p->tty || p->fd < 0) continue;
+      fd = fcntl(p->fd, F_DUPFD_CLOEXEC, 3);
+      if (fd < 0) continue;
+      p->give_up();  // the reader's copy; what it hasn't read stays for drain()
+      if (!p->cv.wait_for(lk, milliseconds(1000), [&] { return p->ended; })) {
+        close(fd);
+        continue;
+      }
+      std::string rest;
+      p->cleaner.flush(rest);
+      p->add(rest);
+    }
+    if (p->reader.joinable()) p->reader.join();
+    const pid_t drainer = fork();
+    if (drainer == 0) drain(fd, p->log_failed ? -1 : p->log_fd, kMaxLog - std::min(p->log_size, kMaxLog));
+    close(fd);
+    if (drainer < 0) {  // nobody would read its output
+      kill_session(p->pid, SIGKILL);
+      continue;
+    }
+    const std::string log = p->log_failed ? "" : p->log_path(".log");
+    if (!log.empty()) {
+      std::lock_guard<std::mutex> g(logs_->mu);
+      logs_->kept.insert(log);
+    }
+    out.push_back("process " + std::to_string(p->id) + " (" + short_command(p->command) + ")" +
+                  (log.empty() ? "" : ", output in " + log) + ", stop it with: kill -- -" + std::to_string(p->pid));
+    std::lock_guard<std::mutex> g(mu_);
+    procs_.erase(std::remove(procs_.begin(), procs_.end(), p), procs_.end());
+  }
+  return out;
+}
+
 size_t Processes::stop_all() {
   std::vector<std::shared_ptr<Proc>> procs;
   {

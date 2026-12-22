@@ -185,7 +185,9 @@ in a real terminal, for REPLs, debuggers and prompts. Starting one and everythin
 shown with the process and the last line it printed. Full-screen programs aren't supported.
 
 Long output is saved to a file the model can search. `/ps` lists processes and `/stop <id>` stops one. Processes
-stop, and their logs are deleted, when pikachu exits or on `/clear`.
+stop, and their logs are deleted, when an interactive pikachu exits or on `/clear`. After `pikachu "prompt"` they are
+left running, so a task can leave a server up: pikachu prints how to stop each one and where its output goes. Ctrl-C
+stops them all, and those with a terminal always stop.
 
 ### Undo
 

@@ -59,7 +59,8 @@ std::string today() {
 // A child agent has only the tools its role allows.
 bool offers_patch(const Config& cfg) { return !cfg.policy || cfg.policy->tools.count("apply_patch"); }
 
-std::string system_prompt(const std::string& cwd, const std::string& code, bool wakes, bool patch, bool exec) {
+std::string system_prompt(const Config& cfg, const std::string& code) {
+  const bool wakes = cfg.wakes, patch = offers_patch(cfg), exec = offers_exec(cfg);
   // Suggest only what ax's shell can run; an alias or shell function there doesn't count.
   std::string search;
   for (const char* prog : {"rg", "fd", "grep", "find", "ls"})
@@ -93,8 +94,10 @@ std::string system_prompt(const std::string& cwd, const std::string& code, bool 
              "\"keep going\"; if there is an obvious next step, do it.\n"
              "- Then reply with a short summary of what changed and anything left unverified.\n"
              "- A command still running when bash stops waiting becomes a process. Use the process tool to check, "
-             "wait for, type into or stop it, instead of &, nohup or sleep loops. Processes stop when pikachu exits; "
-             "stop ones you no longer need.\n" +
+             "wait for, type into or stop it, instead of &, nohup or sleep loops. " +
+             (cfg.leave_running ? "Processes keep running after you finish: leave the ones the task needs, such as a "
+                                  "server it asked for, and stop the others.\n"
+                                : "Processes stop when pikachu exits; stop ones you no longer need.\n") +
              (wakes ? "- Instead of waiting for something slow (a build, a deploy, a file the user is editing), "
                       "you can end your turn and be woken by it with the wake tool. A message that starts with a "
                       "\"Woken by\" note from pikachu was started by those rules, not by the user: do what your note "
@@ -135,7 +138,7 @@ std::string system_prompt(const std::string& cwd, const std::string& code, bool 
              "Keep code, commands, paths, numbers and error messages exact. Warnings and risky or irreversible steps "
              "still get full sentences. Use plain text or light Markdown.\n\n"
              "Environment:\n- Working directory: ") +
-         cwd + "\n- Platform: " + u.sysname + " " + u.machine + "\n- Date: " + today() + "\n";
+         cfg.cwd + "\n- Platform: " + u.sysname + " " + u.machine + "\n- Date: " + today() + "\n";
 }
 
 }  // namespace
@@ -224,7 +227,7 @@ Agent::Agent(Config cfg, Frontend* frontend, McpManager* mcp, std::atomic<bool>*
   compact_at_ = compact_threshold();
   code_ = random_code();
   session_ = random_code();
-  system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_.cwd, code_, cfg_.wakes, offers_patch(cfg_), offers_exec(cfg_))}})});
+  system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_, code_)}})});
 }
 
 Agent::~Agent() { stop_warming(); }
@@ -254,8 +257,8 @@ void Agent::resume(std::unique_ptr<SessionLog> log, SavedSession saved, bool for
                            "changed back, so they may include work that isn't shown here. Today's date is "
                          : "This conversation was saved and has been resumed. Today's date is ") + today() +
                  ". Files may have changed since, so read them again before relying on what you saw. pikachu no longer controls "
-                 "processes started before, and their saved output may be gone. They were stopped if pikachu exited normally, but "
-                 "may still be running if it was killed or the original conversation is open. Earlier approvals no longer apply.";
+                 "processes started before, and their saved output may be gone. They may have been stopped when pikachu exited, or "
+                 "may still be running. Earlier approvals no longer apply.";
   if (saved.gap)
     resume_note_ += " The end of the conversation couldn't be saved, so messages and tool calls are missing after the "
                     "last ones you see. They may have changed things: check the current state before you continue.";
@@ -381,7 +384,7 @@ void Agent::clear() {
     broken_.clear();
     tools_ready_ = false;
     code_ = random_code();
-    system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_.cwd, code_, cfg_.wakes, offers_patch(cfg_), offers_exec(cfg_))}})});
+    system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_, code_)}})});
   }
   tools_ready_ = false;  // a new conversation gets the tools as they are now, such as `task` after /team
   messages_.clear();

@@ -430,9 +430,10 @@ benchmark shows it helps.
         the last line it printed, control keys, and whether Enter is pressed. Checking and stopping don't ask.
       - The model hears about a process that ended on the next tool result or prompt, with the end of its output
         if it failed. After compaction or a refused turn it gets the list again.
-      - At most 16 run at once. They stop when pikachu exits, on `/clear`, and on SIGTERM, SIGHUP (and SIGINT for
+      - At most 16 run at once. They stop when an interactive pikachu exits, on `/clear`, and on SIGTERM, SIGHUP (and SIGINT for
         `pikachu acp`). Ctrl-C stops the command being run, but only the wait for a process. If pikachu is killed with
-        SIGKILL they are left running. `/ps` and `/stop <id>` are for the user.
+        SIGKILL they are left running. After a single prompt they are left running too, with a small helper process
+        that keeps copying their output to their logs, unless they have a terminal or the run was interrupted. `/ps` and `/stop <id>` are for the user.
 - [x] Persistent shell: a `tty` process running `bash` keeps its folder and variables
 - [x] `pikachu acp` loads the login shell's environment at startup, since apps started from the Dock or a desktop
       have a bare PATH. The shell runs once from the home folder (so no project hooks run) in its own session,

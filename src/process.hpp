@@ -74,6 +74,9 @@ class Processes {
   std::vector<std::string> list() const;  // running processes, for the user
   bool stop(int id);                      // false if there is no such process
   size_t stop_all();                      // also deletes the logs; returns how many were running
+  // Lets go of the running processes, so they outlive pikachu: their output goes on to their logs. Those with a
+  // terminal can't do without us, so they stay. Returns a line about each one left, for the user. Call before exiting.
+  std::vector<std::string> leave_running();
   int last_id() const;                    // the last number given out
   // Saves text for the model to search, as if it were a command's output. Returns its path, or "".
   std::string keep(const std::string& text, bool counted = true);  // counted: one of the last 20 kept

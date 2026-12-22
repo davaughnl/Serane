@@ -274,7 +274,7 @@ bool child_config(const Config& base, const Role& role, const std::string& provi
   out.max_turns = role.max_turns > 0 ? role.max_turns : kDefaultChildTurns;
   out.role = role.name;
   out.team = nullptr;
-  out.save = out.wakes = out.watch = out.feedback = out.undo = out.cache_warming = false;
+  out.save = out.wakes = out.leave_running = out.watch = out.feedback = out.undo = out.cache_warming = false;
   return true;
 }
 

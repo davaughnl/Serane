@@ -572,6 +572,7 @@ int main(int argc, char** argv) {
   if (use_mcp) mcp.start(mcp_servers(cfg.cwd, term, tty_in), cfg.cwd);  // connects while you type
   ax::TerminalFrontend fe(term, cfg.show_thinking);
   cfg.wakes = prompt.empty() && !no_wake;  // interactive sessions only: someone sees and approves woken turns
+  cfg.leave_running = !prompt.empty();
   auto agent = std::make_unique<ax::Agent>(cfg, &fe, &mcp, &ax::g_cancel);
   const std::string title = saved.title;
   if (resuming) agent->resume(std::move(log), std::move(saved), what.fork);
@@ -585,7 +586,10 @@ int main(int argc, char** argv) {
   if (!prompt.empty()) {
     attach_all();
     rc = ax::exit_code(repl.agent().run_user_turn(prompt));
-    if (!repl.agent().processes().list().empty()) term.styled(ax::ansi::yellow, "stopping these processes, because pikachu is exiting\n");
+    auto& processes = repl.agent().processes();
+    if (rc != 130)  // the task may be a server to leave running, but Ctrl-C stops everything
+      for (const auto& line : processes.leave_running()) term.styled(ax::ansi::yellow, "left running: " + ax::visible(line) + "\n");
+    if (!processes.list().empty()) term.styled(ax::ansi::yellow, "stopping these processes, because pikachu is exiting\n");
   } else {
     auto start = [&](bool banner) {
       if (banner) repl.print_start();

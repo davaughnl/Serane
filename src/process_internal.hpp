@@ -165,6 +165,7 @@ struct Processes::Logs {
   std::mutex mu;
   std::string dir;
   bool failed = false;
+  std::set<std::string> kept;  // files that remove() leaves, for processes that outlive us
 
   std::string get() {
     std::lock_guard<std::mutex> g(mu);
@@ -183,7 +184,10 @@ struct Processes::Logs {
   void remove() {
     std::lock_guard<std::mutex> g(mu);
     std::error_code ec;
-    if (!dir.empty()) fs::remove_all(dir, ec);
+    if (!dir.empty() && kept.empty()) fs::remove_all(dir, ec);
+    else if (!dir.empty())
+      for (const auto& file : fs::directory_iterator(dir, ec))
+        if (!kept.count(file.path().string())) fs::remove_all(file.path(), ec);
     dir.clear();
   }
 };

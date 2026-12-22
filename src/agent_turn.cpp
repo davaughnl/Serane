@@ -43,6 +43,17 @@ using json::Array;
 using json::Object;
 using json::Value;
 
+// How often in a row a reply that ends the turn without finishing it is followed up.
+constexpr int kMaxFollowUps = 3;
+
+// Whether a reply says or does anything. Thinking alone doesn't, and some APIs refuse it back on its own.
+bool has_answer(const std::vector<Value>& blocks) {
+  return std::any_of(blocks.begin(), blocks.end(), [](const Value& b) {
+    const std::string& type = b["type"].as_str();
+    if (type == "text") return b["text"].as_str().find_first_not_of(" \t\r\n") != std::string::npos;
+    return type != "thinking" && type != "redacted_thinking";
+  });
+}
 
 }  // namespace
 
@@ -89,6 +100,18 @@ std::string Agent::report(const Instructions::Loaded& loaded) {
   for (const auto& p : loaded.paths) paths += (paths.empty() ? "" : ", ") + p;
   if (!paths.empty()) fe_->notice(Frontend::Level::Info, "instructions: " + paths);
   return tagged(kInstructionsTag, loaded.text);
+}
+
+void Agent::follow_up(bool cut_off, int n, int most) {
+  fe_->notice(Frontend::Level::Info, std::string(cut_off ? "the reply hit the output limit" : "the model sent no reply") +
+                                         "; asking it to go on (" + std::to_string(n) + "/" + std::to_string(most) + ")");
+  const std::string note =
+      cut_off ? "[pikachu] Your last reply was cut off by the output limit. Go on from where it stopped, in smaller steps."
+              : "[pikachu] Your last reply had no text and no tool call. If the task isn't finished, go on with it. If it is, "
+                "reply with a short summary.";
+  Value message(Object{{"role", "user"}, {"content", Value(Array{Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, note)}})})}});
+  mark_effort(message);
+  change(messages_.size(), 0, {std::move(message)}, {{"kind", "follow_up"}});
 }
 
 std::string Agent::run_turn(const std::string& text) {
@@ -296,6 +319,7 @@ std::string Agent::run_turn(json::Array user_content) {
   stats.stop_reason = "end_turn";
   StreamAccumulator acc{StreamCallbacks{}};
   bool answered = false;     // the model has replied to the prompt
+  int follow_ups = 0;        // sent since a reply that got somewhere
   bool new_message = false;  // the last message is one from add_messages() that it hasn't replied to
 
   for (int requests = 0;; ++requests) {
@@ -362,7 +386,8 @@ std::string Agent::run_turn(json::Array user_content) {
     }
 
     // An empty message would make the next request fail.
-    if (!acc.blocks.empty()) {
+    const bool has_reply = has_answer(acc.blocks);
+    if (has_reply || (acc.stop_reason == "pause_turn" && !acc.blocks.empty())) {
       Value reply(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}});
       if (cfg_.api != Api::AnthropicMessages) {
         if (cfg_.api == Api::OpenAIResponses) reply.set("items", Value(acc.items));
@@ -376,10 +401,25 @@ std::string Agent::run_turn(json::Array user_content) {
     for (size_t i = 0; i < acc.blocks.size(); ++i)
       if (acc.blocks[i]["type"].as_str() == "tool_use") tool_idx.push_back(i);
     if (tool_idx.empty()) {
+      // Models sometimes stop after only thinking, or run into the output limit, with the task unfinished.
+      // After a wake, saying nothing is a fine answer.
+      const bool cut_off = acc.stop_reason == "max_tokens";
+      const bool silent = !has_reply && acc.stop_reason == "end_turn" && !woken_;
+      if ((cut_off || silent) && follow_ups < kMaxFollowUps) {
+        ++follow_ups;
+        follow_up(cut_off, follow_ups, kMaxFollowUps);
+        continue;
+      }
+      if (silent) {
+        fe_->notice(Frontend::Level::Warn, "The model sent no reply.");
+        stats.stop_reason = "no_reply";
+        break;
+      }
       stats.stop_reason = acc.stop_reason.empty() ? "error" : acc.stop_reason;
       break;
     }
 
+    follow_ups = 0;
     Array results;
     feedback_.begin_batch();
     ReadBatch batch;
