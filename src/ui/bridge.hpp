@@ -53,6 +53,7 @@ class Bridge : public Frontend, public Backend, public Dialog {
   std::vector<std::string> take_back() override;
   void answer(Answer a, const std::string& feedback) override;
   void cancel() override;
+  void typing() override;
   void reply(std::optional<std::string> answer) override;
   std::shared_ptr<const std::vector<std::string>> files() override;
   std::shared_ptr<const Conversations> conversations() override;
@@ -65,6 +66,9 @@ class Bridge : public Frontend, public Backend, public Dialog {
   // ---- Frontend: the agent's thread ----
   void block_start(const std::string& type) override;
   void text_delta(std::string_view text) override;
+  void thinking_delta(std::string_view text) override;
+  void tool_writing(const Writing& progress) override;
+  void tool_output(const std::string& id, std::string_view text) override;  // a command's reader thread
   void block_stop(const json::Value& block) override;
   void reply_discarded() override;
   void tool_start(const std::string& id, const std::string& name, const json::Value& input) override;
@@ -103,6 +107,7 @@ class Bridge : public Frontend, public Backend, public Dialog {
   std::thread thread_;
   std::function<void()> first_;
   std::atomic<bool> stopping_{false};
+  std::atomic<bool> typing_{false};
   std::atomic<bool> in_command_{false};  // what's printed is a command's output
   int wake_[2] = {-1, -1};
 
@@ -114,6 +119,9 @@ class Bridge : public Frontend, public Backend, public Dialog {
   std::vector<Styled> printed_;
 
   std::mutex screen_mu_;  // view_, for the loaders' threads once stopping
+
+  std::mutex live_mu_;
+  std::map<std::string, std::string> live_;  // the end of running commands' output that the screen hasn't had, by id
 
   std::mutex ask_mu_;  // an approval waiting for its answer
   std::condition_variable asked_;

@@ -59,6 +59,8 @@ class Composer {
   std::vector<std::string> take();
   // The next thing to do between turns: messages as one prompt, or one command. False if nothing is queued.
   bool next(std::string& out);
+  // What the model or a command is doing, shown in the box's status line; "" for nothing. Any thread.
+  void set_activity(const std::string& what);
   // The turn didn't end normally, so nothing is sent by itself: puts the queue back in the draft.
   void stopped();
 
@@ -82,6 +84,8 @@ class Composer {
   std::mutex mu_;  // the draft and the queue. Taken before the terminal's lock, never after
   DraftEditor editor_;
   std::deque<std::string> queue_;
+  std::string activity_;
+  bool activity_changed_ = false;  // since it was drawn
   std::string pending_;  // bytes read but not handled yet
 
   bool open_ = false;

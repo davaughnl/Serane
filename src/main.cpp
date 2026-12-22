@@ -131,6 +131,8 @@ void usage() {
       "  PIKACHU_COMPACT_AT                    when automatic compaction starts: a share of the context window,\n"
       "                                   such as 60%, or a number of tokens (default 50%; 150000 if the\n"
       "                                   window isn't known)\n"
+      "  PIKACHU_NOTIFY                        when pikachu finishes or needs you while you're elsewhere: on\n"
+      "                                   (default: a desktop notification, or a bell), bell or off\n"
       "  PIKACHU_UI                            pixel: try the pixel interface in any terminal (it's tried in Rex,\n"
       "                                   Ghostty, kitty and WezTerm); plain: never use it\n"
       "  PIKACHU_UPDATE_CHECK                  off: don't look for new versions when a session starts\n"
@@ -587,6 +589,7 @@ int main(int argc, char** argv) {
   ax::TerminalFrontend fe(term, cfg.show_thinking);
   cfg.wakes = prompt.empty() && !no_wake;  // interactive sessions only: someone sees and approves woken turns
   cfg.leave_running = !prompt.empty();
+  cfg.reasoning_summaries = prompt.empty() || isatty(STDOUT_FILENO);  // a script has no use for them
   auto agent = std::make_unique<ax::Agent>(cfg, &fe, &mcp, &ax::g_cancel);
   const std::string title = saved.title;
   if (resuming) agent->resume(std::move(log), std::move(saved), what.fork);

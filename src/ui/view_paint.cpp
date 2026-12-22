@@ -6,6 +6,7 @@
 #include "axtui/markdown.hpp"
 #include "axtui/text.hpp"
 #include "axtui/widgets.hpp"
+#include "turn_summary.hpp"
 #include "ui/blocks.hpp"
 #include "ui/logo.hpp"
 #include "ui/prompt_layout.hpp"
@@ -18,13 +19,6 @@ namespace ax::ui {
 
 namespace {
 constexpr int kMaxCols = 112, kMenuRows = 8, kPreviewLines = 12, kPromptLines = 8;
-
-std::string seconds(double s) {
-  char b[32];
-  if (s >= 60) std::snprintf(b, sizeof b, "%dm %02ds", static_cast<int>(s) / 60, static_cast<int>(s) % 60);
-  else std::snprintf(b, sizeof b, "%.1fs", s);
-  return b;
-}
 
 std::string tokens(long n) {
   char b[32];
@@ -109,7 +103,7 @@ Node View::build(const Entry& e, size_t index) const {
   if (plus) head.push_back(axtui::text("  +" + std::to_string(plus), t_.green));
   if (minus) head.push_back(axtui::text("  -" + std::to_string(minus), t_.red));
   if (done && e.result.failed) head.push_back(axtui::text("  failed", t_.red));
-  if (done && e.result.seconds >= 0.1) head.push_back(axtui::text("  " + seconds(e.result.seconds), t_.faint));
+  if (done && e.result.seconds >= 0.1) head.push_back(axtui::text("  " + fmt_seconds(e.result.seconds), t_.faint));
 
   std::vector<Node> parts;
   parts.push_back(row(std::move(head)).id(more && done ? "tool:" + std::to_string(index) : ""));
@@ -136,6 +130,7 @@ Node View::build(const Entry& e, size_t index) const {
     }
     parts.push_back(row({axtui::text("└", t_.faint).width(ch * 2), axtui::text(out, t_.muted).grow()}).indent(ch * 2));
   }
+  if (!done && !e.pending && !e.live.empty()) parts.push_back(live_node(e));
   return col(std::move(parts)).indent(ch * 2);
 }
 
@@ -189,7 +184,8 @@ std::string View::doing() const {
       return v == "read" ? "reading" : v == "edit" ? "editing" : v == "write" ? "writing" : v == "patch" ? "patching" : v == "run" ? "running"
                                                                                                    : v;
     }
-  return !entries_.empty() && entries_.back().kind == Entry::Kind::Reply ? "writing" : "thinking";
+  if (!activity_.empty()) return activity_;
+  return !entries_.empty() && entries_.back().kind == Entry::Kind::Reply && thought_.empty() ? "writing" : "thinking";
 }
 
 std::string View::hint(double now) const {
@@ -222,11 +218,15 @@ Node View::bottom(double now) {
     out.push_back(space(lh * 0.5f));
   }
   if (running_ && !asking) {
+    if (!thought_.empty()) {
+      out.push_back(thought_node());
+      out.push_back(space(lh * 0.35f));
+    }
     const std::string time = std::to_string(static_cast<int>(now - started_)) + "s";
     out.push_back(row({custom(ch * 8, std::round(ch * 1.9f), [this, now](Paint& p, Rect r) {
                          blocks::wave(p.canvas, r, opt_.motion ? static_cast<float>(now) : 0.3f, t_);
                        }),
-                       axtui::text(doing(), t_.muted), axtui::text(time, t_.faint)})
+                       axtui::text(doing(), t_.muted).clip(), axtui::text(time, t_.faint)})
                       .gap(ch * 1.5f).pad(ch, 0).center());
     out.push_back(space(lh * 0.5f));
   }
@@ -396,7 +396,7 @@ double View::frame(Canvas& c, double now) {
   if (term_ && !opt_.background) {
     update_theme(term_->background());
     if (now >= next_theme_query_) {
-      term_->write("\x1b]11;?\x1b\\");
+      term_->write("\x1b[?1004h\x1b]11;?\x1b\\");  // focus reports too, which Ctrl-Z turns off
       next_theme_query_ = now + 1;
     }
     soon(std::max(0.0, next_theme_query_ - now));

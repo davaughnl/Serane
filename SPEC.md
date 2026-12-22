@@ -507,6 +507,8 @@ benchmark shows it helps.
         was saved (type, permissions, size, times including ctime, inode) and its parents must be real folders. Removals don't
         follow links, only empty folders are removed, and a file that has just appeared isn't replaced. There is still a moment between
         the check and the change.
+      - The save after a change runs in the background (`undo_queue.cpp`), as the model's next reply takes longer. It's
+        waited for before anything else may change files, before undoing, and at the end of the turn.
       - Undo takes a turn's own saves and puts back the files they changed, unless something else changed them in
         between or since. Turns with nothing left to undo are skipped. A restore counts as a turn.
       - Where branches, tags and the stash pointed is saved, to report it. pikachu doesn't change them.

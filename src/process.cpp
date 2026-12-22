@@ -47,6 +47,7 @@ void Processes::read_output(std::shared_ptr<Proc> p) {
       text.clear();
       p->cleaner.feed(data, text);
       p->add(text);
+      if (p->live && !text.empty()) p->live(text);
       if (p->listener && p->listener->output && !text.empty()) p->listener->output(p->id, text);
     }
     if (now_exited) {
@@ -200,6 +201,7 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
   p->cleaner.keep_crlf(!tty);
   p->preview = ctx.tool_previews && !tty && in["preview"].as_bool(true);
   p->logs = logs_;
+  p->live = ctx.on_output;
   if ((ctx.verification || p->preview) && !tty && !is_read_only_command(p->command))
     p->checks = std::make_unique<VerificationOutput>();
 
@@ -273,6 +275,7 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
     std::string text;
     {
       std::lock_guard<std::mutex> g(p->mu);
+      p->live = {};
       text = p->take();
     }
     retire(p);
@@ -282,6 +285,7 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
   const bool called = calls && (calls->used() || p->command.find("mcp call") != std::string::npos);
   calls.reset();  // before taking mu, which its thread may be waiting for
   std::unique_lock<std::mutex> lk(p->mu);
+  p->live = {};
   ToolResult res;
   res.is_error = p->exited && p->code != 0;
   if (!p->ended) {

@@ -18,9 +18,12 @@ class TildeScreen : public Screen {
   // Not changed here: a delta may end inside a path, so the view does it on the whole reply.
   void text(const std::string& delta) override { to_.text(delta); }
   void reply(const std::string& text) override;
+  void thinking(const std::string& delta) override { to_.thinking(delta); }  // the same
+  void writing(const std::string& what) override { to_.writing(what); }     // names a file, not its folder
   void discard_reply() override { to_.discard_reply(); }
   void tool_start(const ToolCall& call) override;
   void approve(const std::string& id, const std::string& always, const std::vector<DiffLine>& details) override;
+  void tool_output(const std::string& id, const std::string& text) override;
   void tool_end(const std::string& id, const ToolDone& result) override;
   void note(const std::vector<Styled>& pieces) override;
   void context(long used, long size) override { to_.context(used, size); }

@@ -42,6 +42,7 @@ add_library(axcore STATIC
   src/approvals.cpp
   src/agent.cpp
   src/agent_automation.cpp
+  src/browser_helper.cpp
   src/agent_context.cpp
   src/agent_mcp.cpp
   src/agent_request.cpp
@@ -49,6 +50,11 @@ add_library(axcore STATIC
   src/agent_warming.cpp
   src/agent_feedback.cpp
   src/agent_team.cpp
+  src/writing_progress.cpp
+  src/undo_queue.cpp
+  src/turn_summary.cpp
+  src/notify.cpp
+  src/term_markdown.cpp
   src/roles.cpp
   src/task_group.cpp
   src/agent_task.cpp
@@ -133,7 +139,7 @@ include(cmake/quickjs.cmake)
 include(cmake/axtui.cmake)
 if(PIKACHU_HAS_PIXEL_UI)
   # The pixel interface: the view, the PIKACHU wordmark, and the bridge to a session.
-  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/view_update.cpp src/ui/view_dialog.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
+  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/view_update.cpp src/ui/view_dialog.cpp src/ui/view_live.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
     src/ui/view_panels.cpp src/ui/panel.cpp src/ui/sidebar.cpp src/ui/changes.cpp src/ui/bridge_panels.cpp src/ui/tilde_screen.cpp)
   target_link_libraries(pikachuui PUBLIC axcore axtui)
   target_compile_options(pikachuui PRIVATE -Wall -Wextra -Wpedantic)
@@ -155,6 +161,18 @@ endif()
 target_compile_options(pikachu PRIVATE -Wall -Wextra -Wpedantic)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
+  # For size: pikachu waits for the network, the disk and other programs, not for its own code. AXTUI, which
+  # draws every pixel, stays built for speed: at -Oz it takes 1.75 times as long.
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag(-Oz PIKACHU_HAS_OZ)  # clang, and gcc 12 or later
+  foreach(t axcore pikachu pikachuui qjs)
+    if(TARGET ${t})
+      target_compile_options(${t} PRIVATE $<IF:$<BOOL:${PIKACHU_HAS_OZ}>,-Oz,-Os>)
+    endif()
+  endforeach()
+  if(TARGET axtui)
+    target_compile_options(axtui PRIVATE -O2)
+  endif()
   set_property(TARGET axcore pikachu PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
   if(PIKACHU_HAS_PIXEL_UI)
     set_property(TARGET axtui pikachuui PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
@@ -208,10 +226,13 @@ target_link_libraries(script_tests PRIVATE axcore)
 add_test(NAME script COMMAND script_tests)
 if(PIKACHU_HAS_PIXEL_UI)
   # Draws the interface without a terminal; PIKACHU_SHOTS=<folder> saves what it drew.
-  add_executable(ui_tests tests/test_ui.cpp)
+  add_executable(ui_tests tests/test_ui.cpp tests/test_ui_live.cpp)
   target_link_libraries(ui_tests PRIVATE pikachuui)
   add_test(NAME ui COMMAND ui_tests)
 endif()
+add_executable(live_tests tests/test_live.cpp)
+target_link_libraries(live_tests PRIVATE axcore)
+add_test(NAME live COMMAND live_tests)
 add_executable(update_tests tests/test_update.cpp)
 target_link_libraries(update_tests PRIVATE axcore)
 add_test(NAME update COMMAND update_tests)
@@ -227,6 +248,7 @@ add_test(NAME catalog COMMAND catalog_tests)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   add_test(NAME automation_disabled COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/automation_test.py $<TARGET_FILE:pikachu>)
+  add_test(NAME playwright_download COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/playwright_test.py $<TARGET_FILE:pikachu> ${CMAKE_SOURCE_DIR})
   option(PIKACHU_TEST_BROWSER "Run a local fixture in isolated Chrome" OFF)
   if(PIKACHU_TEST_BROWSER)
     add_test(NAME automation_browser COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/automation_test.py $<TARGET_FILE:pikachu> --browser)
@@ -262,6 +284,8 @@ if(Python3_FOUND)
     add_test(NAME pixel COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/pixel_test.py $<TARGET_FILE:pikachu>)
     set_tests_properties(pixel PROPERTIES TIMEOUT 120)
   endif()
+  add_test(NAME live_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/live_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(live_integration PROPERTIES TIMEOUT 120)
   add_test(NAME update_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/update_test.py $<TARGET_FILE:pikachu>
     $<$<BOOL:${PIKACHU_HAS_PIXEL_UI}>:--pixel>)
   set_tests_properties(update_integration PROPERTIES TIMEOUT 120)

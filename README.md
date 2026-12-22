@@ -294,6 +294,16 @@ report its background, set it explicitly, for example `PIKACHU_BACKGROUND=fff8ee
 | Enter while it works; ↑ | queue a message for the model; take queued ones back |
 | Esc or Ctrl-C; Ctrl-D | stop; quit |
 
+While it works, the interface shows what it's doing: the end of its thinking, the file being written and how far it has
+got, and the last lines a running command has printed. Each turn ends with its time, requests, tokens and, for models with
+a known price, its cost (not with a ChatGPT plan, where requests aren't paid for one by one). `--no-thinking` hides the
+thinking, and stops asking OpenAI for summaries of it. OpenAI may refuse those to an organization it hasn't verified;
+pikachu then says so and carries on without them.
+
+When a turn ends or needs your approval while you're in another window, pikachu sends a desktop notification, in terminals
+that show them, or rings the bell. `PIKACHU_NOTIFY=bell` always rings it, and `PIKACHU_NOTIFY=off` does neither. In terminals
+that don't say which window you're in, and in the text interface, it notifies after 10 seconds without you.
+
 Approvals are answered in the prompt: `y`, `a` (always) or `n`, then Enter, or type what to do instead. Keys pressed in
 the half second after a question appears don't answer it. `/restore <id>` doesn't ask again, as typing the id confirms
 it. `/resume` lists conversations, and `/resume <number>` continues one.
@@ -482,6 +492,7 @@ tool call, a limit, or a reply that was cut off). `--max-turns <n>` stops after 
 
 Start a new chat with `pikachu --browser` for isolated Chrome or `pikachu --computer-use` for macOS apps.
 Both flags can be combined. Each operation asks for approval in normal modes.
+Browser control needs Node.js 20+ and Chrome; the first use downloads Playwright (about 3 MB) from pikachu's release.
 [Setup, scope limits and examples](docs/automation.md) cover the optional dependencies and privacy settings.
 
 ### MCP servers
@@ -641,11 +652,13 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/mcp.cpp` | MCP client: config, stdio + Streamable HTTP, dual-version lifecycle, tool bridging |
 | `src/acp_agent.cpp` | `pikachu acp`: ACP agent (sessions, streaming updates, permissions, modes, config options) |
 | `src/acp_client.cpp` | `pikachu -a`: ACP client (launchers, auth, permissions, fs, plans, usage) |
-| `src/term_ui.cpp` | Terminal frontend |
+| `src/term_ui.cpp`, `src/term_markdown.cpp` | Terminal frontend, and markdown drawn as it arrives |
+| `src/writing_progress.cpp`, `src/turn_summary.cpp`, `src/notify.cpp` | Progress of a file being written, a turn's summary line, notifications |
 | `src/repl.cpp` | An interactive session: its commands and switching conversations, shared by both interfaces |
 | `src/update.cpp` | Looks for a newer release, and installs it with the built-in `install.sh` or Homebrew |
 | `src/ui/` | The pixel interface: the view, the traced PIKACHU wordmark, and the bridge that runs the agent on its own thread |
-| `src/undo.cpp` | Saves the project's files around changes, and puts them back |
+| `src/undo.cpp`, `src/undo_queue.cpp` | Saves the project's files around changes (after one, in the background), and puts them back |
+| `src/browser_helper.cpp` | Finds Playwright for browser control, or downloads it once |
 | `src/composer.cpp` | The message box: queueing messages, or sending them at once, while pikachu works |
 
 Claude API defaults: `claude-opus-5-5`, adaptive thinking (summaries shown dimmed), effort `high`,
@@ -653,7 +666,7 @@ streaming with `eager_input_streaming` tools, automatic prompt caching, server-s
 
 ## Build
 
-For optional browser control, run `npm ci --prefix automation --ignore-scripts` before configuring CMake.
+For browser control in a build from source, run `npm ci --prefix automation --ignore-scripts` before configuring CMake.
 
 ```
 cmake -S . -B build && cmake --build build -j

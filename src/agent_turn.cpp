@@ -164,8 +164,9 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
     allowed = a != Frontend::Approval::Deny;
   }
   const bool may_change = allowed && traits.may_change;
-  // Nothing has happened since the save after the last command.
-  if (may_change && !(saved && back_to_back) && !cancel_->load()) save_files("", cancel_);
+  // Nothing has happened since the save after the last command, but that has to finish before anything does.
+  if (may_change && saved && back_to_back) finish_saving();
+  else if (may_change && !cancel_->load()) save_files("", cancel_);
   if (cancel_->load()) {
     run.stop = true;
     return {"Not run: the user interrupted.", true, Value()};
@@ -188,7 +189,7 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
   if (name == "exec") {
     res = run_exec(id, input, run);
   } else {
-    res = execute(name, input, back_to_back, traits, *run.batch, index);
+    res = execute(name, input, back_to_back, traits, *run.batch, index, id);
     // An exec script's own writes aren't in writes_left: the script sees each check as it goes.
     if (!nested_checks && is_file_write_tool(name))
       for (const auto& path : tool_paths(ToolContext{cfg_.cwd}, name, input))
@@ -219,7 +220,7 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
   if (std::string calls = report_calls(); !calls.empty()) append_note(res, calls);
   if (command_calls_.declined) run.stop = true;  // as for one the model makes itself
   if (may_change) {
-    save_files(name + " " + tool_summary(name, input), nullptr);  // even if it was interrupted
+    save_files_soon(name + " " + tool_summary(name, input));  // even if it was interrupted
     std::vector<std::string> done = std::move(command_calls_.changes);
     done.push_back(name + " " + tool_summary(name, input).substr(0, 200) + (res.is_error ? " (failed)" : ""));
     for (const std::string& what : done) {
@@ -313,7 +314,8 @@ std::string Agent::run_turn(json::Array user_content) {
   append_feedback_state();
   auto t0 = std::chrono::steady_clock::now();
   const Usage used_before = totals_;
-  const int requests_before = requests_;
+  const int requests_before = requests_, unpriced_before = unpriced_requests_;
+  const double cost_before = cost_;
   cache_warned_ = false;
   TurnStats stats;
   stats.stop_reason = "end_turn";
@@ -511,7 +513,10 @@ std::string Agent::run_turn(json::Array user_content) {
   stats.generation_rate_sum = generation_rate_sum_;
   stats.generation_requests = generation_requests_;
   stats.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  // With a ChatGPT plan nothing is paid for each request, so a price would mislead.
+  if (cost_ > cost_before && unpriced_requests_ == unpriced_before && cfg_.provider != "chatgpt") stats.cost = cost_ - cost_before;
   fe_->turn_end(stats);
+  finish_saving();
   if (!processes_.list().empty()) save_files("background processes", nullptr);
   if (!changed_.empty()) {
     fe_->files_changed(changed_.size());

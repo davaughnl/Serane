@@ -44,9 +44,12 @@ class View : public axtui::App, public Screen {
   void turn_start() override;
   void text(const std::string& delta) override;
   void reply(const std::string& text) override;
+  void thinking(const std::string& delta) override;
+  void writing(const std::string& what) override;
   void discard_reply() override;
   void tool_start(const ToolCall& call) override;
   void approve(const std::string& id, const std::string& always, const std::vector<DiffLine>& details) override;
+  void tool_output(const std::string& id, const std::string& text) override;
   void tool_end(const std::string& id, const ToolDone& result) override;
   void note(const std::vector<Styled>& pieces) override;
   void context(long used, long size) override;
@@ -66,6 +69,8 @@ class View : public axtui::App, public Screen {
   axtui::Rect prompt_rect() const { return prompt_rect_; }
   axtui::Rect button_rect(const std::string& id) const;  // under the conversation: empty if it isn't shown
   bool running() const { return running_; }
+  std::string doing() const;  // the word beside the wave
+  const std::string& notified() const { return notified_; }  // the last notification
   bool approving() const { return !approval_.empty(); }
   std::string transcript();
   // A side panel by its command, such as "/changes": whether it's open, and whether it has the keys.
@@ -80,6 +85,7 @@ class View : public axtui::App, public Screen {
     std::vector<Styled> pieces;  // a note's, or a command's output
     ToolCall call;
     ToolDone result;
+    std::string live;              // the end of a running command's output
     std::vector<std::string> ids;  // more than one when reads are grouped
     size_t open = 0;               // how many of those haven't finished
     bool expanded = false, pending = false;
@@ -148,7 +154,12 @@ class View : public axtui::App, public Screen {
   void end_question();
   bool paint_hero(axtui::Paint& p, axtui::Rect r, double now) const;  // whether it's still moving
   void paint_conversation(axtui::Paint& p, double dt);
-  std::string doing() const;
+
+  // What is happening right now. See view_live.cpp.
+  axtui::Node thought_node() const;
+  axtui::Node live_node(const Entry& e) const;
+  bool away() const;  // whether the user seems to be looking at something else
+  void notify(const std::string& what);
 
   // Side panels. See view_panels.cpp.
   Panel* panel(const std::string& command) const;
@@ -207,6 +218,9 @@ class View : public axtui::App, public Screen {
   mutable std::shared_ptr<const std::vector<std::string>> ranked_files_;
   mutable std::string ranked_query_;
   mutable std::vector<std::string> ranked_;
+  std::string thought_, activity_, notified_;
+  std::optional<bool> focused_;  // whether the terminal is, once it has said so
+  double last_input_ = 0;
   std::string approval_, always_, draft_, copied_, message_;
   double approval_seen_ = -1, started_ = 0, last_frame_ = 0, first_frame_ = -1, message_until_ = -1, quit_until_ = -1;
   double next_theme_query_ = 0;

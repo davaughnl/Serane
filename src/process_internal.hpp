@@ -219,6 +219,7 @@ struct Processes::Proc {
   Clock::time_point last_output;
   TtyCleaner cleaner;
   Window fresh;
+  std::function<void(std::string_view)> live;  // also gets the output, until bash returns
   std::string last_line;   // the last one that isn't empty
   bool line_done = false;  // last_line is complete
 

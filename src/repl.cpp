@@ -384,6 +384,8 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
   }
   Composer composer(term, is_command);
   fe.set_composer(&composer);
+  // The terminal keeps what is typed until Enter, so connect while the first prompt is being written.
+  if (can_ask_user() && repl.setup_command().empty()) repl.agent().expect_prompt();
   Updater updater;
   std::string told;
   if (can_ask_user()) updater.check();
@@ -452,6 +454,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       repl.command(setup, quit);
       continue;
     }
+    fe.turn_started();
     composer.open();
     const std::string stop = repl.agent().run_user_turn(input);
     composer.close();

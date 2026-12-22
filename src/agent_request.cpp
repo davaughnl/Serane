@@ -111,6 +111,12 @@ void Agent::append_messages(std::string& s, size_t count) const {
   }
 }
 
+bool Agent::wants_summaries() const {
+  // Only OpenAI's own services are known to take this. Nobody watches a child agent think.
+  return cfg_.show_thinking && cfg_.reasoning_summaries && !summaries_refused_ && !cfg_.policy && request_effort() != "default" &&
+         (cfg_.provider == "openai" || cfg_.provider == "chatgpt");
+}
+
 std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
   const CacheInfo& cache = info_.cache;
   const std::string kept = retention();
@@ -136,6 +142,7 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
     req.custom_tools = info_.custom_tools;
     req.lite = info_.responses_lite;
     req.verbosity = info_.verbosity;
+    req.summaries = wants_summaries() && !compact_now;
     switch (cache.style) {
       case CacheInfo::Style::OpenAIKey:
         if (kept == "long") req.extra.emplace_back("prompt_cache_retention", cache.long_value);
@@ -248,6 +255,7 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
   const bool sent_long_cache = retention() == "long";
   const std::string url = cfg_.base_url + std::string(request_path(cfg_.api));
   std::string rejected_token;
+  WritingProgress writing([this](const Writing& w) { fe_->tool_writing(w); });
   StreamCallbacks cbs = {
       [this](const Value& b) {
         if (b["type"].as_str() == "tool_use") timing_.mark(timing_.first_tool);
@@ -264,6 +272,8 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
         else if (cfg_.show_thinking) fe_->thinking_delta(text);
       },
       [this](const Value& b) { if (cfg_.show_thinking || b["type"].as_str() != "thinking") fe_->block_stop(b); },
+      [&writing](size_t block, const std::string& tool, bool raw, std::string_view text) { writing.feed(block, tool, raw, text); },
+      wants_summaries(),
   };
   const bool own_summary = cfg_.api != Api::AnthropicMessages && compact_now;  // an ordinary reply, which isn't for the user
   if (own_summary) {
@@ -282,6 +292,7 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
     }
     partial_.clear();
     acc = StreamAccumulator(cbs, cfg_.api);
+    writing.reset();
     SseParser sse([&acc](std::string_view ev, std::string_view data) { acc.handle(ev, data); });
     const auto started = std::chrono::steady_clock::now();
     timing_ = {started};
@@ -352,7 +363,15 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
         // Not every model or gateway takes it. Without it the cache still works, for less time.
         long_cache_ = false;
         body = build_body(count, compact_now);
+        parsed = Value();
         fe_->notice(Frontend::Level::Info, "this model doesn't take the long prompt cache lifetime; using the default");
+        continue;
+      }
+      if (r.status == 400 && wants_summaries() && r.error_body.find("reasoning.summary") != std::string::npos) {
+        summaries_refused_ = true;  // OpenAI only gives them to verified organizations
+        body = build_body(count, compact_now);
+        parsed = Value();
+        fe_->notice(Frontend::Level::Info, "OpenAI doesn't give this account reasoning summaries, so the model's thinking isn't shown");
         continue;
       }
       if (r.status == 400 || r.status == 413) {
@@ -407,6 +426,9 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
 
 void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, size_t bytes, int64_t elapsed_ms) {
   const int64_t prompt = u.input + u.cache_read + u.cache_write;
+  const std::optional<double> cost = request_cost(info_, u, retention() == "long");  // list prices
+  if (prompt || u.output) ++(cost ? priced_requests_ : unpriced_requests_);
+  if (cost) cost_ += *cost;
   if (cfg_.usage_log.empty() || (!prompt && !u.output && ok)) return;
   // Numbers only, never content: so that where the tokens went can be worked out afterwards.
   Value line(Object{{"time", static_cast<double>(std::time(nullptr))},
@@ -447,7 +469,7 @@ void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, si
     line.set("transport", transport_);
   }
   if (!ok && status) line.set("status", static_cast<double>(status));
-  if (const auto cost = request_cost(info_, u, retention() == "long")) line.set("cost_usd", *cost);  // list prices
+  if (cost) line.set("cost_usd", *cost);
   if (!cfg_.role.empty()) line.set("role", cfg_.role);
   std::string text = line.dump();
   text += '\n';
