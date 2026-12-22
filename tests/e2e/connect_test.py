@@ -1,9 +1,10 @@
 """Connecting providers, choosing among all their models, and building a team, from inside a session, in both interfaces.
-Two providers are mocked: Lyber and Groq. argv: pikachu binary."""
+Two providers are mocked: Lyber and Groq. argv: pikachu binary, --pixel if it has the pixel interface, and optionally one test."""
 import http.server, json, os, pathlib, re, stat, subprocess, sys, tempfile, threading, urllib.parse, urllib.request
 
 from pixel_test import Terminal, check, until
 
+PIXEL = "--pixel" in sys.argv
 KEYS = {"lyber": "lyber-good", "groq": "groq-good"}
 MODELS = {"lyber": ["kimi", "ergo"], "groq": ["oss-big", "oss-small"]}
 DOWN, UP, ESC = "\x1b[B", "\x1b[A", "\x1b"
@@ -170,7 +171,7 @@ def unready_role(tmp):
     home.mkdir(parents=True)
     (home / "team.json").write_text(json.dumps({"enabled": True, "roles": {
         "far": {"description": "Far.", "provider": "groq"}, "near": {"description": "Near."}}}))
-    t = start(api, tmp, "home2", env={"LYBER_API_KEY": KEYS["lyber"]})
+    t = start(api, tmp, "home2", env={"LYBER_API_KEY": KEYS["lyber"]}, plain=not PIXEL)
     t.keys("hi\r")
     until(lambda: api.asked, "the request", pump=t.pump)
     task = next(x["function"]["description"] for x in api.asked[0][2]["tools"] if x["function"]["name"] == "task")
@@ -234,6 +235,7 @@ def browser(tmp):
     t.keys("\r", "/exit\n")
     until(t.exited, "pikachu to exit", pump=t.pump)
 
+    if not PIXEL: return
     t = start(api, tmp, "home5", env=env)  # the pixel interface, with esc
     t.keys("chatgpt", "\r")
     t.pump(0.5)
@@ -249,11 +251,12 @@ def browser(tmp):
 
 
 if __name__ == "__main__":
-    tests = {f.__name__: f for f in (pixel, unready_role, plain, browser)}
-    if len(sys.argv) > 2:  # one of them, by name
+    tests = {f.__name__: f for f in (pixel, unready_role, plain, browser) if PIXEL or f is not pixel}
+    named = [a for a in sys.argv[2:] if a != "--pixel"]
+    if named:
         with tempfile.TemporaryDirectory() as tmp:
-            tests[sys.argv[2]](tmp)
+            tests[named[0]](tmp)
     else:  # they share nothing, and mostly wait
-        runs = [subprocess.Popen([sys.executable, __file__, sys.argv[1], name]) for name in tests]
+        runs = [subprocess.Popen([sys.executable, __file__, *sys.argv[1:], name]) for name in tests]
         if any([r.wait() for r in runs]): raise SystemExit("connect tests failed")
         print("all connect tests passed")
