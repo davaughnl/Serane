@@ -60,6 +60,7 @@ add_library(axcore STATIC
   src/compaction.cpp
   src/calls.cpp
   src/term_ui.cpp
+  src/display_path.cpp
   src/composer.cpp
   src/undo.cpp
   src/undo_scan.cpp
@@ -116,7 +117,7 @@ include(cmake/axtui.cmake)
 if(PIKACHU_HAS_PIXEL_UI)
   # The pixel interface: the view, the PIKACHU wordmark, and the bridge to a session.
   add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
-    src/ui/view_panels.cpp src/ui/panel.cpp src/ui/sidebar.cpp src/ui/changes.cpp src/ui/bridge_panels.cpp)
+    src/ui/view_panels.cpp src/ui/panel.cpp src/ui/sidebar.cpp src/ui/changes.cpp src/ui/bridge_panels.cpp src/ui/tilde_screen.cpp)
   target_link_libraries(pikachuui PUBLIC axcore axtui)
   target_compile_options(pikachuui PRIVATE -Wall -Wextra -Wpedantic)
 endif()

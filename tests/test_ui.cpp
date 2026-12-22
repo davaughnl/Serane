@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "axtui/png.hpp"
+#include "display_path.hpp"
 #include "ui/logo.hpp"
 #include "ui/prompt_layout.hpp"
 #include "ui/view.hpp"
@@ -354,6 +355,24 @@ void stream_batches() {
   CHECK(s.view.transcript().find("lost") == std::string::npos && s.view.transcript().find("first") == std::string::npos);
 }
 
+// The home folder is shown as ~ everywhere: notes, commands, approvals, and replies split mid-path.
+void home_is_hidden() {
+  CHECK(ax::tilde_home("cd /home/ann/x && ls /home/ann", "/home/ann") == "cd ~/x && ls ~");
+  CHECK(ax::tilde_home("/home/anna /private/home/ann /home/ann.", "/home/ann") == "/home/anna /private/home/ann ~.");
+  CHECK(ax::tilde_home("/home/ann/a", "/") == "/home/ann/a");
+  Scene s;
+  s.view.post([](Screen& screen) { screen.note({{"instructions: /home/ann/ax/AGENTS.md", Tone::Faint}}); });
+  s.view.post([](Screen& screen) { screen.tool_start({"t1", "run", "cd /home/ann/ax && ls", {}}); });
+  s.view.post_text("see /home/a");
+  s.view.frame(s.canvas, 0);
+  s.view.post_text("nn/ax/notes");
+  s.view.frame(s.canvas, 0.02);
+  const std::string shown = s.view.transcript();
+  CHECK(shown.find("/home/ann") == std::string::npos);
+  CHECK(shown.find("~/ax/AGENTS.md") != std::string::npos && shown.find("cd ~/ax") != std::string::npos);
+  CHECK(shown.find("see ~/ax/notes") != std::string::npos);
+}
+
 void prompt_wrapping() {
   const std::string text = "hello world again\n猫x";
   PromptLayout layout(text, 8);
@@ -462,6 +481,8 @@ void side_panels() {
 }
 
 int main() {
+  setenv("HOME", "/home/ann", 1);
+  home_is_hidden();
   side_panels();
   prompt_selection();
   prompt_wrapping();

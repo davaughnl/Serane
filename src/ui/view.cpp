@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "axtui/text.hpp"
+#include "display_path.hpp"
 #include "ui/blocks.hpp"
 #include "ui/changes.hpp"
 #include "ui/prompt_layout.hpp"
@@ -161,7 +162,8 @@ void View::turn_start() {
 
 void View::text(const std::string& delta) {
   if (entries_.empty() || entries_.back().kind != Entry::Kind::Reply) add(Entry::Kind::Reply);
-  entries_.back().text += delta;
+  // Over the whole reply, as a path may be split between deltas.
+  entries_.back().text = tilde_home(entries_.back().text + delta);
   entries_.back().stale = true;
 }
 

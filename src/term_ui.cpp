@@ -13,6 +13,7 @@
 #include <cstring>
 
 #include "composer.hpp"
+#include "display_path.hpp"
 
 namespace ax {
 
@@ -115,7 +116,7 @@ std::string fmt_tokens(int64_t n) {
 void Term::out(std::string_view s) {
   if (s.empty()) return;
   std::lock_guard<std::recursive_mutex> g(mu_);
-  const std::string safe = visible(s);
+  const std::string safe = tilde_home(visible(s));
   last_ = safe.back();
   if (sink_) return sink_(safe, style_);
   std::fwrite(safe.data(), 1, safe.size(), stdout);
@@ -125,7 +126,7 @@ void Term::out(std::string_view s) {
 void Term::reply(std::string_view s) {
   std::lock_guard<std::recursive_mutex> g(mu_);
   if (!sink_) return out(s);
-  const std::string safe = visible(s);
+  const std::string safe = tilde_home(visible(s));
   if (safe.empty()) return;
   last_ = safe.back();
   sink_(safe, ansi::markdown);

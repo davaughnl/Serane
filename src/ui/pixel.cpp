@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "axtui/loop.hpp"
+#include "display_path.hpp"
 #include "repl.hpp"
 #include "ui/bridge.hpp"
 #include "ui/view.hpp"
@@ -44,19 +45,13 @@ bool worth_trying() {
          term == "xterm-kitty" || term == "xterm-ghostty";
 }
 
-std::string with_tilde(std::string path) {
-  const char* home = std::getenv("HOME");
-  const size_t n = home ? std::strlen(home) : 0;
-  if (n > 1 && path.compare(0, n, home) == 0 && (path.size() == n || path[n] == '/')) path = "~" + path.substr(n);
-  return path;
-}
 }  // namespace
 
 bool run_pixel(Repl& repl, const std::function<void()>& start) {
   if (!worth_trying()) return false;
   Bridge bridge(repl);
   View::Options opt;
-  opt.cwd = with_tilde(repl.agent().config().cwd);
+  opt.cwd = tilde_home(repl.agent().config().cwd);
   opt.motion = !std::getenv("NO_MOTION");
   if (const char* f = std::getenv("PIKACHU_FONT"); f && *f) opt.font = f;
   if (const char* bg = std::getenv("PIKACHU_BACKGROUND"); bg && *bg) {

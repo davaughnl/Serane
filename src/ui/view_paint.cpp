@@ -9,6 +9,7 @@
 #include "ui/blocks.hpp"
 #include "ui/logo.hpp"
 #include "ui/prompt_layout.hpp"
+#include "ui/tilde_screen.hpp"
 #include "ui/view.hpp"
 
 using namespace axtui;
@@ -403,7 +404,8 @@ double View::frame(Canvas& c, double now) {
       }
     }
   }
-  for (auto& f : posted) f(*this);
+  TildeScreen shown(*this);
+  for (auto& f : posted) f(shown);
   if (!batch.empty()) text(batch);
   queued_ = backend_.queued();
   auto soon = [&](double s) { next = next < 0 ? s : std::min(next, s); };
