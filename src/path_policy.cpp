@@ -52,7 +52,7 @@ bool secret_name(const fs::path& p) {
   std::string parent;
   for (const auto& part : p) {
     const std::string dir = lower(part.string());
-    if (dirs.count(dir) || (parent == ".pikachu" && (dir == "sessions" || dir == "undo"))) return true;  // saved conversations and files
+    if (dirs.count(dir) || (parent == ".pikachu" && (dir == "sessions" || dir == "undo" || dir == "keys.json"))) return true;  // saved conversations, files and API keys
     parent = dir;
   }
   const std::string name = lower(p.filename().string());

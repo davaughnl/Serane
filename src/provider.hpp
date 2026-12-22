@@ -43,6 +43,14 @@ const std::vector<Provider>& providers();
 const Provider* find_provider(const std::string& id);
 // The ones that are signed in, or need no key.
 std::vector<const Provider*> ready_providers();
+// How the user connected a provider.
+enum class Connection { None, NotNeeded, Browser, Environment, SavedKey };
+Connection connection(const Provider& p);
+// Tries a key with the provider's model list. False with `error` if the provider refuses it. True if it can't be told,
+// with why in `error`: some lists are public, and some keys may use models but not list them.
+bool check_key(const Provider& p, const std::string& key, const Config& base, std::string& error);
+// Why models.json couldn't be used, or "".
+const std::string& provider_config_error();
 const ProviderModel* find_provider_model(const std::string& provider, const std::string& model);
 ModelInfo configured_model_info(const std::string& provider, const std::string& model);
 // The output limit to request: `requested`, capped by the configured model's maxTokens, or, without one, by a
@@ -57,14 +65,14 @@ void reload_providers();
 bool merge_provider_config(std::vector<Provider>& list, const json::Value& config, std::string& error);
 bool load_provider_config(std::vector<Provider>& list, std::string& error);
 
-// Sets up cfg for a provider: `id`, else $PIKACHU_PROVIDER, else Anthropic if it has a key, else the only
-// one that is signed in. It never guesses between several, since that decides who gets the user's code.
+// Sets up cfg for a provider: `id`, else $PIKACHU_PROVIDER, else the one the user last chose, else Anthropic if it has
+// a key, else the only one that is signed in. If none can be chosen, cfg.provider stays as it is. It never guesses between several, since that decides who gets the user's code.
 // An empty `model` means $PIKACHU_MODEL or the provider's default.
 // Without need_key, a provider with a public model list works without one.
 bool set_provider(Config& cfg, const std::string& id, const std::string& model, std::string& error, bool need_key = true);
 
 // The models the provider lists, one per line.
-bool list_models(const Config& cfg, std::vector<std::string>& out, std::string& error);
+bool list_models(const Config& cfg, std::vector<std::string>& out, std::string& error, long timeout_ms = 30000);
 
 // Every variable that holds a provider's key or token.
 std::vector<std::string> provider_keys();

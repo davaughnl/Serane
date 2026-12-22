@@ -51,6 +51,8 @@ add_library(axcore STATIC
   src/agent_team.cpp
   src/roles.cpp
   src/task_group.cpp
+  src/agent_task.cpp
+  src/project_copy.cpp
   src/team_cli.cpp
   src/rpc.cpp
   src/mcp.cpp
@@ -67,6 +69,7 @@ add_library(axcore STATIC
   src/undo_actions.cpp
   src/acp_agent.cpp
   src/acp_client.cpp
+  src/acp_agents.cpp
   src/feedback.cpp
   src/events.cpp
   src/notes.cpp
@@ -97,11 +100,18 @@ add_library(axcore STATIC
   src/history.cpp
   src/repl.cpp
   src/repl_settings.cpp
+  src/repl_models.cpp
   src/repl_handoff.cpp
   src/handoff.cpp
   src/choices.cpp
   src/update.cpp
   src/update_cli.cpp
+  src/credentials.cpp
+  src/model_list.cpp
+  src/dialog.cpp
+  src/connect.cpp
+  src/team_file.cpp
+  src/team_dialog.cpp
 )
 target_include_directories(axcore PUBLIC src)
 # install.sh is built in, so an update runs the installer this version was tested with.
@@ -123,7 +133,7 @@ include(cmake/quickjs.cmake)
 include(cmake/axtui.cmake)
 if(PIKACHU_HAS_PIXEL_UI)
   # The pixel interface: the view, the PIKACHU wordmark, and the bridge to a session.
-  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/view_update.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
+  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/view_update.cpp src/ui/view_dialog.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
     src/ui/view_panels.cpp src/ui/panel.cpp src/ui/sidebar.cpp src/ui/changes.cpp src/ui/bridge_panels.cpp src/ui/tilde_screen.cpp)
   target_link_libraries(pikachuui PUBLIC axcore axtui)
   target_compile_options(pikachuui PRIVATE -Wall -Wextra -Wpedantic)
@@ -257,6 +267,8 @@ if(Python3_FOUND)
   set_tests_properties(update_integration PROPERTIES TIMEOUT 120)
   add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
+  add_test(NAME connect COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/connect_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(connect PROPERTIES TIMEOUT 120)
   add_test(NAME handoff COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/handoff_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(handoff PROPERTIES TIMEOUT 120)
 endif()

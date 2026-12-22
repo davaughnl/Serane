@@ -515,17 +515,14 @@ bool chatgpt_token(std::string& token, std::string& error, const std::string& re
   return true;
 }
 
-int chatgpt_login() {
+bool chatgpt_sign_in(const std::function<void(const std::string&)>& show_url, std::string& done, std::string& why) {
   std::string error, host_id, client_id;
   bool consent = false, first = false;
   {
     Store store;
     if (store.data["host_id"].as_str().empty()) {
       store.data.set("host_id", new_host_id());
-      if (!store.save(error)) {
-        std::fprintf(stderr, "pikachu: %s\n", error.c_str());
-        return 1;
-      }
+      if (!store.save(why)) return false;
     }
     host_id = store.data["host_id"].as_str();
     client_id = store.data["client_id"].as_str();
@@ -533,9 +530,9 @@ int chatgpt_login() {
     first = client_id.empty();
   }  // don't hold the lock while the user is in the browser
 
-  auto fail = [&](const std::string& why) {
-    std::fprintf(stderr, "pikachu: couldn't sign in: %s\n", visible(why).c_str());
-    return g_cancel.load() ? 130 : 1;
+  auto fail = [&](const std::string& reason) {
+    why = "couldn't sign in: " + reason;
+    return false;
   };
   int port = 0;
   const int server = listen_local(port);
@@ -556,8 +553,7 @@ int chatgpt_login() {
                                {"code_challenge", base64url(sha256(verifier))}});
   if (consent) params.emplace_back("prompt", "consent");
   const std::string url = issuer() + "/api/accounts/authorize?" + encode(params);
-  std::printf("Continue with ChatGPT in your browser. If it doesn't open, go to:\n%s\n", url.c_str());
-  std::fflush(stdout);
+  show_url(url);
 #ifdef __APPLE__
   const char* opener = "/usr/bin/open";
 #else
@@ -624,35 +620,54 @@ int chatgpt_login() {
     return fail("you signed in, but didn't let pikachu use your ChatGPT plan. Run `pikachu login` to allow it, or use an API key");
   }
   const std::string& email = claims["email"].as_str();
-  std::printf("Signed in to ChatGPT%s.\n", email.empty() ? "" : (" as " + visible(email)).c_str());
-  if (first) std::puts("You're using your ChatGPT plan: requests count towards its limits, not an OpenAI API bill.");
-  std::printf("Manage usage: %s\nTo use it: pikachu -p chatgpt\n", kUsage);
-  return 0;
+  done = "Signed in to ChatGPT" + (email.empty() ? "" : " as " + visible(email)) + ".\n";
+  if (first) done += "You're using your ChatGPT plan: requests count towards its limits, not an OpenAI API bill.\n";
+  done += std::string("Manage usage: ") + kUsage + "\n";
+  return true;
 }
 
-int chatgpt_logout() {
+int chatgpt_login() {
+  std::string done, why;
+  const bool ok = chatgpt_sign_in(
+      [](const std::string& url) {
+        std::printf("Continue with ChatGPT in your browser. If it doesn't open, go to:\n%s\n", url.c_str());
+        std::fflush(stdout);
+      },
+      done, why);
+  if (ok) std::printf("%sTo use it: pikachu -p chatgpt\n", done.c_str());
+  else std::fprintf(stderr, "pikachu: %s\n", visible(why).c_str());
+  return ok ? 0 : g_cancel.load() ? 130 : 1;
+}
+
+bool chatgpt_sign_out(std::string& done, std::string& why) {
   std::string error;
   Store store;
   if (!store.locked()) {
-    std::fprintf(stderr, "pikachu: couldn't lock %s\n", store.path().c_str());
-    return 1;
+    why = "couldn't lock " + store.path();
+    return false;
   }
   const std::string token = store.data["session"]["refresh_token"].as_str();
   if (token.empty()) {
-    std::puts("Not signed in to ChatGPT.");
-    return 0;
+    done = "Not signed in to ChatGPT.\n";
+    return true;
   }
   const bool revoked = revoke(token, store.data["client_id"].as_str(), error);
-  std::string why;
   store.data.set("session", Value());
   if (!store.save(why)) {
-    std::fprintf(stderr, "pikachu: couldn't delete the sign-in: %s\n", why.c_str());
-    return 1;
+    why = "couldn't delete the sign-in: " + why;
+    return false;
   }
-  std::puts("Signed out of ChatGPT.");
-  if (!revoked)
-    std::printf("OpenAI didn't confirm it (%s). To make sure, disconnect pikachu in ChatGPT's settings.\n", visible(error).c_str());
-  return revoked ? 0 : 1;
+  done = "Signed out of ChatGPT.\n";
+  if (!revoked) done += "OpenAI didn't confirm it (" + visible(error) + "). To make sure, disconnect pikachu in ChatGPT's settings.\n";
+  return revoked;
+}
+
+int chatgpt_logout() {
+  std::string done, why;
+  const bool ok = chatgpt_sign_out(done, why);
+  std::fputs(done.c_str(), stdout);
+  if (!why.empty()) std::fprintf(stderr, "pikachu: %s\n", visible(why).c_str());
+  return ok ? 0 : 1;
 }
 
 }  // namespace ax

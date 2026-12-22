@@ -551,6 +551,9 @@ benchmark shows it helps.
       delivery; see [the subagent architecture spec](docs/subagents.md)
   - [x] Stage 1: blocking `run` groups, `team.json` roles, `pikachu team` and `/team`, tool and file limits, approvals
         relayed to the main thread, undo and change notes around the group (`roles.cpp`, `task_group.cpp`)
+  - [x] Roles done by another agent over ACP (Claude Code, Codex, Grok...), in a private copy of the project from which only
+        the task's files are taken back (`agent_task.cpp`, `project_copy.cpp`)
+  - [x] Setting up the team in a session: `/team` (`team_dialog.cpp`, `team_file.cpp`)
   - [ ] Stage 2: background groups and wake-up; team mode in `pikachu acp`
 - [ ] MCP server mode (`pikachu mcp`): expose pikachu's tools to other agents
 - [ ] Library build (`libax`): C API for embedding the agent core
@@ -583,7 +586,11 @@ benchmark shows it helps.
 
 ## Phase 7 — providers and platforms
 
-- [ ] Model switching mid-session (`/model`), per-message effort
+- [x] Model switching mid-session (`/model`), across every connected provider: another provider's model takes over as `/handoff`
+      does (`model_list.cpp`, `repl_models.cpp`)
+- [x] Connecting providers in a session (`/login`, `/logout`): keys are checked, then kept in `~/.pikachu/keys.json` with mode 0600
+      and never put in the environment. A session can start with no provider, and asks for one (`connect.cpp`)
+- [ ] Per-message effort
 - [ ] Claude on Bedrock / Vertex / Foundry endpoints
 - [x] Responses API (`responses.cpp`): OpenAI, xAI, Vercel AI Gateway, OpenCode, or any server that has it
       (`OPENAI_BASE_URL`). Requests are stateless (`store: false`). Output items, with their encrypted reasoning, are
@@ -592,7 +599,8 @@ benchmark shows it helps.
       are sent with `strict: false`, so optional fields stay optional
 - [x] Compaction on these providers: the model writes the summary as an ordinary reply that isn't shown, and it goes
       first in the history as an `<pikachu-note>`. Otherwise it works as it does for Claude
-- [x] Choosing a provider (`provider.cpp`): `-p`, `PIKACHU_PROVIDER`, Anthropic if it has a key, or the only one set up.
+- [x] Choosing a provider (`provider.cpp`): `-p`, `PIKACHU_PROVIDER`, the one last chosen in a session, Anthropic if it has a key,
+      or the only one set up.
       pikachu never guesses between several. `pikachu models` lists a provider's models
 - [x] Sign in with ChatGPT (`chatgpt.cpp`), as documented at developers.openai.com/siwc/token-sharing-open-source:
       a public client registered at the first sign-in, PKCE, a callback on 127.0.0.1 checked against `state`, and

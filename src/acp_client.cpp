@@ -44,34 +44,6 @@ std::string read_text(const std::string& p) {
   return std::move(ss).str();
 }
 
-void add_user_agents(std::vector<AcpAgentSpec>& out, const std::string& path) {
-  std::string text = read_text(path);
-  if (text.empty()) return;
-  Value v;
-  if (!json::try_parse(text, v)) {
-    std::fprintf(stderr, "pikachu: %s: invalid JSON\n", path.c_str());
-    return;
-  }
-  const Value* map = v.find("agents");
-  if (!map) map = &v;
-  for (const auto& [id, a] : map->members()) {
-    if (!a.is_object()) continue;
-    for (size_t i = 0; i < out.size(); ++i)
-      if (out[i].id == id) out.erase(out.begin() + static_cast<long>(i));
-    if (a["disabled"].as_bool(false) || a["command"].as_str().empty()) continue;
-    AcpAgentSpec s;
-    s.id = id;
-    s.label = a["label"].as_str().empty() ? id : a["label"].as_str();
-    std::vector<std::string> argv{a["command"].as_str()};
-    for (const Value& x : a["args"].items()) argv.push_back(x.as_str());
-    s.launches.push_back(std::move(argv));
-    for (const auto& [k, ev] : a["env"].members()) s.env.emplace_back(k, ev.as_str());
-    s.install_hint = a["installHint"].as_str().empty() ? "couldn't find `" + a["command"].as_str() + "`"
-                                                        : a["installHint"].as_str();
-    out.push_back(std::move(s));
-  }
-}
-
 // Text shown for a tool call's content when it finishes.
 std::string content_text(const Value& content) {
   std::string out;
@@ -341,55 +313,18 @@ int run_interactive(const std::vector<std::string>& argv, const EnvList& env) {
 
 }  // namespace
 
-std::vector<AcpAgentSpec> acp_agents() {
-  std::vector<AcpAgentSpec> out = {
-      {"claude", "Claude Code",
-       {{"claude-agent-acp"}, {"npx", "-y", "@agentclientprotocol/claude-agent-acp"}},
-       {},
-       "needs Node.js and a Claude login: npm i -g @agentclientprotocol/claude-agent-acp"},
-      {"codex", "Codex",
-       {{"codex-acp"}, {"npx", "-y", "@agentclientprotocol/codex-acp"}},
-       {},
-       "needs Node.js and a ChatGPT login: npm i -g @agentclientprotocol/codex-acp"},
-      {"gemini", "Gemini CLI",
-       {{"gemini", "--acp"}, {"npx", "-y", "@google/gemini-cli", "--acp"}},
-       {},
-       "needs Node.js: npm i -g @google/gemini-cli"},
-      {"fx", "fx", {{"~/.local/bin/fx", "acp"}, {"fx", "acp"}}, {}, "install fx from fx.sh"},
-      {"opencode", "OpenCode", {{"~/.opencode/bin/opencode", "acp"}, {"opencode", "acp"}}, {}, "install it from opencode.ai"},
-      {"grok", "Grok", {{"~/.grok/bin/grok", "agent", "stdio"}, {"grok", "agent", "stdio"}}, {},
-       "install the Grok CLI from x.ai, then run grok login"},
-  };
-  // Point the adapters at the user's own CLIs when they are installed.
-  if (std::string c = which("claude"); !c.empty()) out[0].env.emplace_back("CLAUDE_CODE_EXECUTABLE", c);
-  if (std::string c = which("codex"); !c.empty()) out[1].env.emplace_back("CODEX_PATH", c);
-  const char* home = std::getenv("HOME");
-  if (home) {
-    add_user_agents(out, std::string(home) + "/.gx/agents.json");
-    add_user_agents(out, std::string(home) + "/.pikachu/agents.json");
-  }
-  return out;
-}
-
 int run_acp_client(const std::string& agent_id, const Config& cfg, const std::string& prompt,
                    const std::vector<McpServerConfig>& mcp_servers) {
   Term term(cfg.color);
   std::vector<AcpAgentSpec> agents = acp_agents();
-  const AcpAgentSpec* spec = nullptr;
-  for (const auto& a : agents)
-    if (a.id == agent_id) spec = &a;
+  const AcpAgentSpec* spec = find_acp_agent(agents, agent_id);
   if (!spec) {
     std::string ids;
     for (const auto& a : agents) ids += (ids.empty() ? "" : ", ") + a.id;
     std::fprintf(stderr, "pikachu: unknown agent \"%s\" (known: %s)\n", agent_id.c_str(), ids.c_str());
     return 2;
   }
-  const std::vector<std::string>* launch = nullptr;
-  for (const auto& l : spec->launches)
-    if (!which(l[0]).empty()) {
-      launch = &l;
-      break;
-    }
+  const std::vector<std::string>* launch = acp_launch(*spec);
   if (!launch) {
     std::fprintf(stderr, "pikachu: can't start %s: %s\n", spec->label.c_str(), spec->install_hint.c_str());
     return 1;
@@ -437,11 +372,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   term.styled(ansi::dim, "starting " + spec->label + "…\n");
   RpcPeer::Reply init = peer.call(
       "initialize",
-      Value(Object{{"protocolVersion", 1},
-                   {"clientCapabilities", Value(Object{{"fs", Value(Object{{"readTextFile", true}, {"writeTextFile", true}})},
-                                                       {"terminal", false},
-                                                       {"auth", Value(Object{{"terminal", true}})}})},
-                   {"clientInfo", Value(Object{{"name", "pikachu"}, {"title", "pikachu"}, {"version", PIKACHU_VERSION}})}}),
+      acp_initialize_params(true),
       180000, &g_cancel);
   if (!init.ok) return fail("initialize: " + (init.message.empty() ? std::string("no response") : init.message));
   bool mcp_http = init.result["agentCapabilities"]["mcpCapabilities"]["http"].as_bool(false);

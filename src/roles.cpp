@@ -1,5 +1,4 @@
 #include "roles.hpp"
-#include "tools.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -8,9 +7,11 @@
 #include <fstream>
 #include <sstream>
 
+#include "acp.hpp"
 #include "agent.hpp"
 #include "provider.hpp"
 #include "rpc.hpp"
+#include "team_file.hpp"
 #include "tools.hpp"
 
 namespace ax {
@@ -51,7 +52,7 @@ bool read_role(const std::string& name, const Value& v, const std::string& where
                std::string& error) {
   const bool orchestrator = name == "orchestrator";
   if (!v.is_object()) { error = where + " must be an object"; return false; }
-  static const std::set<std::string> kAll = {"description", "provider", "model", "effort", "tools",
+  static const std::set<std::string> kAll = {"description", "provider", "model", "effort", "tools", "agent", "edits",
                                              "instructions", "instructionsFile", "maxTurns"};
   static const std::set<std::string> kOrchestrator = {"provider", "model", "effort"};
   const auto& allowed = orchestrator ? kOrchestrator : kAll;
@@ -64,8 +65,24 @@ bool read_role(const std::string& name, const Value& v, const std::string& where
     }
   }
   if (!line(v, "description", role.description, where, error) || !line(v, "provider", role.provider, where, error) ||
-      !line(v, "model", role.model, where, error) || !line(v, "effort", role.effort, where, error))
+      !line(v, "model", role.model, where, error) || !line(v, "effort", role.effort, where, error) ||
+      !line(v, "agent", role.agent, where, error))
     return false;
+  if (!role.agent.empty()) {
+    for (const char* key : {"provider", "tools", "maxTurns"})
+      if (v.find(key)) {
+        error = where + ": " + key + " can't be used with agent, which brings its own" +
+                (std::string(key) == "tools" ? "; use \"edits\" to say whether it may change files" : "");
+        return false;
+      }
+    role.tools.clear();
+    role.edits = name == "worker";
+  }
+  if (const Value* e = v.find("edits")) {
+    if (role.agent.empty()) { error = where + ".edits is for roles with an agent; give this one write tools in tools"; return false; }
+    if (!e->is_bool()) { error = where + ".edits must be true or false"; return false; }
+    role.edits = e->as_bool();
+  }
   if (role.description.empty() && !orchestrator && name != "worker") {
     error = where + ": a role you add needs a description, so the orchestrator knows when to use it";
     return false;
@@ -132,6 +149,7 @@ const std::set<std::string>& child_tools() {
 }
 
 bool writes(const Role& role) {
+  if (!role.agent.empty()) return role.edits;
   return std::any_of(role.tools.begin(), role.tools.end(), [](const std::string& t) { return is_file_write_tool(t); });
 }
 
@@ -207,8 +225,7 @@ std::string project_team_file(const std::string& cwd) { return cwd + "/.pikachu/
 
 bool load_team(const std::string& cwd, bool project_ok, TeamConfig& team, std::string& skipped, std::string& error) {
   team = builtin_team();
-  const char* custom = std::getenv("PIKACHU_TEAM_FILE");
-  const std::string user = custom && *custom ? expand_home(custom) : expand_home("~/.pikachu/team.json");
+  const std::string user = user_team_file();
   const std::string project = project_team_file(cwd);
   std::error_code ec;
   const bool same = fs::equivalent(user, project, ec);
@@ -278,16 +295,68 @@ bool child_config(const Config& base, const Role& role, const std::string& provi
   return true;
 }
 
+bool child_agent(const std::string& id, AcpAgentSpec& out, std::string& error) {
+  const std::vector<AcpAgentSpec> agents = acp_agents();
+  const AcpAgentSpec* found = find_acp_agent(agents, id);
+  if (!found) {
+    std::string ids;
+    for (const AcpAgentSpec& a : agents) ids += (ids.empty() ? "" : ", ") + a.id;
+    error = "unknown agent " + visible(id) + " (choose from " + ids + ")";
+    return false;
+  }
+  if (!acp_agent_installed(*found)) { error = found->label + " isn't installed: " + found->install_hint; return false; }
+  out = *found;
+  return true;
+}
+
+std::vector<std::string> ready_agents() {
+  std::vector<std::string> out;
+  for (const AcpAgentSpec& a : acp_agents())
+    if (acp_agent_installed(a)) out.push_back(a.id);
+  return out;
+}
+
+std::string role_runs_on(const Role& role) {
+  std::string where = role.agent;
+  if (!role.agent.empty()) {
+    const std::vector<AcpAgentSpec> agents = acp_agents();
+    if (const AcpAgentSpec* a = find_acp_agent(agents, role.agent)) where = a->label;
+    if (!role.model.empty()) where += ", model " + role.model;
+  } else if (!role.provider.empty()) {
+    where = role.provider + (role.model.empty() ? "" : "/" + role.model);
+  } else {
+    where = role.model.empty() ? "your model" : role.model;
+  }
+  return where + (role.effort.empty() ? "" : " (" + role.effort + ")");
+}
+
 bool check_team(const TeamConfig& team, const Config& base, std::string& error) {
-  for (const Role& r : team.roles) {
-    if (r.name == "orchestrator") continue;
-    Config c;
-    if (!child_config(base, r, "", "", "", c, error)) {
+  for (const Role& r : team.roles)
+    if (!role_ready(r, base, error)) {
       error = "role " + r.name + " (" + r.source + "): " + error;
       return false;
     }
-  }
   return true;
+}
+
+bool role_ready(const Role& role, const Config& base, std::string& error) {
+  Config c;
+  AcpAgentSpec agent;
+  if (role.name == "orchestrator") return true;
+  return role.agent.empty() ? child_config(base, role, "", "", "", c, error) : child_agent(role.agent, agent, error);
+}
+
+std::vector<std::string> drop_unready(TeamConfig& team, const Config& base) {
+  std::vector<std::string> out;
+  for (size_t i = team.roles.size(); i-- > 0;) {
+    std::string error;
+    Role& role = team.roles[i];
+    if (role_ready(role, base, error)) continue;
+    out.push_back(role.name + " can't work now: " + error);
+    if (role.name == "worker") role = builtin_team().roles[1];
+    else team.roles.erase(team.roles.begin() + static_cast<long>(i));
+  }
+  return out;
 }
 
 std::vector<std::string> team_lines(const TeamConfig& team, const Config& base) {
@@ -296,6 +365,9 @@ std::vector<std::string> team_lines(const TeamConfig& team, const Config& base) 
     std::string where, problem;
     if (r.name == "orchestrator") {
       where = base.provider + "/" + base.model + " (" + base.effort + ")";
+    } else if (!r.agent.empty()) {
+      AcpAgentSpec agent;
+      where = child_agent(r.agent, agent, problem) ? role_runs_on(r) + (r.edits ? "" : "  read-only") : "not ready: " + problem;
     } else {
       Config c;
       if (child_config(base, r, "", "", "", c, problem)) where = c.provider + "/" + c.model + " (" + c.effort + ")";

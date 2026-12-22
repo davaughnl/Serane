@@ -102,8 +102,8 @@ void usage() {
       "  ~/.pikachu/mcp.json, ./.mcp.json  MCP servers ({\"mcpServers\": {...}}; project files need trust)\n"
       "  AGENTS.md (or CLAUDE.md)         project instructions; ~/.pikachu/AGENTS.md applies to all projects\n"
       "  ~/.pikachu/team.json, ./.pikachu/team.json\n"
-      "                                   team-mode roles ({\"enabled\", \"roles\": {name: {provider, model,\n"
-      "                                   ...}}}; project files need trust)\n"
+      "                                   team-mode roles ({\"enabled\", \"roles\": {name: {provider or agent,\n"
+      "                                   model, ...}}}; project files need trust)\n"
       "  ~/.pikachu/agents.json            extra ACP agents ({\"agents\": {id: {command, args, env}}});\n"
       "                                   ~/.gx/agents.json is read too\n\n"
       "exit status for a single prompt: 0 finished, 130 interrupted, 1 anything else (an API\n"
@@ -150,6 +150,9 @@ void usage() {
       "  /fork [<n>]       switch to a copy of this conversation, or of its first n turns\n"
       "  /handoff [<provider>[:<model>]] [<message>]\n"
       "                    carry on with another provider or model, which gets an account of this conversation\n"
+      "  /model            switch models, of any connected provider\n"
+      "  /login  /logout   connect a provider (sign in, or add its API key), or disconnect one\n"
+      "  /team             set up your team of agents: what each one is for and runs on\n"
       "  /attach <chat>    give the model a past conversation with your next message; /detach undoes it\n"
       "  /update           install the latest version of pikachu");
 }
@@ -548,6 +551,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  const bool interactive = prompt.empty() && tty_in && isatty(STDOUT_FILENO);
   std::unique_ptr<ax::SessionLog> log;
   ax::SavedSession saved;
   std::string error;
@@ -564,10 +568,18 @@ int main(int argc, char** argv) {
     if (effort_set) what.effort = cfg.effort;
     if (!ax::open_session(what, cfg, log, saved, error)) return fail(error);
   } else if (!ax::set_provider(cfg, provider, model, error)) {
-    return fail(error);
+    // A session can start without a provider: the user connects one, or chooses between several, in it.
+    const char* named = env("PIKACHU_PROVIDER");
+    const std::string wanted = !provider.empty() ? provider : named ? named : "";
+    const ax::Provider* p = ax::find_provider(wanted);
+    if (!interactive || !ax::provider_config_error().empty() || (!wanted.empty() && (!p || ax::connection(*p) != ax::Connection::None)))
+      return fail(error);
+    if (!wanted.empty()) term.styled(ax::ansi::yellow, ax::visible(p->label) + " isn't connected yet\n");
+    cfg.provider.clear();
+    cfg.model.clear();
   }
   if (!resuming) ax::apply_defaults(cfg, !model.empty() || (env("PIKACHU_MODEL") && *env("PIKACHU_MODEL")), effort_set);
-  if (!ax::apply_team(cfg, team, team_flag, term)) return 1;
+  if (!ax::apply_team(cfg, team, team_flag, term, interactive)) return 1;
 
   ax::stop_processes_on({SIGTERM, SIGHUP});
   ax::McpManager mcp;

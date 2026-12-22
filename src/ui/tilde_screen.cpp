@@ -47,4 +47,14 @@ void TildeScreen::choose(Choices choices) {
   to_.choose(std::move(choices));
 }
 
+void TildeScreen::ask(const Question& question) {
+  Question shown = question;
+  shown.title = tilde_home(shown.title);
+  shown.subtitle = tilde_home(shown.subtitle);
+  shown.placeholder = tilde_home(shown.placeholder);  // not .text: it is what the answer starts from
+  to_.ask(shown);
+}
+
+void TildeScreen::busy(const std::string& title, const std::string& detail) { to_.busy(tilde_home(title), tilde_home(detail)); }
+
 }  // namespace ax::ui

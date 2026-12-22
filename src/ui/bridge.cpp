@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "repl.hpp"
+#include "roles.hpp"
 #include "tools.hpp"
 #include "ui/view.hpp"
 #include "wakes.hpp"
@@ -56,10 +57,12 @@ Bridge::Bridge(Repl& repl)
   repl_.present_choices = [this](Choices choices) {
     post([choices = std::move(choices)](Screen& screen) mutable { screen.choose(std::move(choices)); });
   };
+  repl_.dialog = this;
 }
 
 Bridge::~Bridge() {
   stop();
+  repl_.dialog = nullptr;
   repl_.present_choices = {};
   for (int fd : wake_)
     if (fd >= 0) close(fd);
@@ -128,7 +131,9 @@ void Bridge::refresh() {
   name_ = cfg.provider;
   model_ = cfg.model;
   current_ = repl_.agent().session_id();
-  detail_ = cfg.effort == "default" ? "" : cfg.effort;
+  detail_ = cfg.effort == "default" || cfg.model.empty() ? "" : cfg.effort;
+  if (cfg.model.empty()) model_ = "no model yet";
+  if (cfg.team) detail_ += (detail_.empty() ? "" : " · ") + std::string("team of ") + std::to_string(cfg.team->roles.size());
 }
 
 std::vector<std::string> Bridge::unsent() {
@@ -186,6 +191,39 @@ void Bridge::answer(Answer a, const std::string& feedback) {
   asked_.notify_all();
 }
 
+void Bridge::reply(std::optional<std::string> answer) {
+  {
+    std::lock_guard<std::mutex> g(ask_mu_);
+    replied_ = true;
+    reply_ = std::move(answer);
+  }
+  asked_.notify_all();
+}
+
+std::optional<std::string> Bridge::wait_for_reply(std::function<void(Screen&)> show) {
+  std::unique_lock<std::mutex> lk(ask_mu_);
+  replied_ = false;
+  refresh();  // what the command changed so far
+  post(std::move(show));
+  asked_.wait(lk, [&] { return replied_ || g_cancel.load() || stopping_.load(); });
+  if (!replied_) return {};
+  replied_ = false;
+  return std::exchange(reply_, std::nullopt);
+}
+
+std::optional<std::string> Bridge::pick(Choices choices) {
+  choices.replies = true;
+  return wait_for_reply([choices = std::move(choices)](Screen& s) mutable { s.choose(std::move(choices)); });
+}
+
+std::optional<std::string> Bridge::ask(const Question& question) {
+  return wait_for_reply([question](Screen& s) { s.ask(question); });
+}
+
+void Bridge::busy(const std::string& title, const std::string& detail) {
+  post([title, detail](Screen& s) { s.busy(title, detail); });
+}
+
 void Bridge::cancel() {
   g_cancel.store(true);
   asked_.notify_all();
@@ -197,6 +235,7 @@ void Bridge::work() {
   if (first_) first_();
   flush();
   post([](Screen& s) { s.status(); });
+  if (const std::string setup = repl_.setup_command(); !setup.empty()) handle(setup);
   while (!stopping_) {
     std::string input;
     if (next(input)) {
@@ -250,7 +289,15 @@ bool Bridge::next(std::string& out) {
 }
 
 void Bridge::handle(const std::string& input) {
-  if (!is_command(input)) return turn(input, [&] { return repl_.agent().run_user_turn(input); });
+  if (!is_command(input)) {
+    const std::string setup = repl_.setup_command();
+    if (setup.empty()) return turn(input, [&] { return repl_.agent().run_user_turn(input); });
+    post([input](Screen& s) {
+      s.note({{"not sent: connect a provider and choose a model first", Tone::Warn}});
+      s.draft(input);
+    });
+    return handle(setup);
+  }
   const bool clear = input == "/clear";
   if (!clear) post([input](Screen& s) { s.command_start(input); });
   bool quit = false;
@@ -266,6 +313,8 @@ void Bridge::handle(const std::string& input) {
   }
   flush();
   in_command_ = false;
+  if (!stopping_) g_cancel.store(false);  // it stopped the command, not what comes next
+  post([](Screen& s) { s.dialog_done(); });
   refresh();
   reload();
   if (switched) show_chat(after);

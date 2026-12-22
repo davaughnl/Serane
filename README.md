@@ -33,7 +33,13 @@ cmake -S . -B build
 cmake --build build -j
 ```
 
-Choose a provider and start a session:
+Start a session, and connect a provider in it: sign in with ChatGPT or paste an API key.
+
+```sh
+./build/pikachu
+```
+
+Or from the command line:
 
 ```sh
 # Sign in with ChatGPT, then start an interactive session
@@ -83,12 +89,22 @@ There are two ways to use a model:
 | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | `lyber` | `LYBER_API_KEY` | `deepseek-v4.1-flash-1214-abliterated` |
 
-Without `-p`, pikachu uses Anthropic if it has a key, else the only other one you have set up. If there are several, it
-asks you to choose rather than guess who gets your code. `pikachu models -p <provider>` lists models, and `-m` picks one.
-In an interactive session, `/model` opens the provider's available models and `/effort` opens reasoning levels.
-Use the arrow keys and Enter to choose, or Escape to cancel. `/history`, `/resume`, and `/attach` also offer
-conversation selectors. You can also type `/model <id>` or `/effort high` directly. The next
-request uses the new settings; supported reasoning levels vary by model.
+Without `-p`, pikachu uses the provider you last chose with `/model`, else Anthropic if it has a key, else the only other one
+you have set up. If there are several, it asks you to choose rather than guess who gets your code. `pikachu models -p <provider>`
+lists models, and `-m` picks one.
+
+In an interactive session:
+
+- `/login` connects a provider: it opens your browser for ChatGPT, or takes an API key and checks it. Connect as many as you
+  like. Keys are kept in `~/.pikachu/keys.json`, readable only by you; a variable such as `OPENAI_API_KEY` wins over a saved
+  one. `/logout` disconnects one.
+- `/model` lists the models of every connected provider. Type to search, by model or provider. Choosing another provider's
+  model in the middle of a conversation carries on as [`/handoff`](#saved-conversations) does. `/model <id>` and
+  `/model <provider>:<id>` work too.
+- `/effort` opens reasoning levels, which vary by model.
+
+Use the arrow keys and Enter to choose, or Escape to go back. `/history`, `/resume`, and `/attach` also offer
+conversation selectors. The next request uses the new settings.
 Some OpenCode models use another API, which OpenCode says it translates. Its free models only work in OpenCode itself.
 Each address can be changed with `<PREFIX>_BASE_URL` (such as `OPENAI_BASE_URL`), for servers with a Responses API.
 Use `-e default` for models without reasoning settings.
@@ -381,7 +397,8 @@ patch, every file it names must be one). Files outside it
   credential variables named by custom providers). To pass some on, for example for tests that
   need one, name them before starting pikachu: `PIKACHU_PASS_KEYS=OPENAI_API_KEY,XAI_API_KEY`. To give one to a single MCP server,
   set it in that server's `env`. Agents run with `pikachu -a` still get them all. This prevents accidental leaks, but doesn't
-  stop a command that looks for keys: it can read files and the environment pikachu started with (`ps eww` on macOS).
+  stop a command that looks for keys: it can read files, such as the keys saved with `/login`, and the environment pikachu
+  started with (`ps eww` on macOS).
   Other variables, such as `GITHUB_TOKEN`, are passed on.
 - Token use, with any provider: each turn ends with its request count and how much of its input came from the prompt
   cache. pikachu warns when a request misses a cache it should have hit, and before a model or effort change makes the next
@@ -507,6 +524,11 @@ Off by default. With `--team` (or `PIKACHU_TEAM=on`, or `"enabled": true` in a `
 orchestrator: it can split work into tasks and run them in parallel child agents, each in a role whose provider, model
 and tools you choose. `--no-team` and `PIKACHU_TEAM=off` win over the files.
 
+**`/team` sets it up** in an interactive session. Add a teammate from the list (reviewer, researcher, tester, frontend, writer) or
+describe your own, then choose what it runs on: an agent you have installed, or any model of a connected provider. Choose
+a teammate to change or remove it. Adding one turns team mode on. It applies from the next conversation, and is saved in
+`~/.pikachu/team.json`, which you can also edit yourself:
+
 There are two built-in roles. `orchestrator` is the main session: it plans, delegates, reviews what the children did,
 runs builds and tests, and reports to you. `worker` implements one task, and by default uses the orchestrator's model.
 Add your own roles in `~/.pikachu/team.json` (or `PIKACHU_TEAM_FILE`) and `./.pikachu/team.json` (project, asks for trust once
@@ -525,6 +547,24 @@ per folder, like `.mcp.json`). A project role replaces a user role of the same n
 }
 ```
 
+A role can also run in another agent you have installed and signed in to, such as Claude Code, Codex, Grok or OpenCode,
+so one team can mix subscriptions and API providers:
+
+```json
+{
+  "enabled": true,
+  "roles": {
+    "worker":   {"agent": "claude", "model": "opus"},
+    "fixer":    {"description": "Small, well-defined fixes.", "agent": "grok", "edits": true},
+    "reviewer": {"description": "Reviews a finished change for bugs.", "agent": "codex"}
+  }
+}
+```
+
+`agent` is an id from `pikachu agents`; `pikachu team` lists the ones that are ready here. `edits` says whether the role may
+change files (default: only `worker`). `model` and `effort` are the agent's own names for them. You can also just ask, as in
+"have grok review this": the model can pick an agent for one task.
+
 The model IDs are examples. A role takes `description` (required for your own roles), `provider`, `model`, `effort`,
 `tools` (from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`; default `read_file`), `instructions` or
 `instructionsFile`, and `maxTurns` (default 40). The orchestrator takes only `provider`, `model` and `effort`, and only
@@ -535,6 +575,10 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
   anything else, even with `-y`. Children's shell commands may only read: the orchestrator builds and tests afterwards.
 - Children start with a fresh context: the task's brief, the group's contract and their role's instructions. They
   never get `task`, `process`, `wake` or MCP tools.
+- Another agent works in a private copy of your git repository, with your uncommitted changes but without ignored files such
+  as `.env` and `node_modules`. It can build and test there. Only changes to the task's files are brought back, under your
+  approval mode, and never over a file that changed meanwhile. The copy is deleted afterwards. This keeps changes apart but
+  isn't a sandbox: the agent runs with its own settings, and decides itself what to ask about.
 - Their approvals are asked one at a time and name the task, role and model. Ctrl-C stops the whole group.
 - `task` waits for the whole group, then returns each child's report (at most 6000 bytes each). `/undo` undoes
   everything the group changed, and the orchestrator gets the usual change notes.
@@ -575,8 +619,13 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/session.cpp` | Saved conversations: an append-only log, with locking and crash recovery |
 | `src/history.cpp` | Shows saved conversations, and turns them into reference for the model |
 | `src/handoff.cpp`, `src/repl_handoff.cpp` | `/handoff`: the account another model gets, and switching to it |
+| `src/connect.cpp`, `src/credentials.cpp` | `/login` and `/logout`, and the API keys they save |
+| `src/model_list.cpp`, `src/repl_models.cpp` | `/model`: every connected provider's models, and switching between them |
+| `src/dialog.hpp` | Questions a command asks as it goes, answered in either interface (`src/ui/view_dialog.cpp` draws them) |
+| `src/team_dialog.cpp`, `src/team_file.cpp` | `/team`: setting up the team, and saving it in `team.json` |
 | `src/chatgpt.cpp` | Sign in with ChatGPT: PKCE, ID token checks, saved session and refresh |
 | `src/agent.cpp` | Agent loop, retries with backoff, approvals, Ctrl-C handling, usage line |
+| `src/agent_task.cpp` | Team mode: a task done by another ACP agent, in a private copy (`project_copy.cpp`) |
 | `src/roles.cpp` | Team mode: built-in roles, `team.json`, and the configuration each child runs with |
 | `src/task_group.cpp` | The `task` tool: checks a group, runs child agents in parallel, enforces their limits |
 | `src/feedback.cpp` | Syntax checks after edits, workspace change reports, stale-read notes, the `write_file` guard |

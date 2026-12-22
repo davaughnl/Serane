@@ -1,5 +1,6 @@
 #include "task_group.hpp"
 #include "patch.hpp"
+#include "provider.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -11,9 +12,12 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
+#include "acp.hpp"
 #include "agent.hpp"
+#include "agent_task.hpp"
 #include "shell_policy.hpp"
 
 namespace ax {
@@ -133,7 +137,7 @@ class ChildFrontend : public Frontend {
     return a;
   }
   void tool_start(const std::string&, const std::string& name, const json::Value& input) override {
-    std::string line = label_ + " › " + name + " " + tool_summary(name, input);
+    std::string line = label_ + " › " + name + (input.size() ? " " + tool_summary(name, input) : "");
     broker_.post([this, line] { parent_.notice(Level::Info, visible(line)); });
   }
   void notice(Level level, const std::string& message) override {
@@ -150,11 +154,13 @@ class ChildFrontend : public Frontend {
 
 struct Child {
   const TaskSpec* spec = nullptr;
-  Config cfg;
+  Config cfg;  // of a pikachu child agent
+  std::optional<AgentTask> agent;  // or the other agent that does it
+  std::string runs_on;             // "deepseek/deepseek-flash", "Claude Code"
   std::string brief, label;
   std::atomic<bool> cancel{false};
   // Results, written by its worker thread before it reports that it finished.
-  std::string stop = "error", report, failure;
+  std::string stop = "error", report, failure, notes, cost;
   Usage usage;
   double seconds = 0;
 };
@@ -163,6 +169,12 @@ void run_child(Child& c, Broker& broker, Frontend& parent) {
   const auto t0 = std::chrono::steady_clock::now();
   try {
     ChildFrontend fe(broker, parent, c.label, c.cancel);
+    if (c.agent) {
+      AgentOutcome done = run_agent_task(*c.agent, fe, c.cancel);
+      c.stop = done.stop, c.report = done.report, c.failure = done.failure, c.notes = done.notes, c.cost = done.cost;
+      c.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      return;
+    }
     Agent agent(c.cfg, &fe, nullptr, &c.cancel);
     c.stop = agent.run_turn(c.brief);
     c.report = agent.last_reply();
@@ -205,8 +217,13 @@ json::Value task_tool_definition(const TeamConfig& team) {
     if (r.name == "orchestrator") continue;
     std::string tools;
     for (const std::string& t : r.tools) tools += (tools.empty() ? "" : ", ") + t;
-    roles += "\n- " + r.name + ": " + r.description + " Tools: " + (tools.empty() ? "none" : tools) + ".";
+    roles += "\n- " + r.name + ": " + r.description + " Runs on: " + role_runs_on(r) + "." +
+             (r.agent.empty() ? " Tools: " + (tools.empty() ? "none" : tools) + "."
+                              : r.edits ? " Another agent; may change files." : " Another agent; read-only.");
   }
+  std::string agents, providers;
+  for (const std::string& id : ready_agents()) agents += (agents.empty() ? "" : ", ") + id;
+  for (const Provider* p : ready_providers()) providers += (providers.empty() ? "" : ", ") + p->id;
   const std::string description =
       "Delegate work to child agents that run in parallel, each with a fresh context (they don't see this conversation), "
       "in a role the user configured. You are the orchestrator: split the work into independent tasks, give each a "
@@ -215,7 +232,8 @@ json::Value task_tool_definition(const TeamConfig& team) {
       "may only read, so run builds and tests yourself afterwards. This call waits until every task has finished and "
       "returns each child's report. Reports are the children's own claims: review the changes and check them before "
       "you rely on them or report to the user. Use it for work that splits cleanly; do small or tightly coupled changes "
-      "yourself.\n\nRoles:" + roles;
+      "yourself. A role that runs on another agent works in a private copy of the project, where it can also build and "
+      "test; only changes to its `files` are brought back.\n\nRoles:" + roles;
   Object task_props{
       {"id", Value(Object{{"type", "string"}, {"description", "Short unique id, such as engine or ui (a-z, 0-9, - and _)"}})},
       {"title", Value(Object{{"type", "string"}, {"description", "One line: what this task does"}})},
@@ -223,7 +241,8 @@ json::Value task_tool_definition(const TeamConfig& team) {
       {"prompt", Value(Object{{"type", "string"}, {"description", "The full brief: goal, context, constraints, how to check it"}})},
       {"files", Value(Object{{"type", "array"}, {"items", Value(Object{{"type", "string"}})},
                              {"description", "Files or folders this task may create or change, relative to the working directory"}})},
-      {"provider", Value(Object{{"type", "string"}, {"description", "Only if the user asked: another configured provider"}})},
+      {"provider", Value(Object{{"type", "string"}, {"description", "Only if the user asked: another provider" + (providers.empty() ? "" : " (ready: " + providers + ")")}})},
+      {"agent", Value(Object{{"type", "string"}, {"description", "Only if the user asked: have another agent do the task" + (agents.empty() ? "" : " (installed: " + agents + ")")}})},
       {"model", Value(Object{{"type", "string"}, {"description", "Only if the user asked: another model"}})},
       {"effort", Value(Object{{"type", "string"}, {"description", "Only if the user asked: another effort level"}})},
   };
@@ -275,6 +294,7 @@ bool parse_task_request(const json::Value& input, const TeamConfig& team, const 
     if (!text_field(t, "title", spec.title, 200, false, where, error) || !text_field(t, "role", spec.role, 32, true, where, error) ||
         !text_field(t, "prompt", spec.prompt, kMaxPrompt, true, where, error) ||
         !text_field(t, "provider", spec.provider, 64, false, where, error) ||
+        !text_field(t, "agent", spec.agent, 64, false, where, error) ||
         !text_field(t, "model", spec.model, 128, false, where, error) || !text_field(t, "effort", spec.effort, 16, false, where, error))
       return false;
     const Role* role = team.find(spec.role);
@@ -284,6 +304,14 @@ bool parse_task_request(const json::Value& input, const TeamConfig& team, const 
       for (const Role& r : team.roles)
         if (r.name != "orchestrator") names += (names.empty() ? "" : ", ") + r.name;
       error = where + "there is no role " + visible(spec.role) + " (roles: " + names + ")";
+      return false;
+    }
+    if (!spec.agent.empty() && !spec.provider.empty()) {
+      error = where + "give it an agent or a provider, not both";
+      return false;
+    }
+    if (!spec.provider.empty() && !role->agent.empty()) {
+      error = where + "the " + role->name + " role runs on another agent, so it can't take a provider; use another role";
       return false;
     }
     if (const Value* files = t.find("files")) {
@@ -320,7 +348,11 @@ bool parse_task_request(const json::Value& input, const TeamConfig& team, const 
   return true;
 }
 
-std::string task_brief(const TaskRequest& request, const TaskSpec& task, const Role& role) {
+std::string task_agent(const TaskSpec& task, const Role& role) {
+  return !task.agent.empty() ? task.agent : role.agent;
+}
+
+std::string task_brief(const TaskRequest& request, const TaskSpec& task, const Role& role, bool external) {
   std::string b = "You are a " + role.name + " agent. An orchestrating agent gave you one task; it will review your work. "
                   "Nobody else will read your messages, so don't ask questions: do the task, then reply with a short report.\n";
   if (!role.instructions.empty()) b += "\nInstructions for your role:\n" + role.instructions + "\n";
@@ -330,12 +362,20 @@ std::string task_brief(const TaskRequest& request, const TaskSpec& task, const R
   if (task.files.empty()) {
     b += "You may not change any files.\n";
   } else {
-    b += "You may create or change only these (other writes are refused):";
+    b += external ? "Create or change only these (changes to anything else are thrown away):"
+                  : "You may create or change only these (other writes are refused):";
     for (const std::string& f : task.shown) b += "\n- " + f;
     b += "\n";
   }
-  b += "Shell commands may only read: no builds, tests that write files, installs or redirects. Other tasks are running "
-       "at the same time in other files, so files outside yours may change while you work.\n\n"
+  if (external)
+    b += "You are in a private copy of the project, made for this task, so you can build and test here. Stay inside it: use "
+         "paths relative to the current folder. Files git ignores, such as installed dependencies and .env, aren't in the "
+         "copy. Leave your changes in the files: don't commit, push or open pull requests. Other tasks are being done at "
+         "the same time in other copies, so you won't see their changes.\n\n";
+  else
+    b += "Shell commands may only read: no builds, tests that write files, installs or redirects. Other tasks are running "
+         "at the same time in other files, so files outside yours may change while you work.\n\n";
+  b +=
        "Your final message is your report. Say what you did, what you checked and how, and anything unfinished, uncertain "
        "or needed from outside your files. Keep it short.";
   return b;
@@ -350,8 +390,25 @@ ToolResult run_task_group(const TaskRequest& request, const TeamConfig& team, co
     c->spec = &t;
     const Role& role = *team.find(t.role);
     std::string error;
+    if (const std::string agent = task_agent(t, role); !agent.empty()) {
+      AgentTask a;
+      if (!child_agent(agent, a.agent, error)) return {"Not run: task " + t.id + ": " + error, true, Value()};
+      const bool own = agent == role.agent;  // the role's model is for its own agent
+      a.model = !t.model.empty() ? t.model : own ? role.model : "";
+      a.effort = !t.effort.empty() ? t.effort : own ? role.effort : "";
+      a.brief = task_brief(request, t, role, true);
+      a.cwd = canonical(orchestrator.cwd, orchestrator.cwd);
+      a.files = t.files;
+      a.approvals = orchestrator.approvals;
+      c->runs_on = a.agent.label + (a.model.empty() ? "" : " " + a.model);
+      c->label = "task " + t.id + " (" + role.name + ", " + c->runs_on + ")";
+      c->agent = std::move(a);
+      children.push_back(std::move(c));
+      continue;
+    }
     if (!child_config(orchestrator, role, t.provider, t.model, t.effort, c->cfg, error))
       return {"Not run: task " + t.id + ": " + error, true, Value()};
+    c->runs_on = c->cfg.provider + "/" + c->cfg.model;
     auto policy = std::make_shared<ToolPolicy>();
     policy->task = t.id;
     for (const std::string& tool : role.tools)
@@ -359,7 +416,7 @@ ToolResult run_task_group(const TaskRequest& request, const TeamConfig& team, co
     policy->files = t.files;
     c->cfg.policy = policy;
     c->brief = task_brief(request, t, role);
-    c->label = "task " + t.id + " (" + role.name + ", " + c->cfg.provider + "/" + c->cfg.model + ")";
+    c->label = "task " + t.id + " (" + role.name + ", " + c->runs_on + ")";
     children.push_back(std::move(c));
   }
 
@@ -393,11 +450,15 @@ ToolResult run_task_group(const TaskRequest& request, const TeamConfig& team, co
   size_t budget = kMaxReports;
   for (const auto& c : children) {
     used += c->usage;
-    const std::string status = c->stop == "end_turn" ? "done" : c->stop == "max_turns" ? "stopped at its turn limit" : c->stop;
-    out += "\n## " + c->spec->id + " — " + status + "\n" + c->cfg.role + ", " + c->cfg.provider + "/" + c->cfg.model + ", " +
-           tokens(c->usage.input + c->usage.cache_read + c->usage.cache_write) + " in / " + tokens(c->usage.output) + " out, " +
+    const std::string status = c->stop == "end_turn" ? "done" : c->stop == "max_turns" ? "stopped at its turn limit"
+                               : c->stop == "denied" ? "stopped early, after an action was declined" : c->stop;
+    const std::string used_up = !c->agent ? tokens(c->usage.input + c->usage.cache_read + c->usage.cache_write) + " in / " +
+                                                tokens(c->usage.output) + " out, "
+                                : c->cost.empty() ? "" : c->cost + ", ";
+    out += "\n## " + c->spec->id + " — " + status + "\n" + c->spec->role + ", " + c->runs_on + ", " + used_up +
            std::to_string(static_cast<long>(c->seconds)) + " s\n";
-    std::string report = c->failure.empty() ? c->report : "error: " + c->failure;
+    if (!c->notes.empty()) out += "[pikachu] " + clip_text(c->notes, 2000) + "\n";
+    std::string report = c->failure.empty() ? c->report : "error: " + c->failure + (c->report.empty() ? "" : "\n\n" + c->report);
     if (report.empty()) report = "(no report)";
     const size_t cap = std::min(kMaxReport, budget);
     if (report.size() > cap) report = clip_text(report, cap) + "\n[report cut off]";

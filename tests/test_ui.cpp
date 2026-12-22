@@ -42,6 +42,7 @@ class Fake : public Backend {
   }
   void answer(Answer a, const std::string& f) override { answers.push_back(a), feedback = f; }
   void cancel() override { ++cancels; }
+  void reply(std::optional<std::string> a) override { replies.push_back(a.value_or("(back)")); }
   std::shared_ptr<const std::vector<std::string>> files() override { return paths; }
   std::shared_ptr<const Conversations> conversations() override { return chats; }
   std::shared_ptr<const ax::GitChanges> changes() override { return git; }
@@ -57,7 +58,7 @@ class Fake : public Backend {
   ax::UpdateState update() const override { return release; }
   void install_update() override { ++installs; }
 
-  std::vector<std::string> queue, waiting;
+  std::vector<std::string> queue, waiting, replies;
   std::shared_ptr<const Conversations> chats;
   std::shared_ptr<const ax::GitChanges> git;
   std::string asked_diff;
@@ -136,6 +137,99 @@ void terminal_backgrounds() {
   }
   s.view.resize(s.size, axtui::rgb(0xfaf1e7));
   s.shot("light");
+}
+
+// A command that asks as it goes: its lists and questions answer it, and aren't commands themselves.
+void dialogs() {
+  Scene s;
+  auto team = [] {
+    ax::Choices c{"Your team"};
+    c.subtitle = "The lead splits up your request, teammates work at the same time, and the lead checks the result.";
+    c.replies = true;
+    c.items = {{"Team mode", "on", "switch"}, {"lead", "gpt-6.3-astra · the model you talk to", "lead"},
+               {"frontend", "Claude Code, model opus · can edit files", "role:frontend"},
+               {"reviewer", "Codex · read-only", "role:reviewer"},
+               {"worker", "lyber/kimi-k31-pro-abliterated · can edit files", "role:worker"}, {"+ Add a teammate", "", "add"}};
+    return c;
+  };
+  s.type("half a mess");
+  s.view.command_start("/team");
+  s.view.choose(team());
+  s.shot("team");
+  s.press(Key::Down);
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back() == "lead" && s.fake.queue.empty());
+  s.view.choose(team());
+  s.press(Key::Escape);
+  CHECK(s.fake.replies.back() == "(back)");
+  CHECK(s.view.transcript().find("/team") != std::string::npos);  // it's still running
+  s.view.dialog_done();
+  CHECK(s.view.transcript().find("/team") == std::string::npos);  // it changed nothing, so it leaves nothing
+
+  // Typing searches a long list, by what is in the label and the detail. Pinned items stay.
+  ax::Choices models{"Select model"};
+  models.search = models.replies = true;
+  for (int i = 0; i < 12; ++i) models.items.push_back({"gpt-" + std::to_string(i), "ChatGPT plan", "g" + std::to_string(i)});
+  models.items.push_back({"kimi-k31-pro", "Lyber", "kimi"});
+  models.items.push_back({"ergo", "Lyber", "ergo"});
+  models.items.push_back({"+ Connect a provider", "", "connect", 0, true});
+  s.view.choose(models);
+  s.shot("models");
+  s.type("lyb KIMI");
+  s.shot("models-search");
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back() == "kimi");
+  s.view.choose(models);
+  s.type("lyber");
+  s.press(Key::Down);
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back() == "ergo");
+  s.view.choose(models);
+  s.type("zzz");
+  s.press(Key::Enter);  // only the pinned one is left
+  CHECK(s.fake.replies.back() == "connect");
+  s.view.choose(models);
+  s.type("ergo");
+  const size_t replies = s.fake.replies.size();
+  s.press(Key::Escape);  // clears the search first
+  CHECK(s.fake.replies.size() == replies);
+  s.type("2");
+  CHECK(s.fake.replies.back() == "g1");
+
+  // A secret is never on the screen, in the earlier prompts, or copied.
+  ax::Question key{"Lyber API key", "Kept in ~/.pikachu/keys.json, readable only by you.", "paste the key", "", true};
+  s.view.command_start("/login");
+  s.view.ask(key);
+  s.shot("key-empty");
+  Event paste;
+  paste.type = Event::Type::Paste;
+  paste.text = " sk-secret\n";
+  s.view.event(paste, s.now);
+  s.shot("key");
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back() == "sk-secret");
+  CHECK(s.view.input() == "half a mess");  // what was being typed is back
+  CHECK(s.view.transcript().find("sk-secret") == std::string::npos && s.fake.queue.empty());
+  s.view.busy("Checking the key", "Lyber");
+  s.shot("busy");
+  s.press(Key::Escape);
+  CHECK(s.fake.cancels == 1);
+  s.view.command_output({{"connected Lyber", Tone::Good}});
+  s.view.dialog_done();
+  CHECK(s.view.transcript().find("connected Lyber") != std::string::npos);
+  for (size_t i = 0; i < std::string("half a mess").size(); ++i) s.press(Key::Backspace);
+  s.press(Key::Up);
+  CHECK(s.view.input().find("sk-secret") == std::string::npos);
+
+  ax::Question about{"What is reviewer for?", "", "", "Reviews.", false, true};
+  s.view.ask(about);
+  s.type(" All.");
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back() == "Reviews. All.");
+  s.view.ask(about);
+  for (int i = 0; i < 8; ++i) s.press(Key::Backspace);
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back().empty());  // empty is an answer here
 }
 
 void choice_navigation() {
@@ -548,6 +642,7 @@ int main() {
   start_screen();
   terminal_backgrounds();
   choice_navigation();
+  dialogs();
   commands_like_a_shell();
   conversation();
   commands_and_queue();

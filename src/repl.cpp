@@ -38,14 +38,16 @@ const std::vector<CommandInfo>& session_commands() {
       {"/compact", "summarize the conversation now"},
       {"/clear", "start a new conversation"},
       {"/usage", "tokens used in this session"},
-      {"/model", "list or switch models: /model [number or id]"},
+      {"/model", "switch models, of any connected provider: /model [number, id or provider:id]"},
+      {"/login", "connect a provider: sign in or add its API key"},
+      {"/logout", "disconnect a provider"},
       {"/effort", "show or change reasoning: /effort [level]"},
       {"/approvals", "what runs without asking: /approvals [ask, auto or yolo]"},
       {"/ps", "the processes the model started"},
       {"/stop", "stop a process: /stop <id>"},
       {"/mcp", "MCP servers and their state"},
       {"/wakes", "wake rules (off: cancel them all)"},
-      {"/team", "team mode's roles (on, off)"},
+      {"/team", "set up your team of agents, and turn it on or off"},
       {"/update", "install the latest version of pikachu"},
   };
   return c;
@@ -136,7 +138,7 @@ bool Repl::attach(const Reference& ref, std::string& error) {
 void Repl::print_start() {
   const Config& cfg = agent_->config();
   term_.styled(ansi::bold, "Pikachu");
-  term_.styled(ansi::dim, " · " + cfg.provider + " · " + cfg.model + " · " + cfg.cwd + "\n");
+  term_.styled(ansi::dim, (cfg.provider.empty() ? "" : " · " + cfg.provider + " · " + cfg.model) + " · " + cfg.cwd + "\n");
   if (cfg.team) term_.styled(ansi::dim, "team mode: the model can delegate to roles in team.json (/team lists them)\n");
   if (cfg.provider == "chatgpt") term_.styled(ansi::dim, "Using ChatGPT plan · manage usage: https://chatgpt.com/settings/usage\n");
 }
@@ -316,8 +318,9 @@ bool Repl::command(const std::string& input, bool& quit) {
   }
   if (history_command(input)) return true;
   if (settings_command(input)) return true;
+  if (model_command(input)) return true;
   if (handoff_command(input)) return true;
-  if (team_command(input, *agent_, term_)) return true;
+  if (team_command(input, *this)) return true;
   if (update_command(input, term_)) return true;
   const std::string word = input.substr(0, input.find_first_of(" \t"));
   if (word == "/undo" || word == "/redo" || word == "/restore") {
@@ -373,6 +376,12 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       repl.command(selected, quit);
     }
   };
+  TerminalDialog dialog(term);
+  if (can_ask_user()) repl.dialog = &dialog;
+  if (const std::string setup = repl.setup_command(); !setup.empty()) {
+    bool quit = false;
+    repl.command(setup, quit);
+  }
   Composer composer(term, is_command);
   fe.set_composer(&composer);
   Updater updater;
@@ -438,6 +447,11 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       if (input.empty()) continue;
       term.prompt(input);
     }
+    if (const std::string setup = repl.setup_command(); !setup.empty()) {
+      term.styled(ansi::yellow, "not sent: connect a provider and choose a model first\n");
+      repl.command(setup, quit);
+      continue;
+    }
     composer.open();
     const std::string stop = repl.agent().run_user_turn(input);
     composer.close();
@@ -448,6 +462,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
   for (std::string m; composer.next(m);) unsent.push_back(m);
   fe.set_composer(nullptr);
   repl.present_choices = {};
+  repl.dialog = nullptr;
   repl.finish(unsent);
 }
 
