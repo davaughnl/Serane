@@ -39,7 +39,8 @@ class CallServer {
 
   std::string address() const { return path_ + ":" + key_; }  // for the command, in $PIKACHU_CALLS
   bool waiting() const;
-  void handle_next(const Handler& handler);
+  // If `cancel` is set by the end, the answer is kept back until this is destroyed: the command would go on with it.
+  void handle_next(const Handler& handler, const std::atomic<bool>* cancel);
   bool used() const { return used_; }
 
  private:
