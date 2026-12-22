@@ -63,6 +63,12 @@ Color View::color(Tone tone) const {
   return t_.fg;
 }
 
+Rect View::button_rect(const std::string& id) const {
+  Rect r = find(bottom_, id);
+  if (r.w > 0) r.x += view_.x - font_->advance(), r.y += bottom_y_;
+  return r;
+}
+
 // ---- the conversation ----
 
 Node View::build(const Entry& e, size_t index) const {
@@ -226,6 +232,11 @@ Node View::bottom(double now) {
   if (asking) {
     out.push_back(approval_panel());
     out.push_back(space(lh * 0.35f));
+  }
+
+  if (update_shown()) {
+    out.push_back(update_bar());
+    out.push_back(space(lh * 0.5f));
   }
 
   // The prompt.
@@ -408,6 +419,7 @@ double View::frame(Canvas& c, double now) {
   for (auto& f : posted) f(shown);
   if (!batch.empty()) text(batch);
   queued_ = backend_.queued();
+  update_ = backend_.update();
   auto soon = [&](double s) { next = next < 0 ? s : std::min(next, s); };
 
   // Terminals can change their palette while this screen is open. AXTUI consumes the

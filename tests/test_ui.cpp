@@ -54,12 +54,15 @@ class Fake : public Backend {
     return d;
   }
   void reload() override { ++reloads; }
+  ax::UpdateState update() const override { return release; }
+  void install_update() override { ++installs; }
 
   std::vector<std::string> queue, waiting;
   std::shared_ptr<const Conversations> chats;
   std::shared_ptr<const ax::GitChanges> git;
   std::string asked_diff;
-  int reloads = 0;
+  int reloads = 0, installs = 0;
+  ax::UpdateState release;
   std::vector<Answer> answers;
   std::string feedback;
   int cancels = 0;
@@ -480,6 +483,60 @@ void side_panels() {
   n.shot("panels_narrow");
 }
 
+void update_notice() {
+  using Phase = ax::UpdateState::Phase;
+  Scene s;
+  auto shown = [&](const char* id) { return s.view.button_rect(id).w > 0; };
+  auto click = [&](const char* id) {
+    const axtui::Rect r = s.view.button_rect(id);
+    CHECK(r.w > 0);
+    Event e;
+    e.type = Event::Type::Mouse;
+    e.mouse = Event::Mouse::Press;
+    e.x = r.x + r.w / 2, e.y = r.y + r.h / 2;
+    s.view.event(e, s.now);
+    e.mouse = Event::Mouse::Release;
+    s.view.event(e, s.now);
+    s.play(0.1);
+  };
+  s.play(0.1);
+  CHECK(!shown("update:install"));
+  s.fake.release = {Phase::Available, "0.2.4", ""};
+  s.shot("update");
+  CHECK(shown("update:install") && shown("update:dismiss"));
+  s.view.turn_start();  // not while it works
+  s.play(0.1);
+  CHECK(!shown("update:install"));
+  s.view.turn_end("");
+  s.play(0.1);
+  click("update:install");
+  CHECK(s.fake.installs == 1);
+  s.fake.release = {Phase::Installing, "0.2.4", ""};
+  s.shot("update_installing");
+  CHECK(!shown("update:install") && !shown("update:dismiss"));
+  s.fake.release = {Phase::Failed, "0.2.4", "couldn't download it"};
+  s.shot("update_failed");
+  click("update:install");
+  CHECK(s.fake.installs == 2);
+  s.fake.release = {Phase::Installed, "0.2.4", ""};
+  s.shot("update_installed");
+  click("update:dismiss");
+  CHECK(!shown("update:dismiss"));
+
+  s.fake.release = {Phase::Available, "0.2.4", ""};
+  s.play(0.1);
+  click("update:dismiss");  // later
+  CHECK(!shown("update:install") && s.fake.installs == 2);
+  s.type("/update");
+  s.press(Key::Enter);
+  CHECK(s.fake.installs == 3 && s.fake.queue.empty());  // it doesn't wait for the agent
+
+  Scene n(50, 24);
+  n.fake.release = {Phase::Available, "0.2.4", ""};
+  n.shot("update_narrow");
+  CHECK(n.view.button_rect("update:dismiss").right() <= n.size.width());
+}
+
 int main() {
   setenv("HOME", "/home/ann", 1);
   home_is_hidden();
@@ -497,6 +554,7 @@ int main() {
   feedback_is_a_denial();
   approval_choices();
   file_mentions();
+  update_notice();
   if (failures) std::fprintf(stderr, "%d failed\n", failures);
   else std::puts("ui: all passed");
   return failures ? 1 : 0;

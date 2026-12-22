@@ -320,6 +320,8 @@ bool View::command(const std::string& s) {
     quit_ = true;
   } else if (Panel* p = panel(s)) {
     toggle_panel(*p);
+  } else if (s == "/update") {
+    start_update();
   } else if (s == "/help") {
     say("enter   send                shift-enter, ctrl-j  new line\n"
         "↑ ↓     earlier prompts     page up, page down   scroll\n"
@@ -500,6 +502,8 @@ void View::mouse(const Event& e, double now) {
     } else if (const std::string* id = hit(bottom_, cx + font_->advance(), e.y - bottom_y_); id && !approval_.empty() &&
                                                                                            id->rfind("approve:", 0) == 0) {
       choose_option(static_cast<size_t>(std::stoul(id->substr(8))));
+    } else if (const std::string* id = hit(bottom_, cx + font_->advance(), e.y - bottom_y_); id && update_click(*id)) {
+      return;
     } else if (const std::string* id = hit(bottom_, cx + font_->advance(), e.y - bottom_y_); id && id->rfind("item:", 0) == 0) {
       if (choices_) return pick(static_cast<size_t>(std::stoul(id->substr(5))));
       picked_ = static_cast<size_t>(std::stoul(id->substr(5)));

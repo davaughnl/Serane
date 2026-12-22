@@ -1,0 +1,6 @@
+// Generated from install.sh by CMake.
+#pragma once
+
+namespace ax {
+inline constexpr char kInstaller[] = R"INSTALLER(@PIKACHU_INSTALLER@)INSTALLER";
+}

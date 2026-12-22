@@ -246,6 +246,17 @@ changes take up little space, and drops the oldest when they reach a limit:
 
 `pikachu restore` shows how much space they use.
 
+### Updates
+
+When a newer release is out, an interactive session says so: the pixel interface shows **Install now** and **Later**
+above the prompt, and the text interface prints a line. `/update` installs it from either one. An installed copy is
+updated with the release's archive, checked against its SHA-256 sum, and a Homebrew one with `brew upgrade`; the new
+version is used from the next start. A plain copy on your `PATH`, such as one from `cmake --install`, is replaced by a link
+to the release. A pikachu run from a build folder isn't touched, and doesn't check.
+
+To check, pikachu asks GitHub for the latest release's version, at most once every 6 hours. `PIKACHU_UPDATE_CHECK=off`
+turns that off.
+
 ### The pixel interface
 
 In Rex, Ghostty, kitty and WezTerm, `pikachu` draws its interface with pixels, using the
@@ -583,6 +594,7 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/acp_client.cpp` | `pikachu -a`: ACP client (launchers, auth, permissions, fs, plans, usage) |
 | `src/term_ui.cpp` | Terminal frontend |
 | `src/repl.cpp` | An interactive session: its commands and switching conversations, shared by both interfaces |
+| `src/update.cpp` | Looks for a newer release, and installs it with the built-in `install.sh` or Homebrew |
 | `src/ui/` | The pixel interface: the view, the traced PIKACHU wordmark, and the bridge that runs the agent on its own thread |
 | `src/undo.cpp` | Saves the project's files around changes, and puts them back |
 | `src/composer.cpp` | The message box: queueing messages, or sending them at once, while pikachu works |

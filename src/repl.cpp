@@ -10,6 +10,7 @@
 #include "provider.hpp"
 #include "team_cli.hpp"
 #include "undo.hpp"
+#include "update_cli.hpp"
 #include "wakes.hpp"
 
 namespace ax {
@@ -45,6 +46,7 @@ const std::vector<CommandInfo>& session_commands() {
       {"/mcp", "MCP servers and their state"},
       {"/wakes", "wake rules (off: cancel them all)"},
       {"/team", "team mode's roles (on, off)"},
+      {"/update", "install the latest version of pikachu"},
   };
   return c;
 }
@@ -316,6 +318,7 @@ bool Repl::command(const std::string& input, bool& quit) {
   if (settings_command(input)) return true;
   if (handoff_command(input)) return true;
   if (team_command(input, *agent_, term_)) return true;
+  if (update_command(input, term_)) return true;
   const std::string word = input.substr(0, input.find_first_of(" \t"));
   if (word == "/undo" || word == "/redo" || word == "/restore") {
     if (input == "/restore" && present_choices && restore_choices()) return true;
@@ -372,7 +375,11 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
   };
   Composer composer(term, is_command);
   fe.set_composer(&composer);
+  Updater updater;
+  std::string told;
+  if (can_ask_user()) updater.check();
   for (;;) {
+    print_update_notice(updater.state(), told, term);
     // Looked up each time: /resume, /fork and /handoff replace the agent, and its rules with it.
     WakeHub* hub = repl.agent().wakes();
     IdleWait idle;

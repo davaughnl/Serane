@@ -15,6 +15,7 @@
 #include "agent.hpp"
 #include "file_index.hpp"
 #include "loader.hpp"
+#include "update.hpp"
 #include "ui/backend.hpp"
 
 namespace ax {
@@ -57,6 +58,8 @@ class Bridge : public Frontend, public Backend {
   std::shared_ptr<const GitChanges> changes() override;
   std::shared_ptr<const FileDiff> diff(const ChangedFile& file) override;
   void reload() override;  // any thread
+  UpdateState update() const override { return updater_.state(); }
+  void install_update() override { updater_.install(); }
 
   // ---- Frontend: the agent's thread ----
   void block_start(const std::string& type) override;
@@ -118,6 +121,7 @@ class Bridge : public Frontend, public Backend {
   Loader<Conversations> conversations_{[this] { wake_screen(); }};
   Loader<GitChanges> changes_{[this] { wake_screen(); }};
   Loader<FileDiff> diff_{[this] { wake_screen(); }};
+  Updater updater_{[this] { wake_screen(); }};
 };
 
 }  // namespace ax::ui

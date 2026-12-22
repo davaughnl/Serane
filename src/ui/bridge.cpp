@@ -68,6 +68,7 @@ Bridge::~Bridge() {
 void Bridge::start(std::function<void()> first) {
   if (thread_.joinable()) return;
   first_ = std::move(first);
+  updater_.check();
   thread_ = std::thread([this] { work(); });
 }
 

@@ -61,6 +61,7 @@ class View : public axtui::App, public Screen {
   const std::string& input() const { return editor_.text(); }
   const std::string& copied() const { return copied_; }
   axtui::Rect prompt_rect() const { return prompt_rect_; }
+  axtui::Rect button_rect(const std::string& id) const;  // under the conversation: empty if it isn't shown
   bool running() const { return running_; }
   bool approving() const { return !approval_.empty(); }
   std::string transcript();
@@ -126,6 +127,12 @@ class View : public axtui::App, public Screen {
   std::string hint(double now) const;
 
   axtui::Node bottom(double now);
+  // The line about a new version. See view_update.cpp.
+  bool update_shown() const;
+  axtui::Node update_bar() const;
+  void start_update();
+  bool update_click(const std::string& id);  // false if the id isn't one of its buttons
+
   axtui::Node picker() const;
   void pick(size_t index);
   void close_picker();
@@ -159,6 +166,7 @@ class View : public axtui::App, public Screen {
   std::vector<Entry> entries_;
   std::vector<std::string> queued_;  // as the backend said at the last frame
   std::optional<Choices> choices_;
+  UpdateState update_, update_dismissed_;  // as the backend said at the last frame, and the one put away
 
   std::mutex mu_;
   std::vector<std::function<void(Screen&)>> posted_;

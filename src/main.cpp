@@ -133,6 +133,7 @@ void usage() {
       "                                   window isn't known)\n"
       "  PIKACHU_UI                            pixel: try the pixel interface in any terminal (it's tried in Rex,\n"
       "                                   Ghostty, kitty and WezTerm); plain: never use it\n"
+      "  PIKACHU_UPDATE_CHECK                  off: don't look for new versions when a session starts\n"
       "  PIKACHU_FONT                          the pixel interface's monospaced font\n"
       "  PIKACHU_PASS_KEYS                     the API keys above that commands and MCP servers may have, such\n"
       "                                   as OPENAI_API_KEY,XAI_API_KEY (default: none)\n\n"
@@ -149,7 +150,8 @@ void usage() {
       "  /fork [<n>]       switch to a copy of this conversation, or of its first n turns\n"
       "  /handoff [<provider>[:<model>]] [<message>]\n"
       "                    carry on with another provider or model, which gets an account of this conversation\n"
-      "  /attach <chat>    give the model a past conversation with your next message; /detach undoes it");
+      "  /attach <chat>    give the model a past conversation with your next message; /detach undoes it\n"
+      "  /update           install the latest version of pikachu");
 }
 
 const char* env(const char* k) {

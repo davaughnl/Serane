@@ -10,6 +10,7 @@
 #include "choices.hpp"
 #include "diff.hpp"
 #include "git_changes.hpp"
+#include "update.hpp"
 
 namespace ax::ui {
 
@@ -99,6 +100,10 @@ class Backend {
   // One changed file's diff: null while it's being read, and asked for again when `file` is another one.
   virtual std::shared_ptr<const FileDiff> diff(const ChangedFile&) { return nullptr; }
   virtual void reload() {}
+
+  // A new version of pikachu. The screen is woken when it changes. install_update() looks for one first.
+  virtual UpdateState update() const { return {}; }
+  virtual void install_update() {}
 };
 
 }  // namespace ax::ui

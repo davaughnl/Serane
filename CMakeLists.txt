@@ -100,8 +100,15 @@ add_library(axcore STATIC
   src/repl_handoff.cpp
   src/handoff.cpp
   src/choices.cpp
+  src/update.cpp
+  src/update_cli.cpp
 )
 target_include_directories(axcore PUBLIC src)
+# install.sh is built in, so an update runs the installer this version was tested with.
+file(READ install.sh PIKACHU_INSTALLER)
+configure_file(src/installer.hpp.in generated/installer.hpp @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS install.sh)
+target_include_directories(axcore PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(APPLE)
   target_sources(axcore PRIVATE src/watcher_fsevents.cpp)
   target_link_libraries(axcore PUBLIC "-framework CoreServices")
@@ -116,7 +123,7 @@ include(cmake/quickjs.cmake)
 include(cmake/axtui.cmake)
 if(PIKACHU_HAS_PIXEL_UI)
   # The pixel interface: the view, the PIKACHU wordmark, and the bridge to a session.
-  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
+  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/view_update.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
     src/ui/view_panels.cpp src/ui/panel.cpp src/ui/sidebar.cpp src/ui/changes.cpp src/ui/bridge_panels.cpp src/ui/tilde_screen.cpp)
   target_link_libraries(pikachuui PUBLIC axcore axtui)
   target_compile_options(pikachuui PRIVATE -Wall -Wextra -Wpedantic)
@@ -195,6 +202,9 @@ if(PIKACHU_HAS_PIXEL_UI)
   target_link_libraries(ui_tests PRIVATE pikachuui)
   add_test(NAME ui COMMAND ui_tests)
 endif()
+add_executable(update_tests tests/test_update.cpp)
+target_link_libraries(update_tests PRIVATE axcore)
+add_test(NAME update COMMAND update_tests)
 add_executable(git_changes_tests tests/test_git_changes.cpp)
 target_link_libraries(git_changes_tests PRIVATE axcore)
 add_test(NAME git_changes COMMAND git_changes_tests)
@@ -242,6 +252,9 @@ if(Python3_FOUND)
     add_test(NAME pixel COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/pixel_test.py $<TARGET_FILE:pikachu>)
     set_tests_properties(pixel PROPERTIES TIMEOUT 120)
   endif()
+  add_test(NAME update_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/update_test.py $<TARGET_FILE:pikachu>
+    $<$<BOOL:${PIKACHU_HAS_PIXEL_UI}>:--pixel>)
+  set_tests_properties(update_integration PROPERTIES TIMEOUT 120)
   add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
   add_test(NAME handoff COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/handoff_test.py $<TARGET_FILE:pikachu>)
