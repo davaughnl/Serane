@@ -128,6 +128,7 @@ CallServer::~CallServer() {
   for (int fd : wake_)
     if (fd >= 0) close(fd);
   for (const Call& c : calls_) answer(c.fd, not_run(kStopped));
+  for (int fd : unanswered_) close(fd);
 }
 
 bool CallServer::waiting() const {
@@ -135,7 +136,7 @@ bool CallServer::waiting() const {
   return !calls_.empty();
 }
 
-void CallServer::handle_next(const Handler& handler) {
+void CallServer::handle_next(const Handler& handler, const std::atomic<bool>* cancel) {
   Call call{};
   {
     std::lock_guard<std::mutex> g(mu_);
@@ -145,8 +146,13 @@ void CallServer::handle_next(const Handler& handler) {
   }
   // It sends nothing after its request, so if there is something to read, it has gone.
   pollfd p{call.fd, POLLIN, 0};
-  if (poll(&p, 1, 0) != 0) close(call.fd);
-  else answer(call.fd, handler(call.request));
+  if (poll(&p, 1, 0) != 0) {
+    close(call.fd);
+    return;
+  }
+  const Value reply = handler(call.request);
+  if (cancel && cancel->load()) unanswered_.push_back(call.fd);
+  else answer(call.fd, reply);
 }
 
 // Reads requests, and leaves them for handle_next().

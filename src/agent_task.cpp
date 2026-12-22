@@ -94,7 +94,7 @@ class Runner {
   AgentOutcome fail(const std::string& why) {
     out_.stop = cancel_.load() ? "cancelled" : "error";
     out_.failure = why;
-    if (const std::string tail = tail_ ? tail_->text(5) : ""; !tail.empty()) out_.failure += "\n" + visible(tail);
+    if (const std::string tail = tail_ ? tail_->text(5, peer_ && peer_->closed()) : ""; !tail.empty()) out_.failure += "\n" + visible(tail);
     return std::move(out_);
   }
 
@@ -170,7 +170,7 @@ class Runner {
   void fail_prompt(const RpcPeer::Reply& r) {
     out_.stop = "error";
     out_.failure = explain("the agent stopped", r);
-    if (const std::string tail = tail_->text(5); !tail.empty()) out_.failure += "\n" + visible(tail);
+    if (const std::string tail = tail_->text(5, peer_->closed()); !tail.empty()) out_.failure += "\n" + visible(tail);
   }
 
   // Shows what it started, and answers what it asked.

@@ -300,12 +300,20 @@ std::shared_ptr<StderrTail> StderrTail::start(int fd, size_t max_lines) {
       }
     }
     close(fd);
+    {
+      std::lock_guard<std::mutex> g(t->mu_);
+      if (!buf.empty()) t->lines_.push_back(buf);  // it needn't end its last line
+      if (t->lines_.size() > t->max_) t->lines_.pop_front();
+      t->ended_ = true;
+    }
+    t->cv_.notify_all();
   }).detach();
   return t;
 }
 
-std::string StderrTail::text(size_t last_n) const {
-  std::lock_guard<std::mutex> g(mu_);
+std::string StderrTail::text(size_t last_n, bool gone) const {
+  std::unique_lock<std::mutex> g(mu_);
+  if (gone) cv_.wait_for(g, std::chrono::milliseconds(500), [&] { return ended_; });
   std::string out;
   size_t start = lines_.size() > last_n ? lines_.size() - last_n : 0;
   for (size_t i = start; i < lines_.size(); ++i) {

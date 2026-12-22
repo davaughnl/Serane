@@ -346,7 +346,7 @@ struct Processes::Proc {
       if (calls && calls->waiting()) {  // notify() needs mu, so one that comes after this isn't missed
         lk.unlock();
         const auto start = Clock::now();
-        calls->handle_next(handler);
+        calls->handle_next(handler, cancel);
         end += Clock::now() - start;
         lk.lock();
         continue;

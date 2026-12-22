@@ -71,10 +71,14 @@ void terminate_process(Process& p, int grace_ms = 1500);
 class StderrTail {
  public:
   static std::shared_ptr<StderrTail> start(int fd, size_t max_lines = 40);
-  std::string text(size_t last_n = 10) const;
+  // If the child has `gone`, waits until its last words are read, which can be after its stdout
+  // closes. Not for long, since something it started may still have stderr open.
+  std::string text(size_t last_n, bool gone) const;
 
  private:
   mutable std::mutex mu_;
+  mutable std::condition_variable cv_;
+  bool ended_ = false;
   std::deque<std::string> lines_;
   size_t max_ = 40;
 };

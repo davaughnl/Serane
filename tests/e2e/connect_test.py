@@ -252,7 +252,7 @@ def browser(tmp):
 
 if __name__ == "__main__":
     tests = {f.__name__: f for f in (pixel, unready_role, plain, browser) if PIXEL or f is not pixel}
-    named = [a for a in sys.argv[2:] if a != "--pixel"]
+    named = [a for a in sys.argv[2:] if a and a != "--pixel"]  # cmake may pass an empty one
     if named:
         with tempfile.TemporaryDirectory() as tmp:
             tests[named[0]](tmp)
