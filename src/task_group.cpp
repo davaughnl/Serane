@@ -134,11 +134,12 @@ class ChildFrontend : public Frontend {
   }
   void tool_start(const std::string&, const std::string& name, const json::Value& input) override {
     std::string line = label_ + " › " + name + " " + tool_summary(name, input);
-    broker_.post([this, line] { parent_.notice(Level::Info, visible(line)); });
+    // Not `this`: the child may be gone by the time this runs.
+    broker_.post([&parent = parent_, line] { parent.notice(Level::Info, visible(line)); });
   }
   void notice(Level level, const std::string& message) override {
     if (level == Level::Info) return;
-    broker_.post([this, level, m = label_ + ": " + message] { parent_.notice(level, m); });
+    broker_.post([&parent = parent_, level, m = label_ + ": " + message] { parent.notice(level, m); });
   }
 
  private:
