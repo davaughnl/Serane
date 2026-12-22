@@ -30,6 +30,7 @@ def run(script, *flags, env=None, save=False):
     usage = {"PIKACHU_USAGE_LOG": str(pathlib.Path(fixture.work, "usage.jsonl"))}
     proc = subprocess.run(command + list(flags) + ["exercise feedback"], cwd=fixture.ws,
                           env={**api.env, **passed, **usage, **(env or {})}, capture_output=True, text=True, timeout=30)
+    fixture.note_left(proc.stdout)
     if proc.returncode:
         raise AssertionError(proc.stdout + proc.stderr)
     return api
@@ -278,6 +279,7 @@ for test in (test_discovery_and_batches, test_script_batches, test_locations, te
         fixture.work = os.path.realpath(work)
         fixture.ws = str(pathlib.Path(fixture.work, "ws"))
         fixture.servers = servers
+        servers.callback(fixture.stop_left)
         pathlib.Path(fixture.ws).mkdir()
         if GIT:
             subprocess.run(["git", "init", "-q", "."], cwd=fixture.ws, check=True)

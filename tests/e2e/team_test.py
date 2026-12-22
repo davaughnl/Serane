@@ -56,7 +56,8 @@ def run(script, *args, env=None, undo=False):
     api = fixture.Api([script])
     p = subprocess.run([fixture.AX, "--no-save", *([] if undo else ["--no-undo"]), "--no-instructions", *args, "build it"], cwd=fixture.ws,
                        env={**api.env, **(env or {})}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-    return p.returncode, p.stdout + p.stderr, api
+    # The exit code tells a crash (negative) from a turn that failed.
+    return p.returncode, p.stdout + p.stderr + (f"\n[exit code {p.returncode}]" if p.returncode else ""), api
 
 
 def write_team(text, where=None):

@@ -105,17 +105,26 @@ def encode(events):
 left = []  # process groups that single prompts left running
 
 
+def note_left(out):
+    left.extend(int(pid) for pid in re.findall(r"stop it with: kill -- -(\d+)", out))
+
+
 def stop_left():
+    """Stops them and waits, so none writes to a folder that is being deleted."""
     while left:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(left.pop(), signal.SIGKILL)
+        group, end = left.pop(), time.time() + 5
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS refuses for one that is only a zombie
+            os.killpg(group, signal.SIGKILL)
+            while time.time() < end:
+                os.killpg(group, 0)
+                time.sleep(0.01)
 
 
 def one_shot(script, *args):
     api = Api(script)
     p = subprocess.run([AX, *args, "hi"], cwd=ws, env=api.env, stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, timeout=30)
-    left.extend(int(pid) for pid in re.findall(r"stop it with: kill -- -(\d+)", p.stdout))
+    note_left(p.stdout)
     return p.returncode, p.stdout + p.stderr, api
 
 
