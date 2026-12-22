@@ -47,12 +47,21 @@ struct HookAnswer {
   std::string error;     // why there is no answer
 };
 
+// What the answers of all hooks come to.
+struct HookOutcome {
+  std::string decision, why;          // "block" or "continue", and the reason
+  std::string ask;                    // why the user should be asked, or ""
+  std::string notes;                  // for the model
+  std::vector<std::string> warnings;  // hooks that failed, other than pre_tool ones, which block
+};
+
 // Asks the hooks. Any thread may use it, since child agents share it.
 class HookRunner {
  public:
   // `servers` must outlive it.
   HookRunner(std::vector<Hook> hooks, McpManager& servers) : hooks_(std::move(hooks)), servers_(servers) {}
   bool wants(HookEvent event, const std::string& tool = "") const;
+  HookOutcome ask(HookEvent event, json::Object params, const std::string& tool, const std::atomic<bool>* cancel) const;
   // Asks every hook for this event, in order, up to one that settles it.
   std::vector<HookAnswer> run(HookEvent event, json::Object params, const std::string& tool, const std::atomic<bool>* cancel) const;
 

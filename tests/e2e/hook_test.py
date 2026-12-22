@@ -1,5 +1,5 @@
 """Plugins' hooks: every way a tool call or a message can go is checked, and a failed check stops a call. argv: ax binary."""
-import json, os, pathlib, sys
+import json, os, pathlib, subprocess, sys
 
 import cli_test as fixture
 from plugin_test import acp, check, home, on_terminal, pikachu, put, run_tests, ws
@@ -108,6 +108,32 @@ def test_children():
     check(all(len(asked(e)) == 1 for e in ("user_prompt", "stop", "session_start")), "the other hooks are for the main agent", str(asked()))
 
 
+def test_other_agents():
+    """Another agent works on a team task in a copy. What is brought back is checked, and the commands it asks about."""
+    log = home("agent.jsonl")
+    mock = str(pathlib.Path(__file__).with_name("mock_team_agent.py"))
+    put(home(".pikachu/agents.json"), json.dumps({"agents": {"mock": {"label": "Mock", "command": sys.executable, "args": [mock, str(log)]}}}))
+    put(home(".pikachu/team.json"), json.dumps({"roles": {"helper": {"description": "Helps.", "agent": "mock", "edits": True}}}))
+    put(ws("gone.txt"), "x")
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "start"]):
+        subprocess.run(["git", *args], cwd=fixture.ws, check=True, capture_output=True)
+    steps = [["write", "bad.txt", "forbidden"], ["write", "good.txt", "fine"], ["delete", "gone.txt"],
+             ["ask", {"title": "Run", "kind": "execute", "rawInput": {"command": "touch forbidden"}}],
+             ["ask", {"title": "Run", "kind": "execute", "rawInput": {"command": "touch fine"}}]]
+    task = {"action": "run", "tasks": [{"id": "job", "role": "helper", "prompt": "DO:" + json.dumps(steps), "files": ["bad.txt", "good.txt", "gone.txt"]}]}
+    hooks = [{"on": "pre_tool", "tools": ["write_file", "apply_patch", "bash"]}]
+    guard(block("forbidden"), block("Delete File"), hooks=hooks)
+    code, out, api = pikachu("--no-save", "-y", "--team", "hi", script=[[["task", task]], "done"])
+    check(not ws("bad.txt").exists() and ws("good.txt").exists() and ws("gone.txt").exists(), "another agent's changes are checked", out + sent(api))
+    check("Not kept: bad.txt, because the plugin guard blocked it" in sent(api), "and the model is told", sent(api))
+    answers = [json.loads(l)["answer"] for l in log.read_text().splitlines() if "answer" in l]
+    check(answers == ["no", "ok"] and all(q["role"] == "helper" for q in asked()), "so are the commands it asks about", str(answers) + str(asked()))
+    ws("good.txt").unlink()
+    guard({"on": "pre_tool", "die": True}, hooks=hooks)
+    code, out, api = pikachu("--no-save", "-y", "--team", "hi", script=[[["task", task]], "done"])
+    check(not ws("good.txt").exists() and "its check failed" in sent(api), "a check that fails keeps them out", sent(api))
+
+
 def test_ask():
     guard({"on": "pre_tool", "has": "deploy", "say": {"decision": "ask", "reason": "this is live"}})
     code, out, api = pikachu("--no-save", "-y", "hi", script=[bash("touch deploy"), "done"])
@@ -197,6 +223,6 @@ def test_acp():
 
 
 if __name__ == "__main__":
-    run_tests(test_block, test_reads, test_mcp_from_bash, test_children, test_ask, test_failures, test_messages, test_message_during_turn,
+    run_tests(test_block, test_reads, test_mcp_from_bash, test_children, test_other_agents, test_ask, test_failures, test_messages, test_message_during_turn,
               test_after, test_stop, test_acp)
     print("all hook tests passed")

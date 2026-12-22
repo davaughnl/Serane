@@ -56,16 +56,7 @@ void Repl::hand_off(const std::string& provider, const std::string& model, const
   // The link says which turns the new conversation has, since this one can still go on without it.
   if (source.turns == HandoffSource::kAll) handoff.source.turns = handoff.own_turns;
 
-  const Usage used = agent_->totals();
-  const std::string notes = agent_->pending_notes();  // such as what the user has undone since
-  const std::vector<Agent::Attachment> attached = agent_->attachments();
-  agent_->clear();  // stops its processes and closes its file
-  agent_ = std::make_unique<Agent>(next, fe_, &mcp_, &g_cancel);
-  agent_->add_usage(used);
-  agent_->take_over(handoff);
-  if (!notes.empty()) agent_->add_note(notes);
-  for (const auto& a : attached)
-    if (!a.keep) agent_->attach(a.label, a.text);  // not an account that is replaced by this one
+  replace_agent(next, &handoff);
   message_ = message;
 
   print_start();

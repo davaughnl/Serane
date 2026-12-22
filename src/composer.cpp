@@ -264,11 +264,22 @@ void Composer::draw() {
     status = std::to_string(queue_.size()) + " queued · " + (command ? "runs when this turn ends" : "Ctrl-S sends now") +
              " · ↑ edits · " + one_line(queue_.front());
   }
+  if (signals_ && !activity_.empty()) status = fit(one_line(activity_), std::max(10, cols_ / 2), false) + " · " + status;
   const bool color = term_.color();
   std::string s = "\x1b" "7\x1b[?7l\x1b[" + std::to_string(rows_ - 1) + ";1H\x1b[0m\x1b[2K";
   s += (color ? ansi::dim : "") + fit(status, cols_ - 1, false) + (color ? ansi::reset : "");
   s += "\x1b[" + std::to_string(rows_) + ";1H\x1b[2K› " + fit(one_line(editor_.draft), cols_ - 4, true) + "▌";
   term_.control(s + "\x1b[?7h\x1b" "8");
+}
+
+void Composer::set_activity(const std::string& what) {
+  std::lock_guard<std::mutex> g(mu_);
+  if (activity_ == what) return;
+  const bool same_wake = activity_changed_;
+  activity_ = what;
+  activity_changed_ = true;
+  // The box's thread draws it, once for all that has changed since: a command can print faster than that.
+  if (open_ && !same_wake) (void)!write(wake_[1], "a", 1);
 }
 
 void Composer::suspend() {
@@ -295,6 +306,7 @@ DraftEditor::Key Composer::read_key(int wake_fd) {
       pending_.erase(0, used);
       if (key != Key::None) return key;
       lay_out();
+      activity_changed_ = false;
       draw();
     }
     pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {wake_fd, POLLIN, 0}};

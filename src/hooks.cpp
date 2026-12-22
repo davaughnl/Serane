@@ -7,6 +7,7 @@
 
 #include "mcp.hpp"
 #include "plugins.hpp"
+#include "tools.hpp"
 
 namespace ax {
 
@@ -14,6 +15,10 @@ using json::Object;
 using json::Value;
 
 namespace {
+
+constexpr size_t kMaxNote = 8000;  // bytes of a hook's note or reason that are used
+
+void add_line(std::string& to, const std::string& line) { to += (to.empty() ? "" : "\n") + line; }
 
 struct EventInfo {
   HookEvent event;
@@ -132,6 +137,30 @@ std::vector<HookAnswer> HookRunner::run(HookEvent event, Object params, const st
     const HookAnswer& last = out.back();
     if ((cancel && cancel->load()) || (!last.decision.empty() && last.decision != "ask") ||
         (event == HookEvent::PreTool && !last.error.empty())) break;
+  }
+  return out;
+}
+
+HookOutcome HookRunner::ask(HookEvent event, Object params, const std::string& tool, const std::atomic<bool>* cancel) const {
+  HookOutcome out;
+  for (const HookAnswer& a : run(event, std::move(params), tool, cancel)) {
+    const std::string text = clip_text(a.text, kMaxNote), who = "the plugin " + a.plugin;
+    if (!a.error.empty()) {
+      if (cancel && cancel->load()) continue;
+      if (event == HookEvent::PreTool) {
+        out.decision = "block";
+        out.why = who + " checks " + tool + " calls, and its check failed: " + a.error + ". Don't look for a way around it: tell the user";
+      } else {
+        out.warnings.push_back(who + "'s " + hook_event_name(event) + " hook failed: " + a.error);
+      }
+    } else if (a.decision == "ask") {
+      add_line(out.ask, who + " asks" + (text.empty() ? "" : ": " + text));
+    } else if (!a.decision.empty()) {
+      out.decision = a.decision;
+      out.why = who + (a.decision == "block" ? " blocked it" : " says the work isn't done") + (text.empty() ? "" : ": " + text);
+    } else if (!text.empty()) {
+      add_line(out.notes, "From " + who + ": " + text);
+    }
   }
   return out;
 }

@@ -97,6 +97,7 @@ void StreamAccumulator::handle(std::string_view event, std::string_view data) {
       append_field(*b, "signature", d["signature"].as_str());
     } else if (dt == "input_json_delta") {
       partial_json_[i] += d["partial_json"].as_str();
+      tool_input(i, (*b)["name"].as_str(), false, d["partial_json"].as_str());
     } else if (dt == "compaction_delta") {
       if (const json::Value* c = d.find("content"); c && c->is_string()) append_field(*b, "content", c->as_str());
     } else if (dt == "citations_delta") {
@@ -143,6 +144,10 @@ void StreamAccumulator::handle(std::string_view event, std::string_view data) {
     if (error_type.empty()) error_type = "api_error";
     error_message = ev["error"]["message"].as_str();
   }
+}
+
+void StreamAccumulator::tool_input(size_t index, const std::string& tool, bool raw, const std::string& text) {
+  if (cb_.on_input && !text.empty()) cb_.on_input(index, tool, raw, text);
 }
 
 static const char* kind_of(const json::Value& item) {
@@ -194,6 +199,16 @@ void StreamAccumulator::handle_responses(const std::string& type, const json::Va
   };
   if (type == "response.output_item.added") {
     start(kind_of(ev["item"]));
+    if (const std::string& name = ev["item"]["name"].as_str(); !name.empty()) call_names_[i] = name;
+  } else if (type == "response.function_call_arguments.delta") {
+    tool_input(i, call_names_[i], false, ev["delta"].as_str());
+  } else if (type == "response.custom_tool_call_input.delta") {
+    tool_input(i, call_names_[i], true, ev["delta"].as_str());
+  } else if (type == "response.reasoning_summary_part.added") {
+    // Parts are joined with blank lines, as they are in the finished block.
+    if (cb_.reasoning_summaries && ev["summary_index"].as_num() > 0) show("thinking", "\n\n");
+  } else if (type == "response.reasoning_summary_text.delta") {
+    if (cb_.reasoning_summaries) show("thinking", ev["delta"].as_str());
   } else if (type == "response.output_text.delta" || type == "response.refusal.delta") {
     show("text", ev["delta"].as_str());
   } else if (type == "response.reasoning_text.delta") {

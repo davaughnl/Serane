@@ -197,6 +197,28 @@ def test_request():
               for t in b["tools"]) and all("eager_input_streaming" not in t for t in b["tools"]) and {t["name"] for t in b["tools"]} == {"search", "read_file", "write_file", "edit_file", "apply_patch", "bash", "process", "exec"}, "tools are converted")
 
 
+def test_reasoning_summaries():
+    """Asked for when a person watches (a terminal), and done without where OpenAI refuses them."""
+    refusal = {"http": 400, "body": {"error": {"message": "Your organization must be verified to generate reasoning summaries.",
+                                               "param": "reasoning.summary", "code": "unsupported_value"}}}
+    for script, asked in ((["hello"], ["auto"]), ([refusal, [["bash", {"command": "pwd"}]], "hello"], ["auto", None, None])):
+        s = Server(script)
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(ws)
+            os.execve(AX, [AX, "--no-color", "hi"], environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1", TERM="xterm"))
+        out = b""
+        while True:
+            try: data = os.read(fd, 65536)
+            except OSError: break
+            if not data: break
+            out += data
+        os.waitpid(pid, 0)
+        got = [b["reasoning"].get("summary") for b in s.bodies]
+        check(got == asked and b"hello" in out and (b"thinking" in out.split(b"hello")[0]) and
+              (b"reasoning summaries" in out) == (len(asked) > 1), f"reasoning summaries: {asked}", str(got) + out.decode())
+
+
 def test_instructions():
     # OpenAI bills top-level instructions at the full rate on every request, so for its models they go
     # first in the input, where they are cached. Everyone else gets them as instructions.
@@ -840,7 +862,7 @@ with tempfile.TemporaryDirectory() as work:
     work = os.path.realpath(work)
     ws = os.path.join(work, "ws")
     os.makedirs(ws)
-    tests = [test_choice, test_request, test_instructions, test_usage, test_loop, test_images, test_failures, test_compaction, test_window, test_retention, test_effort_updates, test_resume, test_models, test_acp]
+    tests = [test_choice, test_request, test_reasoning_summaries, test_instructions, test_usage, test_loop, test_images, test_failures, test_compaction, test_window, test_retention, test_effort_updates, test_resume, test_models, test_acp]
     if shutil.which("openssl"):
         make_key()
         tests += [test_acp_login, test_login, test_login_refused, test_refresh]

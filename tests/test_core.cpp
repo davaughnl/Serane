@@ -654,6 +654,12 @@ static void test_sensitive_reads() {
                         "cat '~/secret'", "cat ~*"})
     if (can_auto_run(c, dir)) { std::fprintf(stderr, "should ask: %s\n", c); ++failures; }
   CHECK(!asks(src + "/idx/term-0.26/src/lib.rs") && asks(home + "/notes.txt") && asks(src + "/idx/link"));
+  for (const std::string& where : {dir, home}) {  // API keys saved with /login, also when the home folder is the workspace
+    fs::create_directories(where + "/.pikachu");
+    write_text(where + "/.pikachu/keys.json", "{}\n");
+    CHECK(sensitive_file(where + "/.pikachu/keys.json", where) && asks(where + "/.pikachu/keys.json"));
+  }
+  CHECK(!can_auto_run("cat ~/.pikachu/keys.json", dir) && !can_auto_run("cat .pikachu/keys.json", dir));
   CHECK(sensitive_file(src + "/idx/term-0.26/src/lib.rs", dir));  // project instructions still can't come from there
   if (old_home.empty()) unsetenv("HOME");
   else setenv("HOME", old_home.c_str(), 1);

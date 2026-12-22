@@ -34,6 +34,8 @@ void TildeScreen::approve(const std::string& id, const std::string& always, cons
   to_.approve(id, tilde_home(always), tilde(details));
 }
 
+void TildeScreen::tool_output(const std::string& id, const std::string& text) { to_.tool_output(id, tilde_home(text)); }
+
 void TildeScreen::tool_end(const std::string& id, const ToolDone& result) {
   ToolDone shown = result;
   shown.output = tilde_home(shown.output);
@@ -46,5 +48,15 @@ void TildeScreen::choose(Choices choices) {
   for (Choice& c : choices.items) c.label = tilde_home(c.label), c.detail = tilde_home(c.detail);  // not .command: it is run
   to_.choose(std::move(choices));
 }
+
+void TildeScreen::ask(const Question& question) {
+  Question shown = question;
+  shown.title = tilde_home(shown.title);
+  shown.subtitle = tilde_home(shown.subtitle);
+  shown.placeholder = tilde_home(shown.placeholder);  // not .text: it is what the answer starts from
+  to_.ask(shown);
+}
+
+void TildeScreen::busy(const std::string& title, const std::string& detail) { to_.busy(tilde_home(title), tilde_home(detail)); }
 
 }  // namespace ax::ui

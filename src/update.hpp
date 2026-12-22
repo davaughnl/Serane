@@ -9,8 +9,10 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "loader.hpp"
+#include "rpc.hpp"
 
 namespace ax {
 
@@ -57,6 +59,11 @@ Installation find_installation(const std::string& exe, const std::string& path);
 // Installs the latest release, looking for it first. Reports each state it goes through, the last one included.
 using UpdateReport = std::function<void(const UpdateState&)>;
 void run_update(const Installation& to, const std::atomic<bool>& cancel, const UpdateReport& report);
+
+// Where releases are: PIKACHU_RELEASES, or this repository's on GitHub.
+std::string releases_url();
+// Runs a program that installs something. Why it failed, or "".
+std::string run_step(const std::vector<std::string>& argv, const EnvList& extra, const std::atomic<bool>& cancel, long timeout_ms);
 
 // The same in the background, and the check at startup. Thread-safe.
 class Updater {

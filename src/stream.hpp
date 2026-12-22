@@ -31,6 +31,9 @@ struct StreamCallbacks {
   // kind is "text" or "thinking"
   std::function<void(std::string_view kind, std::string_view text)> on_delta;
   std::function<void(const json::Value& block)> on_block_stop;
+  // More of a tool call's input, as the model writes it: JSON, or for a freeform tool its raw text.
+  std::function<void(size_t block, const std::string& tool, bool raw, std::string_view text)> on_input;
+  bool reasoning_summaries = false;  // they were asked for; others are left out of on_delta
 };
 
 class StreamAccumulator {
@@ -63,6 +66,7 @@ class StreamAccumulator {
   void handle_completions(const json::Value& event);
   void finish_completions();
   size_t completion_block(const char* kind);
+  void tool_input(size_t index, const std::string& tool, bool raw, const std::string& text);
   void completion_text(const char* kind, const std::string& text);
 
   StreamCallbacks cb_;
@@ -72,6 +76,7 @@ class StreamAccumulator {
   std::map<size_t, size_t> completion_calls_;  // tool-call index -> canonical block index
   std::set<size_t> completion_closed_;
   std::map<size_t, json::Value> done_items_;  // by output_index
+  std::map<size_t, std::string> call_names_;  // Responses calls being written, by output_index
   std::set<size_t> started_items_;  // Responses output indices with a block start
   std::vector<std::string> partial_json_;
 };

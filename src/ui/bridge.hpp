@@ -27,7 +27,7 @@ namespace ax::ui {
 
 class View;
 
-class Bridge : public Frontend, public Backend {
+class Bridge : public Frontend, public Backend, public Dialog {
  public:
   explicit Bridge(Repl& repl);
   ~Bridge() override;
@@ -53,6 +53,8 @@ class Bridge : public Frontend, public Backend {
   std::vector<std::string> take_back() override;
   void answer(Answer a, const std::string& feedback) override;
   void cancel() override;
+  void typing() override;
+  void reply(std::optional<std::string> answer) override;
   std::shared_ptr<const std::vector<std::string>> files() override;
   std::shared_ptr<const Conversations> conversations() override;
   std::shared_ptr<const GitChanges> changes() override;
@@ -64,6 +66,9 @@ class Bridge : public Frontend, public Backend {
   // ---- Frontend: the agent's thread ----
   void block_start(const std::string& type) override;
   void text_delta(std::string_view text) override;
+  void thinking_delta(std::string_view text) override;
+  void tool_writing(const Writing& progress) override;
+  void tool_output(const std::string& id, std::string_view text) override;  // a command's reader thread
   void block_stop(const json::Value& block) override;
   void reply_discarded() override;
   void tool_start(const std::string& id, const std::string& name, const json::Value& input) override;
@@ -75,7 +80,13 @@ class Bridge : public Frontend, public Backend {
   void files_changed(size_t files) override;
   void turn_end(const TurnStats& stats) override;
 
+  // ---- Dialog: the agent's thread, during a command ----
+  std::optional<std::string> pick(Choices choices) override;
+  std::optional<std::string> ask(const Question& question) override;
+  void busy(const std::string& title, const std::string& detail) override;
+
  private:
+  std::optional<std::string> wait_for_reply(std::function<void(Screen&)> show);
   void work();
   bool next(std::string& out);  // messages as one prompt, or one command
   void handle(const std::string& input);
@@ -96,6 +107,7 @@ class Bridge : public Frontend, public Backend {
   std::thread thread_;
   std::function<void()> first_;
   std::atomic<bool> stopping_{false};
+  std::atomic<bool> typing_{false};
   std::atomic<bool> in_command_{false};  // what's printed is a command's output
   int wake_[2] = {-1, -1};
 
@@ -108,11 +120,16 @@ class Bridge : public Frontend, public Backend {
 
   std::mutex screen_mu_;  // view_, for the loaders' threads once stopping
 
+  std::mutex live_mu_;
+  std::map<std::string, std::string> live_;  // the end of running commands' output that the screen hasn't had, by id
+
   std::mutex ask_mu_;  // an approval waiting for its answer
   std::condition_variable asked_;
   bool answered_ = false;
   Answer answer_ = Answer::Deny;
   std::string feedback_;
+  bool replied_ = false;  // a command's question got its answer
+  std::optional<std::string> reply_;
 
   std::map<std::string, std::chrono::steady_clock::time_point> started_;  // tool calls, by id
 

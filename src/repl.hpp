@@ -3,16 +3,20 @@
 // through Term: the text interface (run_text, below) prints it, the pixel one draws it.
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "agent.hpp"
 #include "choices.hpp"
+#include "dialog.hpp"
 #include "history.hpp"
 #include "mcp.hpp"
+#include "model_list.hpp"
 #include "session.hpp"
 #include "term_ui.hpp"
 
@@ -57,6 +61,8 @@ class Repl {
   bool may_pick = true;
   // Present choices without blocking the agent thread. The frontend submits the selected command.
   std::function<void(Choices)> present_choices;
+  // For commands that ask as they go, such as /model, /login and /team. Null if nobody can be asked.
+  Dialog* dialog = nullptr;
 
   // Runs `input` if it's one of the commands, and returns true. `quit` is set for /exit.
   bool command(const std::string& input, bool& quit);
@@ -64,6 +70,14 @@ class Repl {
   bool attach(const Reference& ref, std::string& error);
   // A message that came with a command, to run as the next prompt ("" if none). Takes it.
   std::string take_message() { return std::exchange(message_, {}); }
+  // The command that has to come before the first message because no model is chosen: /login, /model, or "" if one is.
+  std::string setup_command() const;
+  // The models of every connected provider, or null if the user stopped it. Kept for a few minutes.
+  const ModelList* models();
+  // Lets the user choose a model, of `provider` or of any that is connected, and uses it from now on.
+  void choose_model(std::string provider = "");
+  // Connects a provider, which the user chooses unless `id` names it. Returns its id, or "".
+  std::string connect(const std::string& id = "");
   void print_start();
   void print_continuing(const std::string& title, const std::string& forked_from);
   // Says what ends with the session, and how to continue it.
@@ -72,6 +86,10 @@ class Repl {
  private:
   bool history_command(const std::string& input);
   bool settings_command(const std::string& input);
+  bool model_command(const std::string& input);
+  void switch_model(const std::string& provider, const std::string& model);
+  // Carries what the user has set up over to a new agent, and the conversation too if it is handed off.
+  void replace_agent(const Config& next, const Handoff* handoff = nullptr);
   bool restore_choices();
   bool handoff_command(const std::string& input);
   void list_handoffs();
@@ -84,7 +102,8 @@ class Repl {
   Frontend* fe_;
   std::unique_ptr<Agent> agent_;
   std::vector<SessionInfo> shown_;  // the last list, for its numbers
-  std::vector<std::string> shown_models_;
+  std::optional<ModelList> listed_;  // the last one, for /model's numbers
+  std::chrono::steady_clock::time_point listed_at_;
   std::string message_;  // see take_message()
 };
 

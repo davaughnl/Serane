@@ -343,16 +343,41 @@ void Agent::change(size_t at, size_t remove, Array add, Object more) {
   messages_.insert(next, std::make_move_iterator(items.begin()), std::make_move_iterator(items.end()));
 }
 
+Undo::Mark Agent::undo_mark(const std::string& what) const {
+  return what.empty() ? Undo::Mark{"", "", "changes pikachu didn't make"} : Undo::Mark{turn_id_, turn_title_, what};
+}
+
+void Agent::saved_files(const SaveResult& r) {
+  changed_.insert(r.changed.begin(), r.changed.end());
+  if (!r.ok && r.error != undo_problem_)
+    fe_->notice(Frontend::Level::Warn, "file changes can't be undone from here on: " + visible(r.error));
+  undo_problem_ = r.ok ? "" : r.error;
+}
+
 void Agent::save_files(const std::string& what, const std::atomic<bool>* cancel) {
   if (!cfg_.undo) return;
+  finish_saving();
   if (undo_.is_first()) fe_->notice(Frontend::Level::Info, "saving a first copy of this project's files, so changes can be undone");
-  const Undo::Mark mark = what.empty() ? Undo::Mark{"", "", "changes pikachu didn't make"} : Undo::Mark{turn_id_, turn_title_, what};
-  std::string error;
-  const bool ok = undo_.save(mark, error, cancel, what.empty() ? nullptr : &changed_);
-  if (!ok && cancel && cancel->load()) return;
-  if (!ok && error != undo_problem_)
-    fe_->notice(Frontend::Level::Warn, "file changes can't be undone from here on: " + visible(error));
-  undo_problem_ = ok ? "" : error;
+  SaveResult r;
+  r.ok = undo_.save(undo_mark(what), r.error, cancel, what.empty() ? nullptr : &r.changed);
+  if (!r.ok && cancel && cancel->load()) return;
+  saved_files(r);
+}
+
+void Agent::save_files_soon(const std::string& what) {
+  if (!cfg_.undo) return;
+  finish_saving();
+  undo_queue_.start(undo_mark(what));
+}
+
+void Agent::finish_saving() {
+  if (auto r = undo_queue_.wait()) saved_files(*r);
+}
+
+void Agent::expect_prompt() {
+  // Without TLS there is little to wait for. A WebSocket is another connection, and is opened with the request.
+  if (cfg_.base_url.rfind("https://", 0) != 0 || (cfg_.websocket && cfg_.api == Api::OpenAIResponses)) return;
+  http_.connect_early(cfg_.base_url);
 }
 
 bool Agent::send_now() const {
@@ -378,6 +403,7 @@ bool Agent::add_messages(const std::string& note) {
 
 void Agent::clear() {
   stop_warming();
+  finish_saving();
   automation_.clear();
   base_effort_.clear();
   log_.reset();  // it can still be resumed; the next prompt starts another

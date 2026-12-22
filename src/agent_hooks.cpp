@@ -12,7 +12,6 @@ using json::Value;
 
 namespace {
 
-constexpr size_t kMaxNote = 8000;     // bytes of a hook's note or reason that the model gets
 constexpr size_t kMaxOutput = 100000;  // bytes of a tool's result that a hook gets
 constexpr int kMaxHolds = 5;          // how often in a turn hooks can have the model go on
 
@@ -34,30 +33,12 @@ bool Agent::hooked(HookEvent event, const std::string& tool) const {
   return cfg_.hooks && (about_tool || !cfg_.policy) && cfg_.hooks->wants(event, tool);
 }
 
-Agent::HookOutcome Agent::ask_hooks(HookEvent event, Object params, const std::string& tool) {
-  HookOutcome out;
-  if (!hooked(event, tool)) return out;
+HookOutcome Agent::ask_hooks(HookEvent event, Object params, const std::string& tool) {
+  if (!hooked(event, tool)) return {};
   params.emplace_back("cwd", cfg_.cwd);
   if (cfg_.policy) params.emplace_back("role", cfg_.role);
-  for (HookAnswer& a : cfg_.hooks->run(event, std::move(params), tool, cancel_)) {
-    const std::string text = clip_text(a.text, kMaxNote), who = "the plugin " + a.plugin;
-    if (!a.error.empty()) {
-      if (cancel_->load()) continue;
-      if (event == HookEvent::PreTool) {
-        out.decision = "block";
-        out.why = who + " checks " + tool + " calls, and its check failed: " + a.error + ". Don't look for a way around it: tell the user";
-      } else {
-        fe_->notice(Frontend::Level::Warn, who + "'s " + hook_event_name(event) + " hook failed: " + visible(a.error));
-      }
-    } else if (a.decision == "ask") {
-      add_line(out.ask, who + " asks" + (text.empty() ? "" : ": " + text));
-    } else if (!a.decision.empty()) {
-      out.decision = a.decision;
-      out.why = who + (a.decision == "block" ? " blocked it" : " says the work isn't done") + (text.empty() ? "" : ": " + text);
-    } else if (!text.empty()) {
-      add_line(out.notes, "From " + who + ": " + text);
-    }
-  }
+  HookOutcome out = cfg_.hooks->ask(event, std::move(params), tool, cancel_);
+  for (const std::string& w : out.warnings) fe_->notice(Frontend::Level::Warn, visible(w));
   return out;
 }
 

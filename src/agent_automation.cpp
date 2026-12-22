@@ -2,31 +2,21 @@
 // approval rules belong to this agent, independent of any project-provided server.
 #include "agent.hpp"
 #include "agent_internal.hpp"
+#include "browser_helper.hpp"
 #include "mcp.hpp"
 #include "provider.hpp"
 
 #include <cmath>
 #include <cstdlib>
-#include <filesystem>
 #include <set>
 
 namespace ax {
 using json::Array;
 using json::Object;
 using json::Value;
-namespace fs = std::filesystem;
 
 namespace {
-fs::path helper_root() {
-  std::error_code ec;
-  const auto executable = fs::canonical(own_path(), ec);
-  if (ec) return {};
-  if (executable.parent_path() == fs::path(PIKACHU_BUILD_DIR))
-    return executable.parent_path() / "automation";
-  return executable.parent_path().parent_path() / "libexec" / "pikachu";
-}
-
-McpServerConfig helper_config(const std::string& name) {
+McpServerConfig helper_config(const std::string& name, const std::string& playwright) {
   McpServerConfig server;
   server.id = server.name = name;
   const auto root = helper_root();
@@ -35,7 +25,7 @@ McpServerConfig helper_config(const std::string& name) {
   if (name == "browser") {
     server.command = "node";
     server.args = {(root / "browser.mjs").string()};
-    server.env = {{"NODE_OPTIONS", ""}, {"NODE_PATH", ""}};
+    server.env = {{"NODE_OPTIONS", ""}, {"NODE_PATH", ""}, {"PIKACHU_PLAYWRIGHT", playwright}};
   } else {
     server.command = (root / "pikachu-computer").string();
   }
@@ -58,11 +48,22 @@ bool Agent::prepare_automation(Array& defs) {
       fe_->notice(Frontend::Level::Warn, name + " was absent from the saved tools. Start a new conversation to enable it.");
       continue;
     }
-    auto client = std::make_unique<McpClient>(helper_config(name));
-    std::string error;
+    std::string error, playwright;
+    if (name == "browser") {
+      playwright = find_playwright(helper_root(), [&] {
+        fe_->notice(Frontend::Level::Info, "downloading Playwright for browser control (about 3 MB, this once)");
+      }, cancel_, error);
+      if (playwright.empty()) {
+        fe_->notice(Frontend::Level::Error, "Cannot get Playwright for browser control: " + visible(error) +
+            ". For a pikachu built from source, run npm ci --prefix automation --ignore-scripts and configure again.");
+        automation_.clear();
+        return false;
+      }
+    }
+    auto client = std::make_unique<McpClient>(helper_config(name, playwright));
     if (!client->connect(cfg_.cwd, error, cancel_) || client->tools().size() != 1 || client->tools()[0].name != name) {
       fe_->notice(Frontend::Level::Error, "Cannot start " + name + " helper: " + visible(error) +
-          (name == "browser" ? ". Check Node 20+, npm ci --prefix automation and rebuild." : ". Requires macOS 14+ and the installed helper."));
+          (name == "browser" ? ". Check that Node.js 20 or newer is installed." : ". Requires macOS 14+ and the installed helper."));
       automation_.clear();
       return false;
     }

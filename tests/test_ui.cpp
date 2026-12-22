@@ -1,113 +1,9 @@
-// The pixel interface, drawn without a terminal, against a backend that does what it's told.
-// PIKACHU_SHOTS=<folder> saves each scene as a PNG there.
-#include <cstdio>
-#include <cstdlib>
-#include <ctime>
-#include <string>
-#include <vector>
+// The pixel interface, drawn without a terminal. See ui_scene.hpp.
+#include "ui_scene.hpp"
 
-#include "axtui/png.hpp"
-#include "display_path.hpp"
-#include "ui/logo.hpp"
-#include "ui/prompt_layout.hpp"
-#include "ui/view.hpp"
-
-using namespace ax::ui;
-using ax::Choices;
-using axtui::Event;
-using axtui::Key;
+void live_tests();  // test_ui_live.cpp
 
 namespace {
-int failures = 0;
-#define CHECK(c)                                                    \
-  do {                                                              \
-    if (!(c)) {                                                     \
-      std::fprintf(stderr, "%s:%d: CHECK(%s)\n", __FILE__, __LINE__, #c); \
-      ++failures;                                                   \
-    }                                                               \
-  } while (0)
-
-class Fake : public Backend {
- public:
-  std::string name() const override { return "anthropic"; }
-  std::string model() const override { return "claude-opus-5-5"; }
-  std::string detail() const override { return "high"; }
-  std::vector<Command> commands() const override { return {{"/undo", "undo the last turn's changes"}, {"/history", "saved conversations"}}; }
-  void submit(const std::string& text) override { queue.push_back(text); }
-  std::vector<std::string> queued() const override { return waiting; }
-  std::vector<std::string> take_back() override {
-    auto out = waiting;
-    waiting.clear();
-    return out;
-  }
-  void answer(Answer a, const std::string& f) override { answers.push_back(a), feedback = f; }
-  void cancel() override { ++cancels; }
-  std::shared_ptr<const std::vector<std::string>> files() override { return paths; }
-  std::shared_ptr<const Conversations> conversations() override { return chats; }
-  std::shared_ptr<const ax::GitChanges> changes() override { return git; }
-  std::shared_ptr<const ax::FileDiff> diff(const ax::ChangedFile& f) override {
-    asked_diff = f.path;
-    auto d = std::make_shared<ax::FileDiff>();
-    d->path = f.path;
-    d->lines = {{'~', "@@ -10,4 +10,5 @@"}, {' ', "void View::key(const Event& e) {"}, {'-', "  if (choices_) return;"},
-                {'+', "  if (choices_ && approval_.empty()) return;"}, {'+', "  if (panel_key(e)) return;"}, {' ', "}"}};
-    return d;
-  }
-  void reload() override { ++reloads; }
-  ax::UpdateState update() const override { return release; }
-  void install_update() override { ++installs; }
-
-  std::vector<std::string> queue, waiting;
-  std::shared_ptr<const Conversations> chats;
-  std::shared_ptr<const ax::GitChanges> git;
-  std::string asked_diff;
-  int reloads = 0, installs = 0;
-  ax::UpdateState release;
-  std::vector<Answer> answers;
-  std::string feedback;
-  int cancels = 0;
-  std::shared_ptr<const std::vector<std::string>> paths;
-};
-
-struct Scene {
-  Fake fake;
-  View view{fake, {"~/Desktop/x/ax", "", false, std::nullopt}};
-  axtui::TermSize size{110, 36, 17, 36};
-  axtui::Canvas canvas{size.width(), size.height()};
-  double now = 0;
-
-  explicit Scene(int cols = 110, int rows = 36) : size{cols, rows, 17, 36}, canvas{size.width(), size.height()} {
-    view.resize(size, std::nullopt);
-  }
-  void ctrl(char c) {
-    Event e;
-    e.key = Key::Char;
-    e.text = std::string(1, c);
-    e.ctrl = true;
-    view.event(e, now);
-  }
-  void play(double s) {
-    for (const double end = now + s; now < end;) view.frame(canvas, now += 1 / 60.0);
-  }
-  void type(const std::string& s) {
-    for (char c : s) {
-      Event e;
-      e.key = Key::Char;
-      e.text = std::string(1, c);
-      view.event(e, now);
-    }
-  }
-  void press(Key k) {
-    Event e;
-    e.key = k;
-    view.event(e, now);
-  }
-  void shot(const char* name) {
-    play(0.1);
-    if (const char* dir = std::getenv("PIKACHU_SHOTS")) CHECK(axtui::write_png(canvas, std::string(dir) + "/" + name + ".png"));
-  }
-};
-
 void logo_is_drawn() {
   CHECK(logo::kCols == 41 && logo::kRows == 7);
   CHECK(logo::ink(0, 0) && logo::ink(0, 6));  // P's stem
@@ -136,6 +32,99 @@ void terminal_backgrounds() {
   }
   s.view.resize(s.size, axtui::rgb(0xfaf1e7));
   s.shot("light");
+}
+
+// A command that asks as it goes: its lists and questions answer it, and aren't commands themselves.
+void dialogs() {
+  Scene s;
+  auto team = [] {
+    ax::Choices c{"Your team"};
+    c.subtitle = "The lead splits up your request, teammates work at the same time, and the lead checks the result.";
+    c.replies = true;
+    c.items = {{"Team mode", "on", "switch"}, {"lead", "gpt-6.3-astra · the model you talk to", "lead"},
+               {"frontend", "Claude Code, model opus · can edit files", "role:frontend"},
+               {"reviewer", "Codex · read-only", "role:reviewer"},
+               {"worker", "lyber/kimi-k31-pro-abliterated · can edit files", "role:worker"}, {"+ Add a teammate", "", "add"}};
+    return c;
+  };
+  s.type("half a mess");
+  s.view.command_start("/team");
+  s.view.choose(team());
+  s.shot("team");
+  s.press(Key::Down);
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back() == "lead" && s.fake.queue.empty());
+  s.view.choose(team());
+  s.press(Key::Escape);
+  CHECK(s.fake.replies.back() == "(back)");
+  CHECK(s.view.transcript().find("/team") != std::string::npos);  // it's still running
+  s.view.dialog_done();
+  CHECK(s.view.transcript().find("/team") == std::string::npos);  // it changed nothing, so it leaves nothing
+
+  // Typing searches a long list, by what is in the label and the detail. Pinned items stay.
+  ax::Choices models{"Select model"};
+  models.search = models.replies = true;
+  for (int i = 0; i < 12; ++i) models.items.push_back({"gpt-" + std::to_string(i), "ChatGPT plan", "g" + std::to_string(i)});
+  models.items.push_back({"kimi-k31-pro", "Lyber", "kimi"});
+  models.items.push_back({"ergo", "Lyber", "ergo"});
+  models.items.push_back({"+ Connect a provider", "", "connect", 0, true});
+  s.view.choose(models);
+  s.shot("models");
+  s.type("lyb KIMI");
+  s.shot("models-search");
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back() == "kimi");
+  s.view.choose(models);
+  s.type("lyber");
+  s.press(Key::Down);
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back() == "ergo");
+  s.view.choose(models);
+  s.type("zzz");
+  s.press(Key::Enter);  // only the pinned one is left
+  CHECK(s.fake.replies.back() == "connect");
+  s.view.choose(models);
+  s.type("ergo");
+  const size_t replies = s.fake.replies.size();
+  s.press(Key::Escape);  // clears the search first
+  CHECK(s.fake.replies.size() == replies);
+  s.type("2");
+  CHECK(s.fake.replies.back() == "g1");
+
+  // A secret is never on the screen, in the earlier prompts, or copied.
+  ax::Question key{"Lyber API key", "Kept in ~/.pikachu/keys.json, readable only by you.", "paste the key", "", true};
+  s.view.command_start("/login");
+  s.view.ask(key);
+  s.shot("key-empty");
+  Event paste;
+  paste.type = Event::Type::Paste;
+  paste.text = " sk-secret\n";
+  s.view.event(paste, s.now);
+  s.shot("key");
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back() == "sk-secret");
+  CHECK(s.view.input() == "half a mess");  // what was being typed is back
+  CHECK(s.view.transcript().find("sk-secret") == std::string::npos && s.fake.queue.empty());
+  s.view.busy("Checking the key", "Lyber");
+  s.shot("busy");
+  s.press(Key::Escape);
+  CHECK(s.fake.cancels == 1);
+  s.view.command_output({{"connected Lyber", Tone::Good}});
+  s.view.dialog_done();
+  CHECK(s.view.transcript().find("connected Lyber") != std::string::npos);
+  for (size_t i = 0; i < std::string("half a mess").size(); ++i) s.press(Key::Backspace);
+  s.press(Key::Up);
+  CHECK(s.view.input().find("sk-secret") == std::string::npos);
+
+  ax::Question about{"What is reviewer for?", "", "", "Reviews.", false, true};
+  s.view.ask(about);
+  s.type(" All.");
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back() == "Reviews. All.");
+  s.view.ask(about);
+  for (int i = 0; i < 8; ++i) s.press(Key::Backspace);
+  s.press(Key::Enter);
+  CHECK(s.fake.replies.back().empty());  // empty is an answer here
 }
 
 void choice_navigation() {
@@ -548,9 +537,11 @@ int main() {
   start_screen();
   terminal_backgrounds();
   choice_navigation();
+  dialogs();
   commands_like_a_shell();
   conversation();
   commands_and_queue();
+  live_tests();
   feedback_is_a_denial();
   approval_choices();
   file_mentions();

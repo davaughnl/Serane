@@ -44,9 +44,6 @@ jobs:
         if: matrix.os == 'macos'
         run: brew install ninja
 
-      - name: Browser helper's package
-        run: npm ci --prefix automation --ignore-scripts
-
       - name: Build (macOS)
         if: matrix.os == 'macos'
         run: |
@@ -78,8 +75,21 @@ jobs:
           path: release/*.tar.gz
           if-no-files-found: error
 
+  # Playwright, for browser control: one file for every system, downloaded when it's first used.
+  browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci --prefix automation --ignore-scripts
+      - run: packaging/package-browser.sh release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pikachu-browser
+          path: release/*.tar.gz
+          if-no-files-found: error
+
   release:
-    needs: build
+    needs: [build, browser]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

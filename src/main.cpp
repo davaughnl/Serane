@@ -109,8 +109,8 @@ void usage() {
       "                                   plugins; a project's need your approval whenever they change\n"
       "  AGENTS.md (or CLAUDE.md)         project instructions; ~/.pikachu/AGENTS.md applies to all projects\n"
       "  ~/.pikachu/team.json, ./.pikachu/team.json\n"
-      "                                   team-mode roles ({\"enabled\", \"roles\": {name: {provider, model,\n"
-      "                                   ...}}}; project files need trust)\n"
+      "                                   team-mode roles ({\"enabled\", \"roles\": {name: {provider or agent,\n"
+      "                                   model, ...}}}; project files need trust)\n"
       "  ~/.pikachu/agents.json            extra ACP agents ({\"agents\": {id: {command, args, env}}});\n"
       "                                   ~/.gx/agents.json is read too\n\n"
       "exit status for a single prompt: 0 finished, 130 interrupted, 1 anything else (an API\n"
@@ -138,6 +138,8 @@ void usage() {
       "  PIKACHU_COMPACT_AT                    when automatic compaction starts: a share of the context window,\n"
       "                                   such as 60%, or a number of tokens (default 50%; 150000 if the\n"
       "                                   window isn't known)\n"
+      "  PIKACHU_NOTIFY                        when pikachu finishes or needs you while you're elsewhere: on\n"
+      "                                   (default: a desktop notification, or a bell), bell or off\n"
       "  PIKACHU_UI                            pixel: try the pixel interface in any terminal (it's tried in Rex,\n"
       "                                   Ghostty, kitty and WezTerm); plain: never use it\n"
       "  PIKACHU_UPDATE_CHECK                  off: don't look for new versions when a session starts\n"
@@ -157,6 +159,9 @@ void usage() {
       "  /fork [<n>]       switch to a copy of this conversation, or of its first n turns\n"
       "  /handoff [<provider>[:<model>]] [<message>]\n"
       "                    carry on with another provider or model, which gets an account of this conversation\n"
+      "  /model            switch models, of any connected provider\n"
+      "  /login  /logout   connect a provider (sign in, or add its API key), or disconnect one\n"
+      "  /team             set up your team of agents: what each one is for and runs on\n"
       "  /attach <chat>    give the model a past conversation with your next message; /detach undoes it\n"
       "  /update           install the latest version of pikachu");
 }
@@ -568,6 +573,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  const bool interactive = prompt.empty() && tty_in && isatty(STDOUT_FILENO);
   std::unique_ptr<ax::SessionLog> log;
   ax::SavedSession saved;
   std::string error;
@@ -584,10 +590,18 @@ int main(int argc, char** argv) {
     if (effort_set) what.effort = cfg.effort;
     if (!ax::open_session(what, cfg, log, saved, error)) return fail(error);
   } else if (!ax::set_provider(cfg, provider, model, error)) {
-    return fail(error);
+    // A session can start without a provider: the user connects one, or chooses between several, in it.
+    const char* named = env("PIKACHU_PROVIDER");
+    const std::string wanted = !provider.empty() ? provider : named ? named : "";
+    const ax::Provider* p = ax::find_provider(wanted);
+    if (!interactive || !ax::provider_config_error().empty() || (!wanted.empty() && (!p || ax::connection(*p) != ax::Connection::None)))
+      return fail(error);
+    if (!wanted.empty()) term.styled(ax::ansi::yellow, ax::visible(p->label) + " isn't connected yet\n");
+    cfg.provider.clear();
+    cfg.model.clear();
   }
   if (!resuming) ax::apply_defaults(cfg, !model.empty() || (env("PIKACHU_MODEL") && *env("PIKACHU_MODEL")), effort_set);
-  if (!ax::apply_team(cfg, team, team_flag, term)) return 1;
+  if (!ax::apply_team(cfg, team, team_flag, term, interactive)) return 1;
 
   ax::stop_processes_on({SIGTERM, SIGHUP});
   load_plugins();
@@ -599,6 +613,7 @@ int main(int argc, char** argv) {
   ax::TerminalFrontend fe(term, cfg.show_thinking);
   cfg.wakes = prompt.empty() && !no_wake;  // interactive sessions only: someone sees and approves woken turns
   cfg.leave_running = !prompt.empty();
+  cfg.reasoning_summaries = prompt.empty() || isatty(STDOUT_FILENO);  // a script has no use for them
   auto agent = std::make_unique<ax::Agent>(cfg, &fe, &mcp, &ax::g_cancel);
   const std::string title = saved.title;
   if (resuming) agent->resume(std::move(log), std::move(saved), what.fork);

@@ -5,6 +5,8 @@
 
 #include "agent.hpp"
 #include "chatgpt.hpp"
+#include "credentials.hpp"
+#include "defaults.hpp"
 #include "http.hpp"
 
 namespace ax {
@@ -17,8 +19,8 @@ const char* env(const std::string& k) {
 }
 
 bool signed_in(const Provider& p) {
-  if (std::string(p.id) == "chatgpt") return chatgpt_signed_in();
-  return env(p.key_env) || (std::string(p.id) == "anthropic" && env("ANTHROPIC_AUTH_TOKEN"));
+  const Connection c = connection(p);
+  return c != Connection::None && c != Connection::NotNeeded;
 }
 
 }  // namespace
@@ -152,6 +154,28 @@ std::vector<std::string> provider_variables() {
   return out;
 }
 
+Connection connection(const Provider& p) {
+  if (p.id == "chatgpt") return chatgpt_signed_in() ? Connection::Browser : Connection::None;
+  if (env(p.key_env) || (p.id == "anthropic" && env("ANTHROPIC_AUTH_TOKEN"))) return Connection::Environment;
+  if (!saved_key(p.key_env).empty()) return Connection::SavedKey;
+  return p.requires_key ? Connection::None : Connection::NotNeeded;
+}
+
+const std::string& provider_config_error() { return registry().error; }
+
+namespace {
+bool use_provider(Config& cfg, const Provider* p, const std::string& model, const std::string& new_key, std::string& error,
+                  bool need_key);
+}
+
+bool check_key(const Provider& p, const std::string& key, const Config& base, std::string& error) {
+  Config cfg = base;
+  std::vector<std::string> models;
+  if (!use_provider(cfg, &p, p.models[0].id, key, error, true)) return false;
+  if (list_models(cfg, models, error, 15000)) return true;
+  return error.rfind("HTTP 401", 0) != 0 && !g_cancel.load();
+}
+
 bool set_provider(Config& cfg, const std::string& id, const std::string& model, std::string& error, bool need_key) {
   if (!registry().error.empty()) { error = registry().error; return false; }
   std::string name = id;
@@ -163,6 +187,7 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
     error = "unknown provider " + name + " (choose from " + ids + ")";
     return false;
   }
+  if (const Provider* last = p ? nullptr : find_provider(default_provider()); last && connection(*last) != Connection::None) p = last;
   if (!p && signed_in(providers()[0])) p = &providers()[0];
   if (!p) {
     std::string found;
@@ -172,18 +197,24 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
       p = &q;
     }
     if (found.find(',') != std::string::npos) {
-      error = "more than one provider is set up (" + found + "); choose one with -p or PIKACHU_PROVIDER";
+      error = "more than one provider is set up (" + found + "); choose one with -p or PIKACHU_PROVIDER, or with /model in a session";
       return false;
     }
   }
   if (!p) {
-    error = "no model provider is set up. Run `pikachu login` to use a ChatGPT plan, or set ";
+    error = "no model provider is set up. Start pikachu without a prompt to connect one, run `pikachu login` to use a ChatGPT plan, or set ";
     for (const Provider& q : providers())
       if (!q.key_env.empty() && q.id != "opencode-go") error += q.key_env + ", ";
     error += "or use another agent's sign-in: pikachu -a codex, grok, opencode, claude";
     return false;
   }
+  return use_provider(cfg, p, model, "", error, need_key);
+}
 
+namespace {
+// `new_key`: one that isn't saved yet, or "".
+bool use_provider(Config& cfg, const Provider* p, const std::string& model, const std::string& new_key, std::string& error,
+                  bool need_key) {
   cfg.provider = p->id;
   cfg.api = p->api;
   cfg.completions = p->completions;
@@ -223,8 +254,10 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
     }
     return true;
   }
-  if (const char* k = env(p->key_env)) cfg.api_key = k;
+  if (!new_key.empty()) cfg.api_key = new_key;
+  else if (const char* k = env(p->key_env)) cfg.api_key = k;
   else if (const char* t = cfg.provider == "anthropic" ? env("ANTHROPIC_AUTH_TOKEN") : nullptr) cfg.auth_token = t;
+  else cfg.api_key = saved_key(p->key_env);
   const bool public_list = cfg.provider == "vercel" || cfg.provider.rfind("opencode", 0) == 0;
   const std::string& key = cfg.api_key.empty() ? cfg.auth_token : cfg.api_key;
   if (key.find_first_of("\r\n") != std::string::npos || key.find('\0') != std::string::npos) {
@@ -232,13 +265,14 @@ bool set_provider(Config& cfg, const std::string& id, const std::string& model, 
     return false;
   }
   if (p->requires_key && cfg.api_key.empty() && cfg.auth_token.empty() && (need_key || !public_list)) {
-    error = std::string("set ") + p->key_env + " to use " + p->label;
+    error = std::string("set ") + p->key_env + " to use " + p->label + ", or add its key with /login in a session";
     return false;
   }
   return true;
 }
+}  // namespace
 
-bool list_models(const Config& cfg, std::vector<std::string>& out, std::string& error) {
+bool list_models(const Config& cfg, std::vector<std::string>& out, std::string& error, long timeout_ms) {
   std::vector<std::string> headers = cfg.provider_headers;
   if (cfg.get_token) {
     std::string token;
@@ -259,7 +293,7 @@ bool list_models(const Config& cfg, std::vector<std::string>& out, std::string& 
                                                              : cfg.base_url + "/models";
   HttpClient http;
   std::string body;
-  const HttpResult r = http.fetch(url, headers, nullptr, body, g_cancel, 30000);
+  const HttpResult r = http.fetch(url, headers, nullptr, body, g_cancel, timeout_ms);
   json::Value v;
   if (r.aborted) error = "interrupted";
   else if (!r.error.empty()) error = "network error: " + r.error;

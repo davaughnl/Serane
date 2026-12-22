@@ -4,9 +4,12 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -47,11 +50,26 @@ class HttpClient {
   HttpResult fetch(const std::string& url, std::vector<std::string> headers, const std::string* form, std::string& body,
                    const std::atomic<bool>& cancel, long timeout_ms);
 
+  // Connects to the server of `url` in the background, so that the next request to it doesn't have to wait for
+  // that. Sends it a HEAD request for "/" with nothing of the user's in it, as curl only reuses a connection that
+  // has been used. Does nothing if there is a connection from the last minute, or a request is running.
+  void connect_early(const std::string& url);
+
  private:
   HttpResult perform(const std::string& url, const std::vector<std::string>& headers, const std::string* body,
                      const std::function<void(std::string_view)>& on_data, const std::atomic<bool>& cancel, long timeout_ms,
                      const std::atomic<bool>* cancel_too = nullptr);
+  // Waits for connect_early()'s request, briefly if it's stuck, and keeps others from starting until end().
+  void begin();
+  void end();
   CURL* curl_;
+
+  std::mutex mu_;  // for the rest
+  bool busy_ = false;
+  std::thread early_;
+  std::atomic<bool> connecting_{false}, hurry_{false};
+  std::string server_;  // that curl_ was last connected to
+  std::chrono::steady_clock::time_point used_;  // when it last was
 };
 
 class SseParser {

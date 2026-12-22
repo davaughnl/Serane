@@ -1,7 +1,10 @@
 // One isolated Chrome context per Pikachu session. No model-supplied scripts, selectors or profile paths.
-import { chromium } from 'playwright-core';
+import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
+
+// Pikachu says where Playwright is, as it isn't always beside this file.
+const { chromium } = await import(pathToFileURL(process.env.PIKACHU_PLAYWRIGHT));
 
 const actions = ['open','tabs','snapshot','inspect','click','fill','select','press','scroll','wait','screenshot','debug','back','close'];
 const keys = ['Enter','Tab','Shift+Tab','Escape','Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Backspace','Home','End'];

@@ -10,7 +10,9 @@
 #include <cstring>
 
 #include "repl.hpp"
+#include "roles.hpp"
 #include "tools.hpp"
+#include "turn_summary.hpp"
 #include "ui/view.hpp"
 #include "wakes.hpp"
 
@@ -41,11 +43,15 @@ std::string first_line(const std::string& s) { return s.substr(0, s.find('\n'));
 }  // namespace
 
 void Bridge::turn_end(const TurnStats& stats) {
-  if (!stats.generation_requests) return;
-  char label[128];
-  std::snprintf(label, sizeof label, "%.1f tok/s mean · %d measured", stats.generation_rate_sum / stats.generation_requests,
-                stats.generation_requests);
-  post([text = std::string(label)](Screen& s) { s.note({{text, Tone::Good}}); });
+  if (!stats.requests) return;
+  std::vector<Styled> line{{short_turn_summary(stats), Tone::Faint}};
+  if (stats.generation_requests) {
+    char label[128];
+    std::snprintf(label, sizeof label, "%.1f tok/s mean · %d measured", stats.generation_rate_sum / stats.generation_requests,
+                  stats.generation_requests);
+    line.push_back({" · " + std::string(label), Tone::Good});
+  }
+  post([line](Screen& s) { s.note(line); });
 }
 
 Bridge::Bridge(Repl& repl)
@@ -56,10 +62,12 @@ Bridge::Bridge(Repl& repl)
   repl_.present_choices = [this](Choices choices) {
     post([choices = std::move(choices)](Screen& screen) mutable { screen.choose(std::move(choices)); });
   };
+  repl_.dialog = this;
 }
 
 Bridge::~Bridge() {
   stop();
+  repl_.dialog = nullptr;
   repl_.present_choices = {};
   for (int fd : wake_)
     if (fd >= 0) close(fd);
@@ -128,7 +136,9 @@ void Bridge::refresh() {
   name_ = cfg.provider;
   model_ = cfg.model;
   current_ = repl_.agent().session_id();
-  detail_ = cfg.effort == "default" ? "" : cfg.effort;
+  detail_ = cfg.effort == "default" || cfg.model.empty() ? "" : cfg.effort;
+  if (cfg.model.empty()) model_ = "no model yet";
+  if (cfg.team) detail_ += (detail_.empty() ? "" : " · ") + std::string("team of ") + std::to_string(cfg.team->roles.size());
 }
 
 std::vector<std::string> Bridge::unsent() {
@@ -186,9 +196,46 @@ void Bridge::answer(Answer a, const std::string& feedback) {
   asked_.notify_all();
 }
 
+void Bridge::reply(std::optional<std::string> answer) {
+  {
+    std::lock_guard<std::mutex> g(ask_mu_);
+    replied_ = true;
+    reply_ = std::move(answer);
+  }
+  asked_.notify_all();
+}
+
+std::optional<std::string> Bridge::wait_for_reply(std::function<void(Screen&)> show) {
+  std::unique_lock<std::mutex> lk(ask_mu_);
+  replied_ = false;
+  refresh();  // what the command changed so far
+  post(std::move(show));
+  asked_.wait(lk, [&] { return replied_ || g_cancel.load() || stopping_.load(); });
+  if (!replied_) return {};
+  replied_ = false;
+  return std::exchange(reply_, std::nullopt);
+}
+
+std::optional<std::string> Bridge::pick(Choices choices) {
+  choices.replies = true;
+  return wait_for_reply([choices = std::move(choices)](Screen& s) mutable { s.choose(std::move(choices)); });
+}
+
+std::optional<std::string> Bridge::ask(const Question& question) {
+  return wait_for_reply([question](Screen& s) { s.ask(question); });
+}
+
+void Bridge::busy(const std::string& title, const std::string& detail) {
+  post([title, detail](Screen& s) { s.busy(title, detail); });
+}
+
 void Bridge::cancel() {
   g_cancel.store(true);
   asked_.notify_all();
+}
+
+void Bridge::typing() {
+  if (!typing_.exchange(true)) wake_up();
 }
 
 // ---- the agent's thread ----
@@ -197,12 +244,14 @@ void Bridge::work() {
   if (first_) first_();
   flush();
   post([](Screen& s) { s.status(); });
+  if (const std::string setup = repl_.setup_command(); !setup.empty()) handle(setup);
   while (!stopping_) {
     std::string input;
     if (next(input)) {
       handle(input);
       continue;
     }
+    if (typing_.exchange(false) && repl_.setup_command().empty()) repl_.agent().expect_prompt();
     // Looked up each time: /resume, /fork and /handoff replace the agent, and its rules with it.
     WakeHub* hub = repl_.agent().wakes();
     if (hub && hub->has_fired() && (hub->may_wake() || hub->just_paused())) {
@@ -250,7 +299,15 @@ bool Bridge::next(std::string& out) {
 }
 
 void Bridge::handle(const std::string& input) {
-  if (!is_command(input)) return turn(input, [&] { return repl_.agent().run_user_turn(input); });
+  if (!is_command(input)) {
+    const std::string setup = repl_.setup_command();
+    if (setup.empty()) return turn(input, [&] { return repl_.agent().run_user_turn(input); });
+    post([input](Screen& s) {
+      s.note({{"not sent: connect a provider and choose a model first", Tone::Warn}});
+      s.draft(input);
+    });
+    return handle(setup);
+  }
   const bool clear = input == "/clear";
   if (!clear) post([input](Screen& s) { s.command_start(input); });
   bool quit = false;
@@ -266,6 +323,8 @@ void Bridge::handle(const std::string& input) {
   }
   flush();
   in_command_ = false;
+  if (!stopping_) g_cancel.store(false);  // it stopped the command, not what comes next
+  post([](Screen& s) { s.dialog_done(); });
   refresh();
   reload();
   if (switched) show_chat(after);
@@ -319,6 +378,39 @@ ToolCall Bridge::describe(const std::string& id, const std::string& name, const 
     call.target = tool;
   }
   return call;
+}
+
+void Bridge::thinking_delta(std::string_view text) {
+  post([t = std::string(text)](Screen& s) { s.thinking(t); });
+}
+
+void Bridge::tool_writing(const Writing& progress) {
+  post([what = ax::describe(progress)](Screen& s) { s.writing(what); });
+}
+
+void Bridge::tool_output(const std::string& id, std::string_view text) {
+  constexpr size_t kTail = 4000;
+  if (text.size() > kTail) text.remove_prefix(text.size() - kTail);
+  bool first;
+  {
+    std::lock_guard<std::mutex> g(live_mu_);
+    first = live_.find(id) == live_.end();
+    std::string& tail = live_[id];
+    tail += text;
+    if (tail.size() > kTail) tail.erase(0, tail.size() - kTail);
+    while (!tail.empty() && (static_cast<unsigned char>(tail[0]) & 0xC0) == 0x80) tail.erase(0, 1);  // half a character
+  }
+  // Once for all that arrives before the next frame, as a command can print far faster than that.
+  if (first && view_)
+    view_->post([this, id](Screen& s) {
+      std::string tail;
+      {
+        std::lock_guard<std::mutex> g(live_mu_);
+        tail = std::exchange(live_[id], "");
+        live_.erase(id);
+      }
+      s.tool_output(id, tail);
+    });
 }
 
 void Bridge::block_start(const std::string& type) {

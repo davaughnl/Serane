@@ -6,6 +6,7 @@
 #include "axtui/markdown.hpp"
 #include "axtui/text.hpp"
 #include "axtui/widgets.hpp"
+#include "turn_summary.hpp"
 #include "ui/blocks.hpp"
 #include "ui/logo.hpp"
 #include "ui/prompt_layout.hpp"
@@ -18,13 +19,6 @@ namespace ax::ui {
 
 namespace {
 constexpr int kMaxCols = 112, kMenuRows = 8, kPreviewLines = 12, kPromptLines = 8;
-
-std::string seconds(double s) {
-  char b[32];
-  if (s >= 60) std::snprintf(b, sizeof b, "%dm %02ds", static_cast<int>(s) / 60, static_cast<int>(s) % 60);
-  else std::snprintf(b, sizeof b, "%.1fs", s);
-  return b;
-}
 
 std::string tokens(long n) {
   char b[32];
@@ -109,7 +103,7 @@ Node View::build(const Entry& e, size_t index) const {
   if (plus) head.push_back(axtui::text("  +" + std::to_string(plus), t_.green));
   if (minus) head.push_back(axtui::text("  -" + std::to_string(minus), t_.red));
   if (done && e.result.failed) head.push_back(axtui::text("  failed", t_.red));
-  if (done && e.result.seconds >= 0.1) head.push_back(axtui::text("  " + seconds(e.result.seconds), t_.faint));
+  if (done && e.result.seconds >= 0.1) head.push_back(axtui::text("  " + fmt_seconds(e.result.seconds), t_.faint));
 
   std::vector<Node> parts;
   parts.push_back(row(std::move(head)).id(more && done ? "tool:" + std::to_string(index) : ""));
@@ -136,6 +130,7 @@ Node View::build(const Entry& e, size_t index) const {
     }
     parts.push_back(row({axtui::text("└", t_.faint).width(ch * 2), axtui::text(out, t_.muted).grow()}).indent(ch * 2));
   }
+  if (!done && !e.pending && !e.live.empty()) parts.push_back(live_node(e));
   return col(std::move(parts)).indent(ch * 2);
 }
 
@@ -189,7 +184,8 @@ std::string View::doing() const {
       return v == "read" ? "reading" : v == "edit" ? "editing" : v == "write" ? "writing" : v == "patch" ? "patching" : v == "run" ? "running"
                                                                                                    : v;
     }
-  return !entries_.empty() && entries_.back().kind == Entry::Kind::Reply ? "writing" : "thinking";
+  if (!activity_.empty()) return activity_;
+  return !entries_.empty() && entries_.back().kind == Entry::Kind::Reply && thought_.empty() ? "writing" : "thinking";
 }
 
 std::string View::hint(double now) const {
@@ -197,7 +193,7 @@ std::string View::hint(double now) const {
   if (now < message_until_) return message_;
   if (focus_) return focus_->hint();
   if (!approval_.empty()) return telling() ? "enter send   ↑↓ choose   esc stop" : "↑↓ choose   enter confirm   esc stop";
-  if (choices_) return "";  // the picker says
+  if (choices_ || question_ || !busy_.empty()) return "";  // the panel says
   if (auto m = menu()) return m->files ? "↑↓ move   tab, enter choose   esc close" : "↑↓ move   tab complete   enter run   esc close";
   if (!queued_.empty()) return "↑ take back   esc stop";
   if (running_) return "esc stop";
@@ -211,6 +207,9 @@ Node View::bottom(double now) {
   if (choices_ && !asking) {
     out.push_back(picker());
     out.push_back(space(lh * 0.6f));
+  } else if ((question_ || !busy_.empty()) && !asking) {
+    out.push_back(question_panel(now));
+    out.push_back(space(lh * 0.6f));
   } else if (auto m = menu()) {
     std::vector<MenuItem> items;
     for (const Item& i : m->items) items.push_back({(m->files ? "@" : "/") + visible(i.id), visible(i.detail), ""});
@@ -219,11 +218,15 @@ Node View::bottom(double now) {
     out.push_back(space(lh * 0.5f));
   }
   if (running_ && !asking) {
+    if (!thought_.empty()) {
+      out.push_back(thought_node());
+      out.push_back(space(lh * 0.35f));
+    }
     const std::string time = std::to_string(static_cast<int>(now - started_)) + "s";
     out.push_back(row({custom(ch * 8, std::round(ch * 1.9f), [this, now](Paint& p, Rect r) {
                          blocks::wave(p.canvas, r, opt_.motion ? static_cast<float>(now) : 0.3f, t_);
                        }),
-                       axtui::text(doing(), t_.muted), axtui::text(time, t_.faint)})
+                       axtui::text(doing(), t_.muted).clip(), axtui::text(time, t_.faint)})
                       .gap(ch * 1.5f).pad(ch, 0).center());
     out.push_back(space(lh * 0.5f));
   }
@@ -243,10 +246,16 @@ Node View::bottom(double now) {
   const Color accent = asking ? t_.red : blocks::brand(t_);
   const float inner = view_.w - ch * 2;
   prompt_cols_ = std::max(2, static_cast<int>(inner / ch));
-  const std::string& text = editor_.text();
+  const bool secret = question_ && question_->secret && !asking;
+  std::string hidden;  // a dot for each character of a secret
+  if (secret)
+    for (const char c : editor_.text())
+      if ((static_cast<unsigned char>(c) & 0xC0) != 0x80 && hidden.size() < 64 * 3) hidden += "•";
+  const std::string& text = secret ? hidden : editor_.text();
+  const size_t cursor = secret ? hidden.size() : editor_.cursor();
   PromptLayout wrapped(text, prompt_cols_);
   prompt_count_ = static_cast<int>(wrapped.lines.size());
-  const int cursor_line = wrapped.line_for(editor_.cursor());
+  const int cursor_line = wrapped.line_for(cursor);
   if (prompt_follow_) {
     if (cursor_line < prompt_top_) prompt_top_ = cursor_line;
     if (cursor_line >= prompt_top_ + kPromptLines) prompt_top_ = cursor_line - kPromptLines + 1;
@@ -258,10 +267,11 @@ Node View::bottom(double now) {
     shown += (i > prompt_top_ ? "\n" : "") + text.substr(visual.begin, visual.end - visual.begin);
   }
   const bool empty = editor_.empty();
-  const char* ask = !asking ? (running_ ? "add a follow-up" : "ask anything")
+  const std::string ask = question_ && !asking ? question_->placeholder
+                    : !asking ? (running_ ? "add a follow-up" : "ask anything")
                     : telling() ? "tell pikachu what to do instead, then enter" : "or type what to do instead";
   const int line = cursor_line - prompt_top_;
-  const int column = axtui::text_cols(std::string_view(text).substr(wrapped.lines[cursor_line].begin, editor_.cursor() - wrapped.lines[cursor_line].begin));
+  const int column = axtui::text_cols(std::string_view(text).substr(wrapped.lines[cursor_line].begin, cursor - wrapped.lines[cursor_line].begin));
   const int visible_lines = std::min(kPromptLines, prompt_count_ - prompt_top_);
   std::vector<Rect> highlights;
   const size_t selected_start = std::min({prompt_anchor_, prompt_end_, text.size()});
@@ -287,7 +297,7 @@ Node View::bottom(double now) {
     p.canvas.rect({caret_x_, r.y + line * h + h * 0.16f, std::max(2.f, std::round(a * 0.16f)), h * 0.68f}, accent, a * 0.08f);
   });
   out.push_back(col({row({mark(accent, ch, lh), std::move(field),
-                          (empty ? axtui::text(std::string(" ") + ask, t_.faint).clip() : axtui::text(shown, t_.fg)).grow()})})
+                          (empty ? axtui::text(" " + ask, t_.faint).clip() : axtui::text(shown, t_.fg)).grow()})})
                     .pad(ch, std::round(lh * 0.45f)).fill(t_.panel, ch));
   out.push_back(space(lh * 0.35f));
 
@@ -308,47 +318,6 @@ Node View::bottom(double now) {
   return col(std::move(out));
 }
 
-// A list to choose from, in the place of the prompt's menus: a title, numbered items, the current one ticked.
-Node View::picker() const {
-  constexpr size_t kRows = 10;
-  const float ch = font_->advance(), lh = font_->line_height();
-  const Choices& c = *choices_;
-  const size_t n = c.items.size(), rows = std::min(kRows, n);
-  const size_t first = std::min(c.selected >= rows / 2 ? c.selected - rows / 2 : 0, n - rows);
-  size_t label_cols = 0;
-  for (const Choice& i : c.items) label_cols = std::max<size_t>(label_cols, text_cols(visible(i.label)));
-  const float number_w = ch * (n >= 10 ? 5 : 4);
-  const float label_w = std::min(view_.w * 0.45f, ch * static_cast<float>(label_cols + 4));
-
-  std::vector<Node> lines;
-  lines.push_back(axtui::text(visible(c.title), t_.strong, true));
-  if (!c.subtitle.empty()) lines.push_back(axtui::text(visible(c.subtitle), t_.muted));
-  lines.push_back(space(lh * 0.4f));
-  // Space for "more" lines only in a list that scrolls, where they keep its height steady.
-  const bool scrolls = n > rows;
-  if (scrolls) lines.push_back(first > 0 ? axtui::text("    ↑ " + std::to_string(first) + " more", t_.faint) : space(lh));
-  for (size_t i = first; i < first + rows; ++i) {
-    const Choice& item = c.items[i];
-    const bool on = i == c.selected, now = static_cast<long>(i) == c.current;
-    Node label = rich({{visible(item.label), on ? t_.strong : t_.fg, on}, {now ? "  ✓" : "", t_.green}});
-    lines.push_back(row({axtui::text(on ? "›" : "", t_.blue, true).width(ch * 2),
-                         axtui::text(std::to_string(i + 1) + ".", on ? t_.blue : t_.faint).width(number_w),
-                         std::move(label).width(label_w), axtui::text(visible(item.detail), t_.muted).clip().grow()})
-                        .id("item:" + std::to_string(i))
-                        .pad(ch, 0));
-  }
-  const size_t after = n - first - rows;
-  if (scrolls) lines.push_back(after > 0 ? axtui::text("    ↓ " + std::to_string(after) + " more", t_.faint) : space(lh));
-  lines.push_back(space(lh * 0.4f));
-  lines.push_back(rich({{"enter", t_.muted}, {" to select · ", t_.faint}, {n <= 9 ? "1-" + std::to_string(n) : "↑↓", t_.muted},
-                        {n <= 9 ? " to choose · " : " to move · ", t_.faint}, {"esc", t_.muted}, {" to cancel", t_.faint}}));
-  // Set apart from the conversation by a rule, as a panel that belongs to the prompt.
-  Node body = col(std::move(lines)).pad(ch, 0);
-  return col({custom(0, std::round(lh * 0.6f), [this](Paint& p, Rect r) {
-                p.canvas.rect({r.x + p.font.advance(), std::round(r.y), r.w - p.font.advance() * 2, 1}, t_.line);
-              }),
-              std::move(body)});
-}
 
 // ---- each frame ----
 
@@ -427,7 +396,7 @@ double View::frame(Canvas& c, double now) {
   if (term_ && !opt_.background) {
     update_theme(term_->background());
     if (now >= next_theme_query_) {
-      term_->write("\x1b]11;?\x1b\\");
+      term_->write("\x1b[?1004h\x1b]11;?\x1b\\");  // focus reports too, which Ctrl-Z turns off
       next_theme_query_ = now + 1;
     }
     soon(std::max(0.0, next_theme_query_ - now));

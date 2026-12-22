@@ -301,7 +301,8 @@ def test_steps_mixed_with_other_changes():
     original = script[1]
 
     class Second(list):
-        def __iter__(self):  # as the second reply is being made
+        def __iter__(self):  # as the second reply is being made, which takes a real model at least this long
+            time.sleep(0.5)  # the save after the first change goes on meanwhile
             put("a", "someone else")
             return super().__iter__()
 

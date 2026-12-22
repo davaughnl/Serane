@@ -18,6 +18,7 @@ struct ResponsesRequest {
   bool summarize = false;  // ask for a summary of the conversation instead of a reply
   bool custom_tools = false;  // send freeform tools as custom tools (see freeform_parameter)
   bool lite = false;          // ModelInfo::responses_lite: the tools go in tools_item(), not the body
+  bool summaries = false;     // ask for summaries of the reasoning, to show the user
   std::string verbosity;      // "" to leave text.verbosity out
   json::Object extra;  // more top-level fields, such as prompt_cache_options
 };

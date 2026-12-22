@@ -3,6 +3,7 @@
 #include "choices.hpp"
 
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -14,6 +15,8 @@
 
 #include "composer.hpp"
 #include "display_path.hpp"
+#include "notify.hpp"
+#include "turn_summary.hpp"
 
 namespace ax {
 
@@ -123,9 +126,28 @@ void Term::out(std::string_view s) {
   std::fflush(stdout);
 }
 
+namespace {
+int terminal_columns() {
+  winsize ws{};
+  return ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 ? ws.ws_col : 0;
+}
+
+TermMarkdown markdown_on(Term& term) {
+  return TermMarkdown([&term](const std::string& style, std::string_view text) {
+    if (style.empty()) term.out(text);
+    else term.styled(style.c_str(), text);
+  }, terminal_columns());
+}
+}  // namespace
+
 void Term::reply(std::string_view s) {
   std::lock_guard<std::recursive_mutex> g(mu_);
-  if (!sink_) return out(s);
+  if (!sink_ && !color_) return out(s);
+  if (!sink_) {
+    TermMarkdown md = markdown_on(*this);
+    md.feed(s);
+    return md.finish();
+  }
   const std::string safe = tilde_home(visible(s));
   if (safe.empty()) return;
   last_ = safe.back();
@@ -204,12 +226,39 @@ void Term::preview(const std::string& text, bool error, int max_lines) {
   style(ansi::reset);
 }
 
+TerminalFrontend::TerminalFrontend(Term& term, bool show_thinking)
+    : markdown_(markdown_on(term)), t_(term), show_thinking_(show_thinking) {}
+
+void TerminalFrontend::end_reply() { markdown_.finish(); }
+
+void TerminalFrontend::notify(const std::string& what) {
+  if (!composer_) return;  // a single prompt: whoever runs it is waiting for it, or isn't a person
+  if (std::chrono::steady_clock::now() - asked_ < std::chrono::duration<double>(kAwaySeconds)) return;
+  t_.control(notification(what));
+}
+
+void TerminalFrontend::tool_writing(const Writing& progress) {
+  if (composer_) composer_->set_activity(describe(progress));
+}
+
+void TerminalFrontend::tool_output(const std::string&, std::string_view text) {
+  if (!composer_) return;
+  // The box has one line: the last one that says something.
+  const size_t end = text.find_last_not_of(" \t\r\n");
+  if (end == std::string_view::npos) return;
+  const size_t nl = text.find_last_of('\n', end);
+  const size_t start = nl == std::string_view::npos ? 0 : nl + 1;
+  composer_->set_activity(std::string(text.substr(start, std::min<size_t>(end + 1 - start, 400))));
+}
+
 void TerminalFrontend::block_start(const std::string& type) {
+  if (composer_) composer_->set_activity("");
   if (type == "compaction") {
     t_.ensure_newline();
     t_.styled(ansi::dim, "[compacting context…]\n");
   } else if (type == "text") {
     t_.ensure_newline();
+    markdown_.set_width(terminal_columns());
   } else if (type == "thinking" && show_thinking_) {
     t_.ensure_newline();
     t_.style(ansi::dim);
@@ -217,7 +266,10 @@ void TerminalFrontend::block_start(const std::string& type) {
   }
 }
 
-void TerminalFrontend::text_delta(std::string_view text) { t_.out(text); }
+void TerminalFrontend::text_delta(std::string_view text) {
+  if (t_.color()) markdown_.feed(text);
+  else t_.out(text);
+}
 
 void TerminalFrontend::thinking_delta(std::string_view text) {
   if (show_thinking_) t_.out(text);
@@ -232,17 +284,21 @@ void TerminalFrontend::block_stop(const json::Value& b) {
     in_thinking_ = false;
     t_.ensure_newline();
   } else if (type == "text") {
+    end_reply();
     t_.ensure_newline();
   }
 }
 
 void TerminalFrontend::reply_discarded() {
   end_thinking();
+  end_reply();
   t_.ensure_newline();
   t_.styled(ansi::yellow, "[the reply was cut off; ignore it, pikachu is asking again]\n");
 }
 
 void TerminalFrontend::tool_start(const std::string&, const std::string& name, const json::Value& input) {
+  if (composer_) composer_->set_activity("");
+  end_reply();
   t_.ensure_newline();
   t_.styled(ansi::cyan, "● ");
   t_.styled(ansi::bold, name);
@@ -266,6 +322,7 @@ Frontend::Approval TerminalFrontend::approve(const std::string&, const std::stri
   std::string scope = always_label(name, input, "");
   if (!about.empty()) t_.styled(ansi::dim, "  " + visible(about) + "\n");
   t_.diff(approval_details(name, input, ""));
+  notify("Pikachu needs your approval");
   discard_pending_input();
   Choices choices{"  allow " + name + "?"};
   choices.items.push_back({"Yes", "", "y", 'y'});
@@ -275,6 +332,7 @@ Frontend::Approval TerminalFrontend::approve(const std::string&, const std::stri
   choices.typed = static_cast<long>(choices.items.size() - 1);
   choices.typed_prompt = "or type what to do instead: ";
   const Picked pick = pick_in_terminal(t_, choices);
+  turn_started();
   if (pick.command == "y") return Approval::Allow;
   if (pick.command == "a") return Approval::AllowAlways;
   if (pick.interrupted) g_cancel.store(true);  // Ctrl-C at the question cancels the turn
@@ -283,6 +341,7 @@ Frontend::Approval TerminalFrontend::approve(const std::string&, const std::stri
 }
 
 void TerminalFrontend::tool_end(const std::string&, const std::string&, const json::Value&, const ToolResult& r) {
+  if (composer_) composer_->set_activity("");
   t_.preview(r.text, r.is_error);
 }
 
@@ -300,7 +359,7 @@ void TerminalFrontend::end_thinking() {
 std::vector<std::string> TerminalFrontend::take_messages() {
   if (!composer_) return {};
   std::vector<std::string> out = composer_->take();
-  if (!out.empty()) end_thinking();
+  if (!out.empty()) end_thinking(), end_reply(), turn_started();
   for (const auto& m : out) t_.prompt(m);
   return out;
 }
@@ -313,22 +372,18 @@ void TerminalFrontend::files_changed(size_t files) {
 const std::atomic<bool>* TerminalFrontend::send_now() const { return composer_ ? &composer_->send_now : nullptr; }
 
 void TerminalFrontend::turn_end(const TurnStats& s) {
+  if (composer_) composer_->set_activity("");
   end_thinking();
+  end_reply();
   t_.ensure_newline();
   if (s.stop_reason == "cancelled") t_.styled(ansi::yellow, "[interrupted]\n");
   else if (s.stop_reason == "max_tokens") t_.styled(ansi::yellow, "[response hit max_tokens]\n");
   else if (s.stop_reason == "model_context_window_exceeded")
     t_.styled(ansi::yellow, "[response cut off: the context window is full]\n");
-  char line[240];
-  const int64_t prompt = s.usage.input + s.usage.cache_read + s.usage.cache_write;
-  char cached[32] = "";
-  if (prompt > 0) std::snprintf(cached, sizeof cached, ", %.0f%% cached", 100.0 * s.usage.cache_read / prompt);
-  std::snprintf(line, sizeof line, "  %.1fs · %d request%s · in %s (cache read %s, write %s%s) · out %s\n", s.seconds,
-                s.requests, s.requests == 1 ? "" : "s", fmt_tokens(s.usage.input).c_str(),
-                fmt_tokens(s.usage.cache_read).c_str(), fmt_tokens(s.usage.cache_write).c_str(), cached,
-                fmt_tokens(s.usage.output).c_str());
-  t_.styled(ansi::dim, line);
+  t_.styled(ansi::dim, "  " + turn_summary(s) + "\n");
+  if (s.stop_reason != "cancelled") notify("Pikachu has finished");
   if (s.generation_requests) {
+    char line[96];
     std::snprintf(line, sizeof line, "  %.1f tok/s mean · %d measured\n",
                   s.generation_rate_sum / s.generation_requests, s.generation_requests);
     t_.styled(ansi::green, line);

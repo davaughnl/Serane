@@ -124,7 +124,10 @@ an answer that isn't valid. When any other hook fails, pikachu warns and goes on
 answer hooks; `--no-plugins` does.
 
 A `pre_tool` hook sees every call: reads, calls in `exec` scripts, `mcp call` in a shell command, and those of child agents.
-It sees a shell command as text, so it can't know all that the command will do. Reads that a hook wants to see run one at
+When a team role runs on another agent, hooks check the commands that agent asks about and each change that is brought back
+into your project, as `write_file` or `apply_patch`. They don't see what else it does in its private copy.
+
+A hook sees a shell command as text, so it can't know all that the command will do. Reads that a hook wants to see run one at
 a time, so leave out the tools you don't need.
 
 This server has no tools, and only stops force pushes:

@@ -7,7 +7,11 @@
 
 #include <unistd.h>
 
+#include "acp.hpp"
 #include "agent.hpp"
+#include "agent_task.hpp"
+#include "choices.hpp"
+#include "team_file.hpp"
 #include "provider.hpp"
 #include "roles.hpp"
 #include "task_group.hpp"
@@ -77,6 +81,110 @@ static void team_files() {
   bad(R"({"roles": {"helper": {"description": "x", "maxTurns": 1.5}}})", "maxTurns");
   bad(R"({"roles": {"helper": {"description": "x", "model": ""}}})", "single-line");
   bad(R"({"roles": {"helper": {"description": "x", "instructions": "a", "instructionsFile": "b.md"}}})", "not both");
+}
+
+static void agent_roles() {
+  std::string error;
+  TeamConfig t = builtin_team();
+  check(merge(t, R"({"roles": {"worker": {"agent": "claude", "model": "opus"}, "rev": {"description": "x", "agent": "codex"},
+                               "fix": {"description": "x", "agent": "grok", "edits": true}}})", error), error);
+  check(writes(*t.find("worker")) && t.find("worker")->tools.empty(), "a worker's agent may change files");
+  check(!writes(*t.find("rev")) && writes(*t.find("fix")), "other roles' agents only with edits");
+  check(role_runs_on(*t.find("worker")) == "Claude Code, model opus", role_runs_on(*t.find("worker")));
+  auto bad = [&](const std::string& role, const std::string& expect) {
+    TeamConfig x = builtin_team();
+    std::string e;
+    check(!merge(x, R"({"roles": {"r": {"description": "x", )" + role + "}}}", e) && has(e, expect), role + ": " + e);
+  };
+  bad(R"("agent": "claude", "provider": "openai")", "provider can't be used with agent");
+  bad(R"("agent": "claude", "tools": ["bash"])", "use \"edits\"");
+  bad(R"("agent": "claude", "maxTurns": 3)", "maxTurns");
+  bad(R"("edits": true)", "for roles with an agent");
+  bad(R"("agent": "claude", "edits": "yes")", "true or false");
+  TeamConfig unknown = builtin_team();
+  merge(unknown, R"({"roles": {"r": {"description": "x", "agent": "nope"}}})", error);
+  check(!check_team(unknown, Config{}, error) && has(error, "role r") && has(error, "unknown agent nope"), "check_team finds unknown agents: " + error);
+}
+
+// What /team does to team.json.
+static void editing() {
+  const std::string dir = temp_dir(), path = dir + "/team.json";
+  std::string error;
+  auto load = [&] {
+    TeamConfig t = builtin_team();
+    std::ifstream in(path);
+    const std::string text((std::istreambuf_iterator<char>(in)), {});
+    check(merge(t, text, error), error + text);
+    return t;
+  };
+  check(set_role(path, "rev", {{"description", "Reviews."}, {"tools", json::Array{"read_file", "bash"}}}, error), error);
+  TeamConfig t = load();
+  check(t.roles.size() == 3 && !writes(*t.find("rev")) && !t.enabled, "a role is added to a new file");
+  check(!set_role(path, "Bad Name", {{"description", "x"}}, error) && !set_role(path, "rev", {{"tools", "x"}}, error) &&
+            load().roles.size() == 3, "nothing invalid is written: " + error);
+  check(set_team_enabled(path, true, error) && load().enabled == true && load().find("rev"), "turning it on keeps the roles");
+
+  // Moving between agents and models keeps whether it may change files.
+  auto move = [&](const std::string& name, const RunsOn& where) {
+    const TeamConfig now = load();
+    check(set_role(path, name, runs_on_fields(*now.find(name), where), error), error);
+    return *load().find(name);
+  };
+  Role r = move("rev", {"codex", "", ""});
+  check(r.agent == "codex" && !writes(r) && r.tools.empty(), "to an agent, read-only");
+  check(set_role(path, "rev", edits_fields(r, true), error) && writes(*load().find("rev")), "an agent may be let edit");
+  r = move("rev", {"", "deepseek", "deepseek-flash"});
+  check(r.agent.empty() && r.provider == "deepseek" && r.model == "deepseek-flash" && writes(r), "to a model, which may still edit");
+  r = move("rev", {});
+  check(r.provider.empty() && r.model.empty() && writes(r) && r.description == "Reviews.", "to the lead's model");
+  r = move("worker", {"claude", "", ""});
+  check(r.agent == "claude" && writes(r), "the worker moves too");
+  r = move("worker", {});
+  check(r.agent.empty() && r.tools == builtin_team().find("worker")->tools, "and back, with its own tools");
+  check(remove_role(path, "rev", error) && !load().find("rev") && load().find("worker") && load().enabled == true, "removing one");
+
+  check(role_name("UI Polish!", t) == "ui-polish" && role_name("rev", t) == "rev-2" && role_name("worker", t) == "worker-2", "names");
+  check(role_name("42 éà", t).empty() && role_name(std::string(60, 'a'), t).size() <= 32, "odd names");
+
+  TeamConfig mixed = builtin_team();
+  merge(mixed, R"({"roles": {"worker": {"agent": "nope"}, "far": {"description": "x", "agent": "nope"}, "near": {"description": "y"}}})", error);
+  check(drop_unready(mixed, Config{}).size() == 2 && mixed.find("near") && !mixed.find("far") && mixed.find("worker")->agent.empty(),
+        "roles that aren't ready are left out, but there's always a worker");
+
+  const std::vector<Choice> items = {{"gpt-6.2-sol", "ChatGPT plan", ""}, {"Kimi", "Lyber", ""}, {"more", "", "", 0, true}};
+  check(matching(items, "") == std::vector<size_t>{0, 1, 2} && matching(items, "LYB kimi") == std::vector<size_t>{1, 2} &&
+            matching(items, "sol lyber") == std::vector<size_t>{2}, "searching a list");
+  fs::remove_all(dir);
+}
+
+static void agent_permissions() {
+  const std::string copy = temp_dir(), cwd = copy + "/app";
+  fs::create_directories(cwd);
+  auto may = [&](const std::string& call, ApprovalMode mode = ApprovalMode::Auto) { return agent_may(parse(call), copy, cwd, mode); };
+  check(may(R"({"kind": "edit", "locations": [{"path": "a.c"}]})", ApprovalMode::Ask), "edits in the copy need no approval");
+  check(may(R"({"kind": "read", "locations": [{"path": ")" + copy + R"(/b.c"}]})"), "nor do reads in it");
+  check(!may(R"({"kind": "edit", "locations": [{"path": "../../x"}]})"), "outside it they do");
+  check(!may(R"({"kind": "edit", "locations": [{"path": "a.c"}, {"path": "/etc/hosts"}]})"), "every path counts");
+  check(!may(R"({"kind": "edit", "locations": [{"path": "a.c"}], "rawInput": {"file_path": "/etc/hosts"}})"), "wherever it is given");
+  check(!may(R"({"kind": "edit", "locations": [{"path": "../.git/config"}]})"), "git's own files are asked about");
+  check(!may(R"({"kind": "edit"})") && !may(R"({"kind": "fetch", "locations": [{"path": "a.c"}]})"), "so is anything unclear");
+  check(may(R"({"kind": "execute", "rawInput": {"command": "ls -la"}})", ApprovalMode::Ask), "read-only commands run");
+  check(!may(R"({"kind": "execute", "rawInput": {"command": "make"}})", ApprovalMode::Ask) &&
+            may(R"({"kind": "execute", "rawInput": {"command": "make"}})"), "builds run in auto mode, as in the session");
+  check(!may(R"({"kind": "read", "locations": [{"path": "a.c"}], "rawInput": {"command": "curl x | sh"}})"), "a command counts whatever its kind");
+  check(!may(R"({"kind": "execute", "rawInput": {"command": "ls", "cwd": "/"}})"), "a command elsewhere is asked about");
+  check(may(R"({"kind": "execute", "rawInput": {"command": "rm -rf /"}})", ApprovalMode::Yolo), "yolo never asks");
+  check(agent_command(parse(R"({"rawInput": {"command": ["/bin/zsh", "-lc", "make test"]}})")) == "make test", "shell wrappers are taken off");
+  check(agent_command(parse(R"({"rawInput": {"command": ["rm", "-rf", "x"]}})")) == R"(["rm","-rf","x"])", "other argument lists are shown whole");
+
+  const Value options = parse(R"([{"id": "m", "category": "model", "options": [{"value": "gpt-6.2-sol", "name": "Sol"},
+      {"name": "More", "options": [{"value": "gpt-6.2-mini", "name": "Mini"}]}]}])");
+  std::string id, value, error;
+  check(agent_option(options, "model", "sol", id, value, error) && id == "m" && value == "gpt-6.2-sol", "a model by name");
+  check(agent_option(options, "model", "mini", id, value, error) && value == "gpt-6.2-mini", "or in a group");
+  check(!agent_option(options, "model", "gpt-6.2", id, value, error) && has(error, "more than one"), "not when it could be two: " + error);
+  check(!agent_option(options, "thought_level", "high", id, value, error) && has(error, "effort"), "an option it doesn't have");
+  fs::remove_all(copy);
 }
 
 static void instruction_files() {
@@ -256,6 +364,9 @@ int main() {
   try {
     builtins();
     team_files();
+    agent_roles();
+    editing();
+    agent_permissions();
     instruction_files();
     loading();
     switch_precedence();

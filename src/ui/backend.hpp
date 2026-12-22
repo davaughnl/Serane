@@ -3,11 +3,13 @@
 #pragma once
 #include <ctime>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "tools.hpp"  // DiffLine
 #include "choices.hpp"
+#include "dialog.hpp"
 #include "diff.hpp"
 #include "git_changes.hpp"
 #include "update.hpp"
@@ -42,11 +44,15 @@ class Screen {
   virtual void turn_start() = 0;
   virtual void text(const std::string& delta) = 0;
   virtual void reply(const std::string& text) = 0;  // a whole reply from before, such as a saved chat's
+  virtual void thinking(const std::string& /*delta*/) {}
+  // What the model is writing that isn't a reply, such as "writing app.ts · 120 lines". Each replaces the last.
+  virtual void writing(const std::string& /*what*/) {}
   virtual void discard_reply() = 0;  // the reply so far was cut off, and is being asked for again
   virtual void tool_start(const ToolCall& call) = 0;
   // `always`: what answering "always" would cover, or "" if it can't be offered. `details`: everything
   // being approved, if the call's diff doesn't show it already.
   virtual void approve(const std::string& id, const std::string& always, const std::vector<DiffLine>& details) = 0;
+  virtual void tool_output(const std::string& /*id*/, const std::string& /*text*/) {}  // more of what it prints
   virtual void tool_end(const std::string& id, const ToolDone& result) = 0;
   virtual void note(const std::vector<Styled>& pieces) = 0;
   virtual void context(long used, long size) = 0;
@@ -55,6 +61,11 @@ class Screen {
   virtual void cleared() = 0;                         // the conversation started again
   virtual void status() = 0;                          // what the backend says about itself changed
   virtual void choose(Choices choices) = 0;
+  // For a command that asks as it goes: a line of text, or that it's working on something. Each replaces the last
+  // question. dialog_done() comes when the command ends.
+  virtual void ask(const Question&) {}
+  virtual void busy(const std::string& /*title*/, const std::string& /*detail*/) {}
+  virtual void dialog_done() {}
   virtual void quit() = 0;
 };
 
@@ -88,6 +99,9 @@ class Backend {
   virtual std::vector<std::string> take_back() = 0;     // and forget them
   virtual void answer(Answer a, const std::string& feedback) = 0;
   virtual void cancel() = 0;
+  virtual void typing() {}  // the user is writing a message, so one will be sent soon
+  // The answer to ask(), or to choose() with Choices::replies. Nothing if the user went back.
+  virtual void reply(std::optional<std::string>) {}
   // The folder's files, relative to it, for @ mentions: null while they're still being listed (the screen is
   // woken when they are). Read on the interface's thread.
   virtual std::shared_ptr<const std::vector<std::string>> files() { return nullptr; }

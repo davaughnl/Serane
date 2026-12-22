@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -27,6 +28,8 @@
 #include "stream.hpp"
 #include "tools.hpp"
 #include "undo.hpp"
+#include "undo_queue.hpp"
+#include "writing_progress.hpp"
 
 namespace ax {
 
@@ -35,6 +38,7 @@ class McpManager;
 class McpClient;
 class PluginSet;
 class HookRunner;
+struct HookOutcome;
 enum class HookEvent;
 class ReadBatch;
 struct ToolTraits {
@@ -66,6 +70,7 @@ struct Config {
   int max_turns = 0;           // model requests per prompt (0 = no limit)
   ApprovalMode approvals = default_approval_mode();  // what runs without asking
   bool show_thinking = true;   // request summarized thinking
+  bool reasoning_summaries = true;  // and have OpenAI write them, for a person who is watching
   bool fallbacks = true;       // server-side refusal fallbacks
   bool auto_compact = true;    // summarize earlier messages when the context gets large
   CompactionPolicy compact_at;  // when: a share of the context window (50%), or a fixed number of tokens
@@ -107,6 +112,7 @@ struct TurnStats {
   double seconds = 0;
   double generation_rate_sum = 0;
   int generation_requests = 0;
+  std::optional<double> cost;  // in $ at list prices; not set if it isn't known, or a plan covers it
   std::string stop_reason;  // see run_turn
 };
 
@@ -130,6 +136,10 @@ class Frontend {
   virtual Approval approve(const std::string& id, const std::string& name, const json::Value& input,
                            const std::string& about, std::string& feedback) = 0;
   virtual void tool_running(const std::string& id) { (void)id; }
+  // How far the model is with writing a tool call, such as a file's lines. Several times a second.
+  virtual void tool_writing(const Writing& progress) { (void)progress; }
+  // More of what a running command prints, as plain text. From any thread, and it mustn't wait for the agent's.
+  virtual void tool_output(const std::string& id, std::string_view text) { (void)id, (void)text; }
   virtual void tool_end(const std::string& id, const std::string& name, const json::Value& input,
                         const ToolResult& result) {
     (void)id, (void)name, (void)input, (void)result;
@@ -173,6 +183,9 @@ class Agent {
   WakeHub* wakes() { return wakes_.get(); }  // null unless cfg.wakes
   void stop_automation();
   void clear();  // also stops its processes
+  // For when the user has begun to type: connects to the provider if it isn't connected, in the background.
+  // Not during a turn.
+  void expect_prompt();
   // Whether this conversation has begun, so its tools are fixed until clear().
   bool started() const { return tools_ready_ || resumed_ || !messages_.empty(); }
   // Summarizes the conversation now (on-demand compaction). Returns false on failure.
@@ -203,7 +216,10 @@ class Agent {
   // Tells the model something with the next prompt.
   void add_note(const std::string& note) { resume_note_ += (resume_note_.empty() ? "" : "\n\n") + note; }
 
-  Undo& undo() { return undo_; }
+  Undo& undo() {  // after any save that is still running
+    finish_saving();
+    return undo_;
+  }
   Processes& processes() { return processes_; }
   Config& config() { return cfg_; }
   void save_settings();  // remember interactive model and effort changes
@@ -247,6 +263,12 @@ class Agent {
   bool send_now() const;
   // Saves the project's files. `what` is what this turn just did, or "" for changes that aren't its own.
   void save_files(const std::string& what, const std::atomic<bool>* cancel);
+  // The same for what a tool has just changed, without waiting for it. Whatever comes next that needs the save,
+  // or could change files, calls finish_saving() first.
+  void save_files_soon(const std::string& what);
+  void finish_saving();
+  Undo::Mark undo_mark(const std::string& what) const;
+  void saved_files(const SaveResult& result);
   void start_saving(const std::string& title);
   void save(const json::Value& record, bool sync = false);
   void check_saved_tools(const json::Array& mcp_tools);
@@ -284,7 +306,7 @@ class Agent {
     }
   } timing_;
   ToolResult execute(const std::string& name, const json::Value& input, bool back_to_back,
-                     const ToolTraits& traits, ReadBatch& batch, size_t index);
+                     const ToolTraits& traits, ReadBatch& batch, size_t index, const std::string& id);
   // The tool calls of one model response, run in order; an exec script's calls share its caller's.
   struct CallRun {
     std::string* did;     // what tools may have changed this turn, in case it has to be undone
@@ -306,11 +328,6 @@ class Agent {
   ToolResult run_tasks(const json::Value& input);  // the `task` tool; see agent_team.cpp
   std::string refuse(const std::string& name, const json::Value& input) const;  // why it can't run, or ""
   // Plugins' hooks: see agent_hooks.cpp.
-  struct HookOutcome {
-    std::string decision, why;  // "block" or "continue", and the reason
-    std::string ask;            // why the user should be asked, or ""
-    std::string notes;          // for the model
-  };
   bool hooked(HookEvent event, const std::string& tool = "") const;
   HookOutcome ask_hooks(HookEvent event, json::Object params, const std::string& tool = "");
   // Before a call: why it must not run, or "". `ask`: why the user must be asked first, whatever the approval mode.
@@ -376,6 +393,10 @@ class Agent {
   std::string cache_model_, cache_effort_;            // what it was sent with
   bool cache_warned_ = false;                         // in this turn
   int requests_ = 0;                                  // made in all, retries included
+  double cost_ = 0;                                   // of the requests whose price is known, in $
+  int priced_requests_ = 0, unpriced_requests_ = 0;
+  bool wants_summaries() const;  // whether to ask for reasoning summaries (Responses API)
+  bool summaries_refused_ = false;
   // Records a request's usage (log file, cache check). `ok` if the reply came in whole.
   void note_usage(const Usage& u, bool compact_now, bool ok, long status, size_t bytes, int64_t elapsed_ms);
   void check_settings();  // warns if a change to the model or effort will make the next request miss the cache
@@ -429,6 +450,7 @@ class Agent {
     KnownMcp known_mcp;
   } turn_;
   Undo undo_;
+  UndoQueue undo_queue_{undo_};  // after undo_, which its thread uses
   std::string undo_problem_;  // why files can't be saved, as last told to the user
   std::string turn_id_, turn_title_;  // for undo_
   std::set<std::string> changed_;  // files changed in this turn

@@ -48,6 +48,7 @@ struct ToolContext {
   bool verification = false;
   bool tool_previews = false;
   std::function<std::string()> before_replace;  // last check before replacing a file; empty means allowed
+  std::function<void(std::string_view text)> on_output;  // what bash's command prints while it runs, from another thread
 };
 
 json::Value tool_definitions();

@@ -12,7 +12,7 @@ using json::Object;
 using json::Array;
 
 ToolResult Agent::execute(const std::string& name, const json::Value& input, bool back_to_back,
-                          const ToolTraits& traits, ReadBatch& batch, size_t index) {
+                          const ToolTraits& traits, ReadBatch& batch, size_t index, const std::string& call_id) {
   if (name == "task") return run_tasks(input);
   if (name == "wake") {
     if (!wakes_) return {"Not run: wakes are only available in an interactive pikachu session.", true, Value()};
@@ -30,6 +30,7 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
     if (std::string no = refuse(name, input); !no.empty()) return {no, true, Value()};
     ToolContext ctx{cfg_.cwd, cancel_, &processes_, fe_->send_now(), {}, cfg_.feedback, cfg_.tool_previews};
     if (name == "write_file" || name == "apply_patch") ctx.before_replace = [this, name, input] { return feedback_.refuse_write(name, input); };
+    if (name == "bash") ctx.on_output = [fe = fe_, call_id](std::string_view text) { fe->tool_output(call_id, text); };
     if (name == "bash" && mcp_on_demand_ && mcp_ && !mcp_->empty())
       ctx.on_call = [this](const Value& call) { return call_from_command(call); };
     auto run = [&]() {

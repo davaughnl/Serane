@@ -90,6 +90,7 @@ Value responses_body(const ResponsesRequest& req, const std::string& instruction
   }
   // Otherwise the reasoning from before the last user message is dropped, and the model works it out again.
   if (req.lite) reasoning.emplace_back("context", "all_turns");
+  if (req.summaries) reasoning.emplace_back("summary", "auto");
   if (!reasoning.empty()) body.emplace_back("reasoning", Value(std::move(reasoning)));
   if (!req.verbosity.empty()) body.emplace_back("text", Value(Object{{"verbosity", req.verbosity}}));
   return Value(std::move(body));
