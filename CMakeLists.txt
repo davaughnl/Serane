@@ -304,7 +304,7 @@ if(Python3_FOUND)
   add_test(NAME hooks_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/hook_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(hooks_integration PROPERTIES TIMEOUT 120)
   add_test(NAME connect COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/connect_test.py $<TARGET_FILE:pikachu>
-    $<$<NOT:$<BOOL:${PIKACHU_HAS_PIXEL_UI}>>:--text>)
+    $<$<BOOL:${PIKACHU_HAS_PIXEL_UI}>:--pixel>)
   set_tests_properties(connect PROPERTIES TIMEOUT 120)
   add_test(NAME handoff COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/handoff_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(handoff PROPERTIES TIMEOUT 120)

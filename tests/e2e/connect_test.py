@@ -1,10 +1,10 @@
 """Connecting providers, choosing among all their models, and building a team, from inside a session, in both interfaces.
-Two providers are mocked: Lyber and Groq. argv: pikachu binary, --text if it has no pixel interface, and one test's name."""
+Two providers are mocked: Lyber and Groq. argv: pikachu binary, --pixel if it has the pixel interface, and optionally one test."""
 import http.server, json, os, pathlib, re, stat, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 
 from pixel_test import Terminal, check, until
 
-TEXT = "--text" in sys.argv
+PIXEL = "--pixel" in sys.argv
 KEYS = {"lyber": "lyber-good", "groq": "groq-good"}
 MODELS = {"lyber": ["kimi", "ergo"], "groq": ["oss-big", "oss-small"]}
 DOWN, UP, ESC = "\x1b[B", "\x1b[A", "\x1b"
@@ -180,7 +180,7 @@ def unready_role(tmp):
     home.mkdir(parents=True)
     (home / "team.json").write_text(json.dumps({"enabled": True, "roles": {
         "far": {"description": "Far.", "provider": "groq"}, "near": {"description": "Near."}}}))
-    t = start(api, tmp, "home2", env={"LYBER_API_KEY": KEYS["lyber"]}, plain=TEXT)
+    t = start(api, tmp, "home2", env={"LYBER_API_KEY": KEYS["lyber"]}, plain=not PIXEL)
     t.keys("hi\r")
     until(lambda: api.asked, "the request", pump=t.pump)
     task = next(x["function"]["description"] for x in api.asked[0][2]["tools"] if x["function"]["name"] == "task")
@@ -244,7 +244,7 @@ def browser(tmp):
     t.keys("\r", "/exit\n")
     until(t.exited, "pikachu to exit", pump=t.pump)
 
-    if TEXT: return
+    if not PIXEL: return
     t = start(api, tmp, "home5", env=env)  # the pixel interface, with esc
     t.keys("chatgpt", "\r")
     settle(t, 0.5)
@@ -260,9 +260,8 @@ def browser(tmp):
 
 
 if __name__ == "__main__":
-    tests = {f.__name__: f for f in (pixel, unready_role, plain, browser)}
-    if TEXT: del tests["pixel"]
-    named = [a for a in sys.argv[2:] if a and a != "--text"]  # cmake may pass an empty one
+    tests = {f.__name__: f for f in (pixel, unready_role, plain, browser) if PIXEL or f is not pixel}
+    named = [a for a in sys.argv[2:] if a and a != "--pixel"]  # cmake may pass an empty one
     if named:
         with tempfile.TemporaryDirectory() as tmp:
             tests[named[0]](tmp)
