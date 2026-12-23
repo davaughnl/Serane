@@ -314,20 +314,25 @@ RpcPeer::Reply McpClient::request(const std::string& method, json::Value params,
   RpcPeer::Reply reply;
   bool found = false;
   std::string ctype;
+  auto accept_reply = [&](const Value& m) {
+    if (found || m.find("method") || !m["id"].is_number() || m["id"].as_num() != static_cast<double>(id)) return;
+    found = true;
+    const Value* result = m.find("result");
+    const Value* error = m.find("error");
+    if (result && !error) {
+      reply.ok = true;
+      reply.result = *result;
+    } else if (!result && error && error->is_object()) {
+      reply.code = static_cast<int>((*error)["code"].as_num());
+      reply.message = (*error)["message"].as_str();
+      reply.data = (*error)["data"];
+    } else {
+      reply.message = "invalid MCP response outcome";
+    }
+  };
   SseParser sse([&](std::string_view, std::string_view data) {
     Value m;
-    if (found || !json::try_parse(data, m)) return;
-    if (m["id"].is_number() && static_cast<int64_t>(m["id"].as_num()) == id && !m.find("method")) {
-      found = true;
-      if (const Value* res = m.find("result")) {
-        reply.ok = true;
-        reply.result = *res;
-      } else {
-        reply.code = static_cast<int>(m["error"]["code"].as_num());
-        reply.message = m["error"]["message"].as_str();
-        reply.data = m["error"]["data"];
-      }
-    }
+    if (!found && json::try_parse(data, m)) accept_reply(m);
   });
   static const std::atomic<bool> never{false};
   bool sniffed = false, is_sse = false;
@@ -374,16 +379,9 @@ RpcPeer::Reply McpClient::request(const std::string& method, json::Value params,
   }
   if (!is_sse && ctype.find("text/event-stream") == std::string::npos) {
     Value m;
-    if (json::try_parse(body, m)) {
-      if (const Value* r = m.find("result")) {
-        reply.ok = true;
-        reply.result = *r;
-      } else if (m["error"].is_object()) {
-        reply.code = static_cast<int>(m["error"]["code"].as_num());
-        reply.message = m["error"]["message"].as_str();
-      }
-      return reply;
-    }
+    if (json::try_parse(body, m)) accept_reply(m);
+    if (!found) reply.message = "invalid or mismatched MCP response";
+    return reply;
   } else if (!is_sse) {
     sse.feed(body);
   }
