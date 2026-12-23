@@ -270,8 +270,7 @@ std::string Agent::run_turn(json::Array user_content) {
     if (std::string notices = wakes_->take_notices(); !notices.empty()) add_note(notices);
   }
   // First, so the conversation can be saved before any of it is sent.
-  cancel_->store(false);
-  if (!prepare_tools()) {
+  if (cancel_->load() || !prepare_tools()) {
     fe_->notice(Frontend::Level::Warn, "Your message was not added to the conversation.");
     TurnStats stats;
     stats.stop_reason = cancel_->load() ? "cancelled" : "error";

@@ -419,6 +419,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       if (note.empty()) continue;
       term.styled(ansi::dim, "↻ woken: " + visible(note.substr(2, note.find('\n') - 2)) +
                                  (note.find('\n') == std::string::npos ? "" : " (and more)") + "\n");
+      g_cancel = false;
       hub->woke();
       composer.open();
       const std::string stop = repl.agent().run_woken_turn(note);
@@ -443,6 +444,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       continue;
     }
     bool quit = false;
+    g_cancel = false;
     if (repl.command(input, quit)) {
       if (quit) break;
       input = repl.take_message();

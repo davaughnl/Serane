@@ -443,6 +443,8 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
       Session* s = find(params);
       if (!s) return peer.respond_error(id, -32002, "unknown session");
       if (s->busy.exchange(true)) return peer.respond_error(id, -32602, "a prompt is already running in this session");
+      // The reader serializes prompt admission with session/cancel. Never reset in the worker.
+      s->cancel = false;
       Array content = convert_prompt(params["prompt"]);
       std::thread([s, id, content = std::move(content), &peer]() mutable {
         {
@@ -461,7 +463,7 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
           s->fe->update(Value(Object{{"sessionUpdate", "agent_message_chunk"},
                                      {"content", Value(Object{{"type", "text"},
                                                               {"text", ok ? "Conversation compacted into a summary." : "Compaction failed."}})}}));
-          stop = "end_turn";
+          stop = s->cancel.load() ? "cancelled" : "end_turn";
         } else {
           stop = s->agent->run_turn(std::move(content));
         }
