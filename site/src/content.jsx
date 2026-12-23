@@ -5,7 +5,7 @@ export const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 // Every page is a section of one document, so heading IDs are scoped by page.
 export const sectionId = (page, name) => `${page}-${slug(name)}`;
 
-function Inline({ text }) {
+export function Inline({ text }) {
   return text.split(/(`[^`]+`|\[[^\]]+\]\(\w+\))/g).map((part, i) => {
     if (part.startsWith("`") && part.endsWith("`")) return <code key={i}>{part.slice(1,-1)}</code>;
     const link = part.match(/^\[([^\]]+)\]\((\w+)\)$/);

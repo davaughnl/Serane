@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "og": "node og/save.js",
     "start": "vite --host 127.0.0.1",
     "test": "npm run build && node --test links.test.js"
   },
