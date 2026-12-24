@@ -1,5 +1,23 @@
 # Launch numbers
 
+## After 0.2.5 (plugins and `pikachu ssh`)
+
+Measured 2026-12-24 on the same Apple M4 Pro, on battery. Pikachu was built from source (6c841c9 plus `pikachu ssh`) with the
+release's settings and packed by `packaging/package.sh`; 0.2.5 was rebuilt from its tag the same way, for comparison. All four
+ran in one session, each launch with an empty home folder and an empty git folder. Pikachu had a placeholder API key, so it
+opened its connection as it does in use.
+
+| | pikachu, after 0.2.5 | pikachu 0.2.5, rebuilt | Claude Code 2.1.340 | Codex 0.178.0 |
+|---|---|---|---|---|
+| Binary on disk | **2.4 MB** (1.43 MB download) | 2.3 MB (1.35 MB download) | 310 MB | 294 MB |
+| Idle interactive session, RSS | **11.3 MB** | 11.0 MB | 149 MB | 77 MB (main process) |
+| First screen output after launch | **8.3 ms** | 8.7 ms | 60 ms | 333 ms |
+
+- First output is the time to the first 200 bytes on a 120x40 `xterm-256color` terminal, launches interleaved: median of 25
+  for pikachu and 15 for the others, after one warm-up launch each. RSS is the median of 3 sessions, after 8 s idle.
+- The rebuilt 0.2.5 has the size and memory of the published one, but its first output took 8.7 ms here and ~19 ms in the
+  table below. The measuring script was a different one, so compare times only within one table.
+
 ## pikachu 0.2.5
 
 Measured 2026-12-23 on the same Apple M4 Pro, with the published macOS arm64 release. All three ran in one session with an
