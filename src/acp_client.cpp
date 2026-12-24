@@ -364,7 +364,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   auto fail = [&](const std::string& what) {
     term.ensure_newline();
     term.styled(ansi::red, "error: " + what + "\n");
-    if (std::string t = tail->text(8); !t.empty()) term.styled(ansi::dim, t + "\n");
+    if (std::string t = tail->text(8, peer.closed()); !t.empty()) term.styled(ansi::dim, t + "\n");
     terminate_process(proc);
     return 1;
   };

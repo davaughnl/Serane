@@ -128,6 +128,7 @@ CallServer::~CallServer() {
   for (int fd : wake_)
     if (fd >= 0) close(fd);
   for (const Call& c : calls_) answer(c.fd, not_run(kStopped));
+  for (int fd : unanswered_) close(fd);
 }
 
 bool CallServer::waiting() const {
@@ -150,9 +151,8 @@ void CallServer::handle_next(const Handler& handler, const std::atomic<bool>* ca
     return;
   }
   const Value reply = handler(call.request);
-  if (!cancel || !cancel->load()) return answer(call.fd, reply);
-  std::lock_guard<std::mutex> g(mu_);
-  calls_.push_front(std::move(call));
+  if (cancel && cancel->load()) unanswered_.push_back(call.fd);
+  else answer(call.fd, reply);
 }
 
 // Reads requests, and leaves them for handle_next().

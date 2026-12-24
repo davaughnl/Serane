@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "json.hpp"
 #include "rpc.hpp"
@@ -39,8 +40,8 @@ class CallServer {
 
   std::string address() const { return path_ + ":" + key_; }  // for the command, in $PIKACHU_CALLS
   bool waiting() const;
-  // If `cancel` is set by the end, the answer is kept back until this is destroyed: the command would go on with it.
-  void handle_next(const Handler& handler, const std::atomic<bool>* cancel);
+  // If `cancel` is set by then, the command gets no answer, so that it can't go on before it is stopped.
+  void handle_next(const Handler& handler, const std::atomic<bool>* cancel = nullptr);
   bool used() const { return used_; }
 
  private:
@@ -58,6 +59,7 @@ class CallServer {
   std::thread thread_;
   mutable std::mutex mu_;
   std::deque<Call> calls_;
+  std::vector<int> unanswered_;  // cancelled calls, whose sockets stay open until this goes
   std::atomic<bool> used_{false};
 };
 

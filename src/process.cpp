@@ -271,7 +271,7 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
         return p->exited || (tty && p->quiet(0)) || (ctx.stop_waiting && ctx.stop_waiting->load());
       }, calls.get(), ctx.on_call)) {
     stop_procs({p}, 0);
-    calls.reset();  // after that, or the command could go on when its calls are answered
+    calls.reset();  // after that, or the command could go on when its call fails
     std::string text;
     {
       std::lock_guard<std::mutex> g(p->mu);

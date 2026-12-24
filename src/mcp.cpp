@@ -255,7 +255,7 @@ McpClient::~McpClient() {
   if (impl_->proc.pid > 0) terminate_process(impl_->proc);
 }
 
-std::string McpClient::stderr_tail() const { return impl_->tail ? impl_->tail->text(5) : ""; }
+std::string McpClient::stderr_tail() const { return impl_->tail ? impl_->tail->text(5, impl_->peer && impl_->peer->closed()) : ""; }
 
 void McpClient::notify(const std::string& method, json::Value params, const std::atomic<bool>* cancel) {
   if (impl_->peer) {
