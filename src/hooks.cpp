@@ -46,7 +46,7 @@ const EventInfo& info(HookEvent event) {
 bool names_a_tool(const std::string& pattern) {
   if (pattern.rfind("mcp__", 0) == 0) return true;
   for (const char* tool : {"search", "read_file", "write_file", "edit_file", "apply_patch", "bash", "process", "exec", "mcp",
-                           "wake", "task", "browser", "computer", "mcp__server__tool"})
+                           "wake", "task", "web_search", "web_fetch", "browser", "computer", "mcp__server__tool"})
     if (fnmatch(pattern.c_str(), tool, 0) == 0) return true;
   return false;
 }

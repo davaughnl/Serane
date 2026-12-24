@@ -1,5 +1,24 @@
 # Launch numbers
 
+## pikachu 0.2.5
+
+Measured 2026-12-23 on the same Apple M4 Pro, with the published macOS arm64 release. All three ran in one session with an
+empty home folder and an empty git folder: time to the first 200 bytes on the terminal (median of 15, interleaved), and
+RSS after 8 s idle.
+
+| | pikachu 0.2.5 | Claude Code 2.1.340 | Codex 0.178.0 |
+|---|---|---|---|
+| Binary on disk | **2.3 MB** (1.35 MB download) | 310 MB | 294 MB |
+| Idle interactive session, RSS | **11.2 MB** | 149 MB | 77 MB (main process) |
+| First screen output after launch | **~19 ms** | ~78 ms | ~291 ms |
+
+- pikachu 0.2.4 measured 8.7 MB idle. The other 2.5 MB is the connection 0.2.5 opens before the first prompt: without it,
+  0.2.5 measured 8.9 MB.
+- 0.2.4 and 0.2.5 take equally long to the first output (18.5 and 18.2 ms, 40 runs each, interleaved). The ~9 ms below
+  was measured differently, so compare times only within one table.
+
+## pikachu 0.1.0
+
 Measured 2026-12-17 on an Apple M4 Pro (24 GB), macOS 26.7.2, pikachu 0.1.0 Release build
 (`build/pikachu`, built from f967820). Other agents: the versions installed on the same machine
 (Claude Code 2.1.340, Codex 0.178.0, opencode). Same idle conditions for all, an empty git folder.

@@ -19,6 +19,7 @@ Pikachu is a coding agent for your terminal. Give it a task, let it explore and 
 - **Works in your codebase.** Reads, searches, edits, runs commands and reports what changed, with checks after edits.
 - **Keeps you in control.** Approval modes let you choose what runs automatically; snapshots give you undo and restore for project files.
 - **Feels at home in the terminal.** A pixel interface in supported terminals, a text interface everywhere else, and messages you can queue while it works.
+- **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
 - **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Pikachu itself as an ACP agent.
 - **Stays small.** The local Apple Silicon release build measures about 4.1 MB stripped, including the pixel interface and QuickJS. See [numbers](#numbers-apple-silicon-release-build) for details.
 
@@ -403,7 +404,7 @@ patch, every file it names must be one). Files outside it
   `~/.cargo/registry/src`, `~/.rustup/toolchains` and `~/go/pkg/mod` doesn't, except for such files. Commands aren't sandboxed:
   a recursive search can still show a secret file it wasn't given by name.
 - Commands, MCP servers and syntax checks don't get the providers' API keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
-  `OPENAI_API_KEY`, `AI_GATEWAY_API_KEY`, `XAI_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, and
+  `OPENAI_API_KEY`, `AI_GATEWAY_API_KEY`, `XAI_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `EXA_API_KEY`, and
   credential variables named by custom providers). To pass some on, for example for tests that
   need one, name them before starting pikachu: `PIKACHU_PASS_KEYS=OPENAI_API_KEY,XAI_API_KEY`. To give one to a single MCP server,
   set it in that server's `env`. Agents run with `pikachu -a` still get them all. This prevents accidental leaks, but doesn't
@@ -487,6 +488,20 @@ patch, every file it names must be one). Files outside it
 
 `pikachu "prompt"` exits 0 only if the turn finished, 130 if interrupted, and 1 otherwise (API error, refusal, denied
 tool call, a limit, or a reply that was cut off). `--max-turns <n>` stops after n model requests.
+
+### Web search
+
+The model can search the web with `web_search` and read public pages with `web_fetch`. Both use [Exa](https://exa.ai), and
+work without an account up to Exa's limit for that. To go beyond it, add an Exa API key with `/login exa` or `EXA_API_KEY`.
+
+- **What leaves your computer:** the search queries, what the model wants from the results, and the addresses it reads go to
+  Exa, not your files. The model is told to keep secrets and private code out of them.
+- **What asks first:** in `auto` mode searches run by themselves, and so does reading an address that you wrote or that came up
+  in earlier results. Any other address asks, as a page could try to have the model send something private in one. `ask` asks
+  for every call.
+- Local and private addresses, such as `localhost`, are refused.
+- `--no-web` or `PIKACHU_WEB=off` turns both tools off. New conversations have them; ones saved before keep the tools they had.
+- Child agents in team mode get them only if their role lists them in `tools`.
 
 ### Browser and computer use
 
@@ -656,6 +671,7 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/instructions.cpp` | Finds and loads `AGENTS.md` files |
 | `src/login_env.cpp` | Loads the login shell's environment for `pikachu acp` |
 | `src/process.cpp` | `bash` and `process`: long-running commands, terminals, saved output |
+| `src/web.cpp` | `web_search` and `web_fetch`, and the search service behind them |
 | `src/tools.cpp`, `src/discovery.cpp` | Local tools, workspace search, outlines and symbol reads |
 | `src/patch.cpp` | `apply_patch`: parses Codex-format patches, finds their lines, applies all files or none |
 | `src/script.cpp`, `src/agent_exec.cpp` | `exec`: the QuickJS sandbox, and running each call a script makes as a normal tool call |

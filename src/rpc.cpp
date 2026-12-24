@@ -23,6 +23,7 @@
 #include <thread>
 
 #include "provider.hpp"
+#include "web.hpp"
 
 extern char** environ;
 
@@ -101,6 +102,7 @@ bool make_pipe(int fds[2]) {
 // $PIKACHU_PASS_KEYS, separated by commas or spaces.
 std::vector<std::string> withheld_keys() {
   std::vector<std::string> keys = provider_keys();
+  keys.push_back(web_backend().key_env());
   const char* allowed = std::getenv("PIKACHU_PASS_KEYS");
   const std::string list = allowed ? allowed : "";
   for (size_t pos = 0; (pos = list.find_first_not_of(", \t", pos)) != std::string::npos;) {

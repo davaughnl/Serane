@@ -144,7 +144,8 @@ bool read_role(const std::string& name, const Value& v, const std::string& where
 }  // namespace
 
 const std::set<std::string>& child_tools() {
-  static const std::set<std::string> kTools = {"search", "read_file", "write_file", "edit_file", "apply_patch", "bash", "exec"};
+  static const std::set<std::string> kTools = {"search", "read_file", "write_file", "edit_file", "apply_patch", "bash", "exec",
+                                             "web_search", "web_fetch"};
   return kTools;
 }
 

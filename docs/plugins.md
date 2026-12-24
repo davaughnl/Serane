@@ -99,7 +99,7 @@ With hooks, a plugin's server is asked about things as they happen, and can stop
 | `stop` | The model is done | `continue` |
 
 - `tools` limits the two tool events to some tools: `bash`, `read_file`, `write_file`, `edit_file`, `apply_patch`,
-  `search`, `exec`, `mcp__<server>__<tool>` and so on, with `*` for anything.
+  `search`, `web_search`, `web_fetch`, `exec`, `mcp__<server>__<tool>` and so on, with `*` for anything.
 - `timeout` is in seconds: 30 unless you set it, and at most 600.
 - `server` names the one that answers, if the plugin has several. It must be one with a `command`.
 

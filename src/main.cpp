@@ -92,6 +92,7 @@ void usage() {
       "                        tokens, such as 200000 (or $PIKACHU_COMPACT_AT; default 50%)\n"
       "      --no-feedback     no syntax checks, change reports or stale-file notes\n"
       "      --no-watch        find changed files with full workspace listings, not a file watcher\n"
+      "      --no-web          don't offer web_search and web_fetch, which use Exa (or $PIKACHU_WEB=off)\n"
       "      --browser         enable isolated Chrome automation (Node 20+ and Chrome)\n"
       "      --computer-use    enable macOS app automation (macOS 14+)\n"
       "      --no-wake         don't let the model be woken by processes, files or timers while you're idle\n"
@@ -122,6 +123,7 @@ void usage() {
       "  ANTHROPIC_BASE_URL, OPENAI_BASE_URL, AI_GATEWAY_BASE_URL, XAI_BASE_URL, OPENCODE_BASE_URL\n"
       "                                   other addresses to send requests to\n"
       "  DEEPSEEK_BASE_URL, GROQ_BASE_URL  other Chat Completions endpoints\n"
+      "  EXA_API_KEY                      for web search beyond Exa's limit without a key (or /login exa)\n"
       "  PIKACHU_MODELS_FILE                   another path instead of ~/.pikachu/models.json\n"
       "  PIKACHU_APPROVALS                     ask | auto | yolo: the default for --approvals\n"
       "  PIKACHU_USAGE_LOG                     where token counts of each request go (default\n"
@@ -212,7 +214,7 @@ int main(int argc, char** argv) {
   ax::Open what;
   std::vector<std::string> attach_args, plugin_args;
   bool use_mcp = true, effort_set = false, all = false, at_set = false, compact_at_set = false, resume_last = false, resume_pick = false, resume_id = false, no_save = false;
-  bool no_wake = false, plain = env("PIKACHU_UI") && std::string(env("PIKACHU_UI")) == "plain";
+  bool no_wake = false, no_web = false, plain = env("PIKACHU_UI") && std::string(env("PIKACHU_UI")) == "plain";
   std::optional<bool> team_flag;
   std::optional<bool> websocket_flag;
 
@@ -262,6 +264,7 @@ int main(int argc, char** argv) {
         return 2;
       }
     }
+    else if (a == "--no-web") no_web = true;
     else if (a == "--browser") cfg.browser = true;
     else if (a == "--computer-use") cfg.computer_use = true;
     else if (a == "--no-wake") no_wake = true;
@@ -330,6 +333,16 @@ int main(int argc, char** argv) {
     }
     cfg.websocket_wanted = value == "on";
   }
+
+  if (const char* v = env("PIKACHU_WEB"); v && *v) {
+    const std::string value = v;
+    if (value != "on" && value != "off") {
+      std::fprintf(stderr, "pikachu: PIKACHU_WEB must be on or off\n");
+      return 2;
+    }
+    cfg.web = value == "on";
+  }
+  if (no_web) cfg.web = false;
 
   const bool resuming = resume_last || resume_pick || resume_id;
   if (resume_last + resume_pick + resume_id + no_save > 1) {

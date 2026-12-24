@@ -3,6 +3,7 @@ const sdk = "Node.js SDK";
 const intro = "Getting started";
 
 export const brew = "brew install govijr/tap/pikachu";
+const script = "curl -fsSL https://raw.githubusercontent.com/govijr/Pikachu/master/install.sh | sh";
 export const build = `cmake -S . -B build
 cmake --build build -j
 export PATH="$PWD/build:$PATH"
@@ -36,10 +37,13 @@ export const pages = [
     ["Before you start", "Use a trusted project. Model requests can include code, tool output and instructions from your workspace. Approval rules are not a sandbox.",
       "Start with [installation](installation), then choose a [model provider](providers)."]],
   [intro, "installation", "Installation",
-    "Install the native executable with Homebrew or build it from source. Both the CLI and the SDK need it.",
+    "Install a prebuilt release, or build it from source. Both the CLI and the SDK need it.",
     ["Homebrew", "On macOS 13 or newer, or on Linux:", ["Shell", `${brew}
 pikachu --help`],
-      "This installs a prebuilt release, so you can skip the build steps below. Next, configure a [provider](providers)."],
+      "Next, connect a [provider](providers)."],
+    ["Install script", "Without Homebrew, on the same systems:", ["Shell", script],
+      "It installs to `~/.local/share/pikachu` and `~/.local/bin`, and doesn’t need sudo. The Linux builds are static, so they run on any distribution."],
+    ["Update", "Pikachu looks for a new version when a session starts. Type `/update` to install it."],
     ["Prerequisites", "To build from source on macOS or Linux, install CMake 3.20 or newer, a C++20 compiler and the libcurl development files. The default build fetches QuickJS for the `exec` tool."],
     ["Build from source", "From the repository root:", ["Shell", build],
       "The PATH change lasts for this shell. For a build without QuickJS, add `-DPIKACHU_EXEC=OFF` to the configure command. Without AXTUI the CLI uses its text interface."],
@@ -47,13 +51,16 @@ pikachu --help`],
       "Next, configure a [provider](providers). For application development, install the [Node.js SDK](sdk) from npm."]],
   [intro, "providers", "Models & providers",
     "Select who receives your prompts and which model handles the conversation.",
-    ["Hosted models", "Set the provider credential in your environment, not in source code. OpenAI uses `OPENAI_API_KEY`, Anthropic uses `ANTHROPIC_API_KEY` and Vercel AI Gateway uses `AI_GATEWAY_API_KEY`.",
+    ["Connect in a session", "Start `pikachu` and type `/login`. Sign in with ChatGPT in your browser, or choose a provider and paste its API key. You can connect as many as you like.",
+      "`/model` lists the models of every connected provider. Switching to another provider’s model carries on the conversation, from an account of it. `/logout` disconnects a provider.",
+      "Keys are saved in `~/.pikachu/keys.json`, readable only by you. A key in your environment wins over a saved one."],
+    ["Hosted models", "To use environment variables instead, set the provider credential in your environment, not in source code. OpenAI uses `OPENAI_API_KEY`, Anthropic uses `ANTHROPIC_API_KEY` and Vercel AI Gateway uses `AI_GATEWAY_API_KEY`.",
       ["Shell", `export PIKACHU_PROVIDER=openai
 pikachu models -p openai
 pikachu -p openai -m gpt-6.2-sol "Explain the tests"`],
-      "Choose an ID available to your account. The SDK accepts the same provider and model names. Without an explicit provider, Pikachu prefers an available Anthropic key or a single configured alternative."],
-    ["ChatGPT login", "If your plan supports it, sign in locally instead of using an API key.", ["Shell", `pikachu login
-pikachu -p codex
+      "Choose an ID available to your account. The SDK accepts the same provider and model names. Without an explicit provider, Pikachu uses the one you last chose with `/model`, then Anthropic if it has a key, then the only other one you have set up."],
+    ["ChatGPT login", "If your plan supports it, you can also sign in from the command line instead of using an API key.", ["Shell", `pikachu login
+pikachu -p chatgpt
 pikachu logout`]],
     ["Local models", "Run a tool-capable Chat Completions server, then add an entry to `~/.pikachu/models.json`. Replace the sample model ID with the one your server exposes.",
       ["JSON", JSON.stringify({ providers: { local: { api: "openai-completions", baseUrl: "http://127.0.0.1:1234/v1", requiresKey: false, models: [{ id: "local-coder", contextWindow: 32768 }] } } }, null, 2)],
@@ -65,7 +72,9 @@ pikachu logout`]],
       ["Shell", `pikachu --approvals ask "How do I run the tests?"`]],
     ["Interactive mode", ["Shell", "pikachu --approvals ask"],
       "Type your request and press Enter. Use `/model` or `/effort` to change settings for the next request. `/approvals` changes how often the agent asks before acting.",
-      "Use `/history` to browse saved conversations and `/resume` to continue one. `/undo` reviews changes you can revert. Leave with `/exit` or Ctrl-D."],
+      "Use `/history` to browse saved conversations and `/resume` to continue one. `/undo` reverts the [last turn’s file changes](undo). Leave with `/exit` or Ctrl-D."],
+    ["While it works", "Pikachu shows the end of its thinking, how far it is with a file and command output as they come, then a summary of the turn. `--no-thinking` hides the thinking.",
+      "Press Enter to queue a message, or Ctrl-S to send it now. Ctrl-C stops the turn. If you’re in another window when it finishes or needs approval, you get a notification. `PIKACHU_NOTIFY=off` turns those off."],
     ["Specify a model", ["Shell", `pikachu -p openai -m gpt-6.2-sol -e high "Review my diff"`],
       "Reasoning settings depend on the model. Use `-e default` when the provider does not support effort levels."]],
   [cli, "commands", "Commands & flags",
@@ -78,6 +87,35 @@ pikachu -a claude
 pikachu acp`],
       "`agents` lists configured ACP agents. `-a` delegates to another installed agent with its own sign-in and tools. Conversely, `acp` runs Pikachu itself as an agent on stdio."],
     ["External tools", "`pikachu mcp` lists tools from configured MCP servers. In a conversation, `/mcp` shows server status. See [application tools](tools)."]],
+  [cli, "team", "Team mode",
+    "Let the main agent plan, and hand tasks to other agents that work in parallel. Off by default.",
+    ["Set up a team", "Type `/team` in a session. Add a reviewer, researcher, tester, frontend or writer, or describe your own, then choose what it runs on. Adding one turns team mode on from the next conversation; `/clear` starts one.",
+      "A teammate can use any model of a connected provider, or another agent you have installed and signed in to, such as Claude Code or Codex."],
+    ["Use it", "Ask for the work as usual. The main agent splits it into tasks, reviews the results, and builds and tests. `--team` turns it on for one run, and `--no-team` turns it off.",
+      "Tasks in one group can’t change the same files. `/undo` reverts what the whole group changed, and Ctrl-C stops them all."],
+    ["Other agents", "Another agent works in a private copy of your Git repository. Only changes to its task’s files come back, under your approval mode.",
+      ["Note", "The copy keeps changes apart, but it isn’t a sandbox. The other agent runs with its own settings."]],
+    ["Configuration file", "Your team is saved in `~/.pikachu/team.json`. Model IDs here are examples.",
+      ["JSON", JSON.stringify({ enabled: true, roles: { worker: { provider: "deepseek", model: "deepseek-flash" }, reviewer: { description: "Reviews a finished change for bugs.", agent: "codex" } } }, null, 2)]]],
+  [cli, "undo", "Undo & restore",
+    "Pikachu saves your project’s files around anything that may change them. It needs Git installed, but your project doesn’t have to be a repository.",
+    ["Undo a turn", ["Shell", `pikachu undo
+pikachu redo
+pikachu restore`],
+      "`undo` puts back the last turn’s file changes; repeat it to go further. `redo` takes that back, and `restore` lists every saved state. `/undo`, `/redo` and `/restore` do the same in a session."],
+    ["What it can’t undo", "Anything outside the project, such as a `git push` or a deployment. Ignored folders such as `node_modules`, and files over 50 MB, aren’t saved either."],
+    ["Storage", "Saves are in `~/.pikachu/undo`, outside your project. The oldest are dropped after 30 days or when they reach the size limit.",
+      ["Note", "Saves include ignored files such as `.env`, unencrypted. Use `--no-undo` to save nothing."]]],
+  [cli, "websearch", "Web search",
+    "Pikachu can search the web and read public pages, with any model provider. It uses Exa.",
+    ["Searching", "Nothing to set up: ask for something current and it searches. Exa limits how much you can search without a key. To go beyond that, type `/login exa` or set `EXA_API_KEY`."],
+    ["What asks first", "By default, searches run by themselves, and so does reading an address that you wrote or that came up in results. Any other address needs your approval. Addresses on your own machine or network are refused."],
+    ["Privacy", "Search queries and the addresses it reads go to Exa. Use `--no-web` or `PIKACHU_WEB=off` to turn web search off."]],
+  [cli, "browser", "Browser & computer use",
+    "Let Pikachu use web pages in Chrome, or apps on your Mac.",
+    ["Browser", ["Shell", "pikachu --browser"],
+      "This opens an isolated Chrome. It needs Node.js 20 or later and Chrome. The first use downloads Playwright, about 3 MB."],
+    ["macOS apps", ["Shell", "pikachu --computer-use"], "You can use both flags together. In normal modes, each operation asks for approval."]],
   [sdk, "sdk", "SDK quickstart",
     "Embed the same C++ agent in TypeScript or JavaScript. The SDK uses Node.js child processes, with no runtime packages or native addons.",
     ["Install the SDK", "Use Node.js 20 or later. In your application directory, install the published package:", ["Shell", install],

@@ -64,6 +64,15 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
       if (std::string text = report(instructions_.for_tool(name, input)); !text.empty()) append_note(res, text);
     return res;
   }
+  if (is_web_tool(name)) {
+    ToolResult res;
+    if (auto early = batch.take(index)) res = std::move(*early);
+    else res = run_tool(name, input, ToolContext{cfg_.cwd, cancel_});
+    if (!res.is_error) web_links_.learn(res.text);
+    hide_code(res.text);
+    shorten(res);
+    return res;
+  }
   if (name == "mcp") {
     ToolResult res = find_mcp(input);
     hide_code(res.text);

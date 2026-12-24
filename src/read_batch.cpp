@@ -1,5 +1,6 @@
 #include "read_batch.hpp"
 #include "path_policy.hpp"
+#include "web.hpp"
 
 namespace ax {
 bool ReadBatch::schedule(size_t index, const std::string& name, const json::Value& input, const ToolContext& context) {
@@ -11,7 +12,7 @@ bool ReadBatch::schedule(size_t index, const std::string& name, const json::Valu
     if (path.empty() || sensitive_path(path, context.cwd, false, "", false)) return false;
     stamp = stamp_of(path);
     if (stamp.size < 0 || stamp.size > (16 << 20)) return false;
-  } else if (name != "search") return false;
+  } else if (name != "search" && !is_web_tool(name)) return false;
   try {
     auto future = std::async(std::launch::async, [name, input, cwd = context.cwd, cancel = context.cancel] {
       if (cancel && cancel->load()) return ToolResult{"Read cancelled", true};

@@ -22,6 +22,7 @@ add_library(axcore STATIC
   src/stream.cpp
   src/image_context.cpp
   src/tools.cpp
+  src/web.cpp
   src/media.cpp
   src/edit_hint.cpp
   src/patch.cpp
@@ -250,6 +251,9 @@ add_test(NAME team COMMAND team_tests)
 add_executable(plugin_tests tests/test_plugins.cpp)
 target_link_libraries(plugin_tests PRIVATE axcore)
 add_test(NAME plugins COMMAND plugin_tests)
+add_executable(web_tests tests/test_web.cpp)
+target_link_libraries(web_tests PRIVATE axcore)
+add_test(NAME web COMMAND web_tests)
 add_executable(catalog_tests tests/test_catalog.cpp)
 target_link_libraries(catalog_tests PRIVATE axcore)
 add_test(NAME catalog COMMAND catalog_tests)
@@ -280,6 +284,8 @@ if(Python3_FOUND)
   set_tests_properties(undo PROPERTIES TIMEOUT 200)
   add_test(NAME mcp COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/mcp_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(mcp PROPERTIES TIMEOUT 200)
+  add_test(NAME web_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/web_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(web_integration PROPERTIES TIMEOUT 120)
   add_test(NAME calls COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/calls_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(calls PROPERTIES TIMEOUT 200)
   add_test(NAME providers COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/provider_test.py $<TARGET_FILE:pikachu>)

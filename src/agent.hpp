@@ -29,6 +29,7 @@
 #include "tools.hpp"
 #include "undo.hpp"
 #include "undo_queue.hpp"
+#include "web.hpp"
 #include "writing_progress.hpp"
 
 namespace ax {
@@ -74,6 +75,7 @@ struct Config {
   bool fallbacks = true;       // server-side refusal fallbacks
   bool auto_compact = true;    // summarize earlier messages when the context gets large
   CompactionPolicy compact_at;  // when: a share of the context window (50%), or a fixed number of tokens
+  bool web = true;             // offer web_search and web_fetch (see web.hpp)
   bool browser = false, computer_use = false;  // session-scoped first-party automation helpers
   bool tool_previews = true;  // smaller previews for recognized large tool outputs
   bool feedback = true;        // syntax checks, change reports and stale-file notes on tool results
@@ -178,6 +180,8 @@ class Agent {
   // A message the user typed: files and folders it names as @path go with it (see mentions.hpp).
   std::string run_user_turn(const std::string& text);
   std::string run_turn(json::Array user_content);
+  // web_fetch may read the addresses in this text, which the user wrote, without asking.
+  void trust_links(const std::string& text) { web_links_.learn(text); }
   // A turn started by wake rules that fired, not by the user (see wakes.hpp). note: what fired.
   std::string run_woken_turn(const std::string& note);
   WakeHub* wakes() { return wakes_.get(); }  // null unless cfg.wakes
@@ -382,6 +386,7 @@ class Agent {
   std::set<std::string> reported_mcp_;  // problems the user has been told about
   json::Array messages_;
   std::set<std::string> always_allow_;
+  WebLinks web_links_;  // addresses that web_fetch may read without asking
   Usage totals_;
   double generation_rate_sum_ = 0;
   int generation_requests_ = 0;

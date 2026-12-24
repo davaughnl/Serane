@@ -20,19 +20,23 @@ function cells(draw) {
   return mark.flatMap((row, y) => [...row].flatMap((c, x) => c === "#" ? [draw(x, y)] : []));
 }
 
-export function PixelMark({ color = palette.cream, shadow, className = "", label = "Pikachu" }) {
-  const w = mark[0].length, h = mark.length, o = shadow ? .3 : 0;
-  return <svg className={`pixel-mark ${className}`} viewBox={`0 0 ${w + o} ${h + o}`} role="img" aria-label={label} shapeRendering="crispEdges">
-    {shadow && <path fill={shadow} d={cells((x, y) => `M${x + o} ${y + o}h1v1h-1z`).join("")}/>}
+export function PixelMark({ color = palette.cream, className = "", label = "Pikachu" }) {
+  return <svg className={`pixel-mark ${className}`} viewBox={`0 0 ${mark[0].length} ${mark.length}`} role="img" aria-label={label} shapeRendering="crispEdges">
     <path fill={color} d={cells((x, y) => `M${x} ${y}h1v1h-1z`).join("")}/>
   </svg>;
 }
 
-// App icon: a black tile with a few hanging bars.
-export function LogoTile() {
-  const cols = [[palette.red, 4], [palette.yellow, 2], [palette.blue, 5], [palette.pink, 3], [palette.yellow, 5], [palette.cream, 2]];
-  return <svg className="tile" viewBox="0 0 8 8" aria-hidden="true" shapeRendering="crispEdges">
-    <rect width="8" height="8" rx="1.8" fill="#000"/>
-    {cols.map(([fill, h], i) => <rect key={i} x={1 + i} y="1" width="1" height={h} fill={fill}/>)}
+// Logo: a lightning bolt in four bands of the splash colours, 6 by 8 blocks.
+// public/logo.svg is the same drawing, centred on a square for the favicon.
+const bolt = [
+  [palette.yellow, "M3 0h3v1h-1v1h-3v-1h1z"],
+  [palette.red, "M1 2h3v1h2v1h-6v-1h1z"],
+  [palette.blue, "M2 4h3v1h-1v1h-3v-1h1z"],
+  [palette.pink, "M1 6h2v1h-1v1h-1z"],
+];
+
+export function LogoBolt() {
+  return <svg className="bolt" viewBox="0 0 6 8" aria-hidden="true" shapeRendering="crispEdges">
+    {bolt.map(([fill, d]) => <path key={fill} fill={fill} d={d}/>)}
   </svg>;
 }

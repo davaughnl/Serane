@@ -19,6 +19,7 @@
 #include "repl.hpp"
 
 #include "provider.hpp"
+#include "web.hpp"
 #include "file_io.hpp"
 
 namespace ax {
@@ -40,6 +41,7 @@ std::string tool_kind(const std::string& name) {
   if (name == "search") return "search";
   if (name == "read_file") return "read";
   if (name == "mcp") return "search";
+  if (is_web_tool(name)) return "fetch";
   if (is_file_write_tool(name)) return "edit";
   if (name == "bash" || name == "process") return "execute";
   return "other";
@@ -48,6 +50,8 @@ std::string tool_kind(const std::string& name) {
 std::string tool_title(const std::string& name, const Value& in, const std::string& cwd) {
   const std::string& p = in["path"].as_str();
   if (name == "browser" || name == "computer") return name + " " + tool_summary(name, in);
+  if (name == "web_search") return "Search the web: " + tool_summary(name, in);
+  if (name == "web_fetch") return "Read " + tool_summary(name, in);
   if (name == "search") return "Search " + tool_summary(name, in);
   if (name == "read_file") return "Read " + relative(p, cwd);
   if (name == "write_file") return "Write " + relative(p, cwd);
@@ -475,6 +479,7 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
         } else {
           if (const auto& plugins = s->agent->config().plugins; plugins && !content.empty())
             if (std::string text = plugins->expand(content[0]["text"].as_str()); !text.empty()) content[0].set("text", std::move(text));
+          for (const Value& block : content) s->agent->trust_links(block["text"].as_str());
           stop = s->agent->run_turn(std::move(content));
         }
         if (stop == "max_turns") stop = "max_turn_requests";

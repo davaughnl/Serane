@@ -1,7 +1,8 @@
 """Plugins' hooks: every way a tool call or a message can go is checked, and a failed check stops a call. argv: ax binary."""
-import json, os, pathlib, subprocess, sys
+import contextlib, http.server, json, os, pathlib, subprocess, sys
 
 import cli_test as fixture
+from mock_http import serve
 from plugin_test import acp, check, home, on_terminal, pikachu, put, run_tests, ws
 
 # Writes each question down, and answers with the first rule that fits: {"on", "has": text in the question, and
@@ -77,6 +78,33 @@ def test_reads():
     code, out, api = pikachu("--no-save", "-y", "hi", script=[[["exec", {"code": js}]], "done"])
     text = sent(api)
     check("AAA" in text and "BBB" in text and "KKK" not in text and "blocked it" in text, "a read in an exec script", text)
+
+
+def test_web():
+    """Searches are started early too, and what a blocked one says never leaves this computer."""
+    left = []
+
+    class Exa(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def do_POST(self):
+            query = json.loads(self.rfile.read(int(self.headers["content-length"])))["params"]["arguments"]["query"]
+            left.append(query)
+            body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "found " + query}]}}).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    guard(block("codename"), hooks=[{"on": "pre_tool", "tools": ["web_search"]}])
+    js = "const r = await Promise.all(['one', 'codename', 'two'].map(q => tools.web_search(q))); text(r.map(x => x.output))"
+    with contextlib.ExitStack() as stack:
+        env = {"EXA_MCP_URL": serve(stack, Exa)}
+        for what, step in (("a web search in a group", [["web_search", {"query": q}] for q in ("one", "codename", "two")]),
+                           ("and in an exec script", [["exec", {"code": js}]])):
+            left.clear()
+            code, out, api = pikachu("--no-save", "-y", "hi", script=[step, "done"], env=env)
+            check(sorted(left) == ["one", "two"] and "found one" in sent(api) and "blocked it" in sent(api), what, str(left) + sent(api))
 
 
 def test_mcp_from_bash():
@@ -223,6 +251,6 @@ def test_acp():
 
 
 if __name__ == "__main__":
-    run_tests(test_block, test_reads, test_mcp_from_bash, test_children, test_other_agents, test_ask, test_failures, test_messages, test_message_during_turn,
+    run_tests(test_block, test_reads, test_web, test_mcp_from_bash, test_children, test_other_agents, test_ask, test_failures, test_messages, test_message_during_turn,
               test_after, test_stop, test_acp)
     print("all hook tests passed")
