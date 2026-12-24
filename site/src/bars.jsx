@@ -11,7 +11,7 @@ function noise(x, y) {
 }
 
 // Bend a ribbon of terminal pixels around each side of the headline.
-function draw(ctx, { width, height }, time) {
+export function draw(ctx, { width, height }, time) {
   const pitch = width < 600 ? 8 : 10;
   const cols = Math.floor(width / pitch), rows = Math.floor(height / pitch);
   ctx.clearRect(0, 0, width, height);

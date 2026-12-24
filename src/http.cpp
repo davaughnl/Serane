@@ -2,11 +2,14 @@
 
 #include <curl/curl.h>
 
+#include "relay.hpp"
+#include "rpc.hpp"
 #include "tls_roots.hpp"
 
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <system_error>
 
 namespace ax {
 
@@ -65,12 +68,95 @@ int progress_cb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
   return c->cancel->load() || (c->cancel_too && c->cancel_too->load()) ? 1 : 0;
 }
 
+// What every request has in common. One made early has to match, or curl won't use its connection for the next.
+void set_common(CURL* curl) {
+  curl_easy_reset(curl);  // keeps the connection cache
+  apply_tls_roots(curl);
+  curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+  curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+  curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_USERAGENT, "pikachu/" PIKACHU_VERSION);
+}
+
+// "https://host:port" of a URL, or "" if it doesn't look like one.
+std::string server_of(const std::string& url) {
+  const size_t scheme = url.find("://");
+  return scheme == std::string::npos ? "" : url.substr(0, url.find_first_of("/?#", scheme + 3));
+}
+
+// curl drops connections that have been idle for longer than about two minutes, and servers may sooner.
+constexpr auto kFresh = std::chrono::seconds(60);
+constexpr long kEarlyTimeoutMs = 10000;
+constexpr auto kHurry = std::chrono::milliseconds(1500);  // how long a request waits for one made early
+
+struct Early {
+  const std::atomic<bool>* hurry;
+  std::chrono::steady_clock::time_point since{};
+};
+
+int early_progress_cb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+  auto* e = static_cast<Early*>(ud);
+  if (!e->hurry->load()) return 0;
+  const auto now = std::chrono::steady_clock::now();
+  if (e->since == std::chrono::steady_clock::time_point{}) e->since = now;
+  return now - e->since > kHurry ? 1 : 0;
+}
+
+size_t ignore_cb(char*, size_t size, size_t nmemb, void*) { return size * nmemb; }
+
 }  // namespace
 
 HttpClient::HttpClient() : curl_(curl_easy_init()) {}
 
 HttpClient::~HttpClient() {
+  begin();
   if (curl_) curl_easy_cleanup(curl_);
+}
+
+void HttpClient::connect_early(const std::string& url) {
+  const std::string server = server_of(url);
+  std::lock_guard<std::mutex> g(mu_);
+  if (!curl_ || server.empty() || busy_ || connecting_) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (server == server_ && now - used_ < kFresh) return;
+  if (early_.joinable()) early_.join();  // it has finished
+  server_ = server;
+  used_ = now;
+  connecting_ = true;
+  hurry_ = false;
+  try {
+    early_ = std::thread([this, server] {
+      block_sigint();
+      Early state{&hurry_};
+      set_common(curl_);
+      curl_easy_setopt(curl_, CURLOPT_URL, (server + "/").c_str());
+      curl_easy_setopt(curl_, CURLOPT_NOBODY, 1L);
+      curl_easy_setopt(curl_, CURLOPT_WRITEFUNCTION, ignore_cb);
+      curl_easy_setopt(curl_, CURLOPT_TIMEOUT_MS, kEarlyTimeoutMs);
+      curl_easy_setopt(curl_, CURLOPT_XFERINFOFUNCTION, early_progress_cb);
+      curl_easy_setopt(curl_, CURLOPT_XFERINFODATA, &state);
+      curl_easy_perform(curl_);  // if it fails, the request that follows connects itself, and says why
+      connecting_ = false;
+    });
+  } catch (const std::system_error&) {
+    connecting_ = false;
+  }
+}
+
+void HttpClient::begin() {
+  {
+    std::lock_guard<std::mutex> g(mu_);
+    busy_ = true;
+  }
+  hurry_ = true;
+  if (early_.joinable()) early_.join();
+}
+
+void HttpClient::end() {
+  std::lock_guard<std::mutex> g(mu_);
+  busy_ = false;
+  used_ = std::chrono::steady_clock::now();
 }
 
 HttpResult HttpClient::post_stream(const std::string& url, const std::vector<std::string>& headers,
@@ -102,12 +188,17 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
     res.error = "curl_easy_init failed";
     return res;
   }
-  curl_easy_reset(curl_);  // keeps the connection cache
-  apply_tls_roots(curl_);
+  begin();
+  set_common(curl_);
 
   curl_slist* hl = nullptr;
   for (const auto& h : headers) hl = curl_slist_append(hl, h.c_str());
   hl = curl_slist_append(hl, "Expect:");  // skip the 100-continue round trip
+
+  if (relayed() && url.starts_with(kRelayOrigin)) {
+    curl_easy_setopt(curl_, CURLOPT_UNIX_SOCKET_PATH, relay_socket().c_str());
+    curl_easy_setopt(curl_, CURLOPT_PROXY, "");  // the server's own proxy has no part in this
+  }
 
   Ctx ctx{curl_, &on_data, &cancel, cancel_too, &res};
   curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
@@ -121,7 +212,6 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
   curl_easy_setopt(curl_, CURLOPT_WRITEDATA, &ctx);
   curl_easy_setopt(curl_, CURLOPT_HEADERFUNCTION, header_cb);
   curl_easy_setopt(curl_, CURLOPT_HEADERDATA, &ctx);
-  curl_easy_setopt(curl_, CURLOPT_NOPROGRESS, 0L);
   curl_easy_setopt(curl_, CURLOPT_XFERINFOFUNCTION, progress_cb);
   curl_easy_setopt(curl_, CURLOPT_XFERINFODATA, &ctx);
   curl_easy_setopt(curl_, CURLOPT_CONNECTTIMEOUT, 30L);
@@ -132,10 +222,6 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
     curl_easy_setopt(curl_, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl_, CURLOPT_LOW_SPEED_TIME, 300L);
   }
-  curl_easy_setopt(curl_, CURLOPT_TCP_KEEPALIVE, 1L);
-  curl_easy_setopt(curl_, CURLOPT_TCP_NODELAY, 1L);
-  curl_easy_setopt(curl_, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(curl_, CURLOPT_USERAGENT, "pikachu/" PIKACHU_VERSION);
 
   CURLcode rc = curl_easy_perform(curl_);
   long status = 0;
@@ -147,6 +233,11 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
     res.error = curl_easy_strerror(rc);
   }
   curl_slist_free_all(hl);
+  {
+    std::lock_guard<std::mutex> g(mu_);
+    server_ = rc == CURLE_OK ? server_of(url) : "";  // after a failure, connect again
+  }
+  end();
   return res;
 }
 

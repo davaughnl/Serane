@@ -12,7 +12,7 @@ Pikachu itself is under the [Apache License, Version 2.0](LICENSE). The binary a
 | mimalloc 3.7.2 | the memory allocator of the static Linux build, compiled in | MIT | https://github.com/microsoft/mimalloc |
 | musl, LLVM libc++ | the C and C++ libraries of the static Linux build, from Zig | MIT; Apache-2.0 with LLVM exception | https://musl.libc.org, https://libcxx.llvm.org |
 | zlib | used by AXTUI, linked from the system | zlib | https://zlib.net |
-| playwright-core 1.66.0 | optional browser control (`automation/`), installed with npm, not part of the binary | Apache-2.0 | https://github.com/microsoft/playwright |
+| playwright-core 1.66.0 | optional browser control (`automation/`), downloaded when first used, not part of the binary | Apache-2.0 | https://github.com/microsoft/playwright |
 
 QuickJS's notice: Copyright (c) 2017-2026 Fabrice Bellard, Copyright (c) 2017-2024 Charlie Gordon,
 Copyright (c) 2023-2026 Ben Noordhuis, Copyright (c) 2023-2026 Saúl Ibarra Corretgé. Licensed under the MIT

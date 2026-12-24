@@ -17,7 +17,6 @@
 #include "history.hpp"
 #include "mcp.hpp"
 #include "model_list.hpp"
-#include "panes.hpp"
 #include "session.hpp"
 #include "session_status.hpp"
 #include "term_ui.hpp"
@@ -46,6 +45,8 @@ struct CommandInfo {
 // The commands a session runs. They wait until the turn ends if they're queued.
 const std::vector<CommandInfo>& session_commands();
 bool is_command(const std::string& text);
+// Adds one, such as a plugin's. Only before the session starts: other threads read the list.
+void add_session_command(CommandInfo command);
 
 class Repl {
  public:
@@ -61,13 +62,11 @@ class Repl {
   bool may_pick = true;
   // Present choices without blocking the agent thread. The frontend submits the selected command.
   std::function<void(Choices)> present_choices;
-  // For commands that ask as they go, such as /model and /login. Null if nobody can be asked.
+  // For commands that ask as they go, such as /model, /login and /team. Null if nobody can be asked.
   Dialog* dialog = nullptr;
 
   // What the terminal is told about this session.
   SessionStatus& status() { return status_; }
-  // What the user has open beside the conversation.
-  SessionPanes& panes() { return panes_; }
   // Lets the terminal bring this session back, by running `program` with the open conversation.
   void allow_resume(std::string program);
   // Agent::run_user_turn() and run_woken_turn(), with the terminal told.
@@ -80,6 +79,8 @@ class Repl {
   bool attach(const Reference& ref, std::string& error);
   // A message that came with a command, to run as the next prompt ("" if none). Takes it.
   std::string take_message() { return std::exchange(message_, {}); }
+  // Before the session starts: its first prompt.
+  void set_message(std::string message) { message_ = std::move(message); }
   // The command that has to come before the first message because no model is chosen: /login, /model, or "" if one is.
   std::string setup_command() const;
   // The models of every connected provider, or null if the user stopped it. Kept for a few minutes.
@@ -99,8 +100,6 @@ class Repl {
   bool history_command(const std::string& input);
   bool settings_command(const std::string& input);
   bool model_command(const std::string& input);
-  bool process_command(const std::string& input);
-  bool diff_command(const std::string& input);
   void switch_model(const std::string& provider, const std::string& model);
   // Carries what the user has set up over to a new agent, and the conversation too if it is handed off.
   void replace_agent(const Config& next, const Handoff* handoff = nullptr);
@@ -120,7 +119,6 @@ class Repl {
   std::chrono::steady_clock::time_point listed_at_;
   std::string message_;  // see take_message()
   SessionStatus status_;
-  SessionPanes panes_;
 };
 
 // The text interface: reads prompts and commands from the terminal until the user quits.

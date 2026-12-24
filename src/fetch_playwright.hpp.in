@@ -1,0 +1,6 @@
+// Generated from packaging/fetch-playwright.sh by CMake.
+#pragma once
+
+namespace ax {
+inline constexpr char kFetchPlaywright[] = R"FETCH(@PIKACHU_FETCH_PLAYWRIGHT@)FETCH";
+}

@@ -343,16 +343,41 @@ void Agent::change(size_t at, size_t remove, Array add, Object more) {
   messages_.insert(next, std::make_move_iterator(items.begin()), std::make_move_iterator(items.end()));
 }
 
+Undo::Mark Agent::undo_mark(const std::string& what) const {
+  return what.empty() ? Undo::Mark{"", "", "changes pikachu didn't make"} : Undo::Mark{turn_id_, turn_title_, what};
+}
+
+void Agent::saved_files(const SaveResult& r) {
+  changed_.insert(r.changed.begin(), r.changed.end());
+  if (!r.ok && r.error != undo_problem_)
+    fe_->notice(Frontend::Level::Warn, "file changes can't be undone from here on: " + visible(r.error));
+  undo_problem_ = r.ok ? "" : r.error;
+}
+
 void Agent::save_files(const std::string& what, const std::atomic<bool>* cancel) {
   if (!cfg_.undo) return;
+  finish_saving();
   if (undo_.is_first()) fe_->notice(Frontend::Level::Info, "saving a first copy of this project's files, so changes can be undone");
-  const Undo::Mark mark = what.empty() ? Undo::Mark{"", "", "changes pikachu didn't make"} : Undo::Mark{turn_id_, turn_title_, what};
-  std::string error;
-  const bool ok = undo_.save(mark, error, cancel, what.empty() ? nullptr : &changed_);
-  if (!ok && cancel && cancel->load()) return;
-  if (!ok && error != undo_problem_)
-    fe_->notice(Frontend::Level::Warn, "file changes can't be undone from here on: " + visible(error));
-  undo_problem_ = ok ? "" : error;
+  SaveResult r;
+  r.ok = undo_.save(undo_mark(what), r.error, cancel, what.empty() ? nullptr : &r.changed);
+  if (!r.ok && cancel && cancel->load()) return;
+  saved_files(r);
+}
+
+void Agent::save_files_soon(const std::string& what) {
+  if (!cfg_.undo) return;
+  finish_saving();
+  undo_queue_.start(undo_mark(what));
+}
+
+void Agent::finish_saving() {
+  if (auto r = undo_queue_.wait()) saved_files(*r);
+}
+
+void Agent::expect_prompt() {
+  // Without TLS there is little to wait for. A WebSocket is another connection, and is opened with the request.
+  if (cfg_.base_url.rfind("https://", 0) != 0 || (cfg_.websocket && cfg_.api == Api::OpenAIResponses)) return;
+  http_.connect_early(cfg_.base_url);
 }
 
 bool Agent::send_now() const {
@@ -361,11 +386,18 @@ bool Agent::send_now() const {
 }
 
 bool Agent::add_messages(const std::string& note) {
-  const std::vector<std::string> texts = fe_->take_messages();
+  std::vector<std::string> texts = fe_->take_messages();
   if (texts.empty()) return false;
   Array content;
   if (!note.empty()) content.push_back(Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, note)}}));
-  for (const std::string& text : texts) content.push_back(Value(Object{{"type", "text"}, {"text", text}}));
+  std::string hook_notes;
+  std::erase_if(texts, [&](const std::string& text) { return !accept_message(text, hook_notes); });
+  if (texts.empty()) return false;
+  if (!hook_notes.empty()) content.push_back(Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, hook_notes)}}));
+  for (const std::string& text : texts) {
+    trust_links(text);
+    content.push_back(Value(Object{{"type", "text"}, {"text", text}}));
+  }
   Value message(Object{{"role", "user"}, {"content", Value(std::move(content))}});
   mark_effort(message);
   change(messages_.size(), 0, {std::move(message)}, {{"kind", "message"}});
@@ -374,6 +406,7 @@ bool Agent::add_messages(const std::string& note) {
 
 void Agent::clear() {
   stop_warming();
+  finish_saving();
   automation_.clear();
   base_effort_.clear();
   log_.reset();  // it can still be resumed; the next prompt starts another
@@ -393,6 +426,7 @@ void Agent::clear() {
   tool_attempts_ = tool_executions_ = parallel_reads_ = tool_ms_ = 0;
   feedback_pending_ = false;
   instructions_.reset();
+  plugins_due_ = true;
   known_mcp_ = {};
   if (const size_t n = processes_.stop_all())
     fe_->notice(Frontend::Level::Info, "stopped " + std::to_string(n) + (n == 1 ? " process" : " processes"));
@@ -438,6 +472,7 @@ size_t Agent::unaccepted() const {
 void Agent::forget_context() {
   known_mcp_ = {};
   instructions_.reset();
+  plugins_due_ = true;
   processes_.forget();
   feedback_.forget_content();
   feedback_pending_ = true;
@@ -460,6 +495,7 @@ void Agent::undo_turn(std::string undone) {
   processes_.forget();
   feedback_.forget_content();
   instructions_ = turn_.instructions;
+  plugins_due_ = turn_.plugins_due;
   known_mcp_ = turn_.known_mcp;
 }
 

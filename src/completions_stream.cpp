@@ -91,6 +91,7 @@ void StreamAccumulator::handle_completions(const Value& event) {
       if (const auto& name = call["function"]["name"].as_str(); !name.empty() && name != block["name"].as_str())
         block.set("name", block["name"].as_str() + name);
       partial_json_[index] += call["function"]["arguments"].as_str();
+      tool_input(index, block["name"].as_str(), false, call["function"]["arguments"].as_str());
     }
     const std::string& finish = choice["finish_reason"].as_str();
     if (!finish.empty()) {

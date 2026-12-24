@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "agent.hpp"
+#include "term_markdown.hpp"
 
 namespace ax {
 
@@ -18,6 +19,8 @@ class SessionStatus;
 namespace ansi {
 constexpr const char* dim = "\x1b[2m";
 constexpr const char* bold = "\x1b[1m";
+constexpr const char* italic = "\x1b[3m";
+constexpr const char* underline = "\x1b[4m";
 constexpr const char* reset = "\x1b[0m";
 constexpr const char* cyan = "\x1b[36m";
 constexpr const char* red = "\x1b[31m";
@@ -63,7 +66,7 @@ class Term {
   void styled(const char* code, std::string_view s);
   // First few lines of `text`, indented under a tool call.
   void preview(const std::string& text, bool error, int max_lines = 4);
-  // A reply from the model, in markdown: printed as it is, or drawn as markdown by an interface with a sink.
+  // A whole reply from the model, in markdown: drawn as that, or without colour printed as it is.
   void reply(std::string_view text);
   void prompt(const std::string& text);  // a message from the user that the terminal didn't echo
   bool color() const { return color_; }
@@ -88,11 +91,13 @@ class Term {
 
 class TerminalFrontend : public Frontend {
  public:
-  TerminalFrontend(Term& term, bool show_thinking) : t_(term), show_thinking_(show_thinking) {}
+  TerminalFrontend(Term& term, bool show_thinking);
 
   void block_start(const std::string& type) override;
   void text_delta(std::string_view text) override;
   void thinking_delta(std::string_view text) override;
+  void tool_writing(const Writing& progress) override;
+  void tool_output(const std::string& id, std::string_view text) override;
   void block_stop(const json::Value& block) override;
   void reply_discarded() override;
   void tool_start(const std::string& id, const std::string& name, const json::Value& input) override;
@@ -111,9 +116,14 @@ class TerminalFrontend : public Frontend {
   void set_status(SessionStatus* status) { status_ = status; }
   void task_start(const std::string& id, const std::string& title) override;
   void task_end(const std::string& id) override;
+  void turn_started() { asked_ = std::chrono::steady_clock::now(); }  // by the user
 
  private:
   void end_thinking();
+  void end_reply();
+  void notify(const std::string& what);  // if the user has had time to look elsewhere
+  TermMarkdown markdown_;
+  std::chrono::steady_clock::time_point asked_ = std::chrono::steady_clock::now();  // when the user last did something
   Composer* composer_ = nullptr;
   SessionStatus* status_ = nullptr;
   Term& t_;

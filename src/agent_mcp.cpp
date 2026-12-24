@@ -20,6 +20,7 @@
 #include <thread>
 
 #include "calls.hpp"
+#include "hooks.hpp"
 #include "fold.hpp"
 #include "mcp.hpp"
 #include "mcp_catalog.hpp"
@@ -123,6 +124,8 @@ bool Agent::prepare_tools() {
     if (!prepare_automation(tools_.items_mut())) return false;
   } else {
     Array defs = tool_definitions().items();
+    if (cfg_.web)
+      for (Value& t : web_tool_definitions()) defs.push_back(std::move(t));
     if (cfg_.policy)  // a child agent: only what its role allows
       defs.erase(std::remove_if(defs.begin(), defs.end(), [&](const Value& t) { return !cfg_.policy->tools.count(t["name"].as_str()); }),
                  defs.end());
@@ -234,10 +237,15 @@ Value Agent::call_from_command(const Value& call) {
     fe_->tool_end(id, name, input, shown);
   };
   const auto traits = classify(name, input);
-  if (traits.approval) {
+  std::string ask;
+  if (const std::string no = check_call(name, input, ask); !no.empty()) {
+    end("Not run: " + no, true);
+    return refuse(no);
+  }
+  if (traits.approval || !ask.empty()) {
     std::string feedback;
-    const Frontend::Approval a = fe_->approve(id, name, input, "called by: " + calls.command, feedback);
-    if (a == Frontend::Approval::AllowAlways)
+    const Frontend::Approval a = fe_->approve(id, name, input, "called by: " + calls.command + (ask.empty() ? "" : "\n" + ask), feedback);
+    if (a == Frontend::Approval::AllowAlways && ask.empty())
       if (std::string key = always_key(name, input, cfg_.cwd); !key.empty()) always_allow_.insert(key);
     if (a == Frontend::Approval::Deny && !cancel_->load()) {
       const std::string why = feedback.empty() ? "the user denied it" : "the user denied it and said: " + feedback;
@@ -257,6 +265,7 @@ Value Agent::call_from_command(const Value& call) {
   Value result;
   const ToolResult res = mcp_->call(name, input, *cancel_, &result);
   const bool failed = res.is_error || !result.is_object();
+  if (const std::string notes = notes_on_call(name, input, res); !notes.empty()) calls.notes += (calls.notes.empty() ? "" : "\n") + notes;
   if (may_change) {
     const std::string what = name + " " + tool_summary(name, input);
     save_files(what, nullptr);
@@ -297,6 +306,7 @@ std::string Agent::report_calls() {
     text += std::string(text.empty() ? "" : "\n") + "MCP calls by this command that weren't run:";
     for (const std::string& why : calls.not_run) text += "\n- " + why;
   }
+  if (!calls.notes.empty()) text += (text.empty() ? "" : "\n") + calls.notes;
   text = tagged(kNoteTag, text);
 
   std::string definitions, left;

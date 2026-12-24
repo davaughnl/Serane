@@ -2,56 +2,75 @@
 
 # PIKACHU
 
-**A small coding agent with a lot going on.**
+**The coding agent that fits in 2.4 MB.**
 
-Built in C++20 · Runs in your terminal · Speaks MCP and ACP
+Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
-[Get started](#quick-start) &nbsp;·&nbsp; [Features](#what-it-does) &nbsp;·&nbsp; [Providers](#providers) &nbsp;·&nbsp; [Build](#build) &nbsp;·&nbsp; [Node.js SDK](sdk/README.md)
+[Website](https://pikachu.sh) &nbsp;·&nbsp; [Quick start](#quick-start) &nbsp;·&nbsp; [Features](#what-it-does) &nbsp;·&nbsp; [Providers](#providers) &nbsp;·&nbsp; [Benchmarks](benchmarks/README.md)
 
 </div>
 
+```sh
+brew install govijr/tap/pikachu
+```
+
 ![Pikachu's pixel interface alongside a conversation list and code changes](docs/pikachu-screenshot.png)
 
-Pikachu is a coding agent for your terminal. Give it a task, let it explore and change your project, and follow along as it works. Use its built-in agent with your choice of model provider, or bring an existing agent through ACP.
+| | Pikachu | Claude Code | Codex |
+|---|---|---|---|
+| Binary on disk | **2.4 MB** | 310 MB | 294 MB |
+| Memory at idle | **11 MB** | 149 MB | 77 MB |
+| First screen output | **8 ms** | 60 ms | 333 ms |
+
+<sub>Pikachu built from source on December 24, 2026 (after 0.2.5), Claude Code 2.1.340 and Codex 0.178.0 on an Apple M4 Pro. [How it was measured](benchmarks/launch-numbers.md)</sub>
+
+Pikachu is a coding agent for your terminal, written in C++20. Use an API key, your ChatGPT plan or a local model, or have it drive Claude Code, Codex and other agents over ACP.
 
 ## What it does
 
 - **Works in your codebase.** Reads, searches, edits, runs commands and reports what changed, with checks after edits.
 - **Keeps you in control.** Approval modes let you choose what runs automatically; snapshots give you undo and restore for project files.
 - **Feels at home in the terminal.** A pixel interface in supported terminals, a text interface everywhere else, and messages you can queue while it works.
+- **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
+- **Fixes servers.** `pikachu ssh user@server "why is nginx down?"` works there for one session, then removes itself. Your keys stay on your computer.
 - **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Pikachu itself as an ACP agent.
-- **Stays small.** The local Apple Silicon release build measures about 4.1 MB stripped, including the pixel interface and QuickJS. See [numbers](#numbers-apple-silicon-release-build) for details.
+- **Stays small.** Packaged for Apple Silicon, it is 2.4 MB, including the pixel interface and QuickJS. See [numbers](#numbers-apple-silicon-release-build) for details.
 
 ## Quick start
 
-Build on macOS or Linux with CMake 3.20+, a C++20 compiler and libcurl. The default build fetches QuickJS; see [Build](#build) for pixel UI, installation and Linux options.
+Install with Homebrew:
 
 ```sh
-git clone https://github.com/govijr/Pikachu.git
-cd Pikachu
-cmake -S . -B build
-cmake --build build -j
+brew install govijr/tap/pikachu
 ```
+
+Or with the install script, on macOS 13 or later and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/govijr/Pikachu/master/install.sh | sh
+```
+
+To build it yourself, see [Build](#build).
 
 Start a session, and connect a provider in it: sign in with ChatGPT or paste an API key.
 
 ```sh
-./build/pikachu
+pikachu
 ```
 
 Or from the command line:
 
 ```sh
 # Sign in with ChatGPT, then start an interactive session
-./build/pikachu login
-./build/pikachu -p chatgpt
+pikachu login
+pikachu -p chatgpt
 
 # Or use an API key for a one-shot task
 export OPENAI_API_KEY="your-api-key"
-./build/pikachu -p openai "Explain this project and suggest a first improvement"
+pikachu -p openai "Explain this project and suggest a first improvement"
 ```
 
-Install to `~/.local/bin` with `cmake --install build --prefix ~/.local --strip` and make sure that directory is on your `PATH`. For other providers and authentication options, see [Providers](#providers).
+For other providers and authentication options, see [Providers](#providers).
 
 ## Explore
 
@@ -184,6 +203,7 @@ How much runs without asking is the approval mode: `--approvals <mode>`, `$PIKAC
 | Mode | Runs without asking |
 |------|---------------------|
 | `ask` | reading this folder, and read-only commands in it |
+| `read` | also reading outside it, except secrets, hidden files in your home folder and `~/Library`. `pikachu ssh` starts in this mode |
 | `auto` (default) | also changes that `/undo` puts back: edits to ordinary files here; `rm`, `mv`, `cp`, `chmod`, `sed -i` and `tee` on them; output redirected to them or to `/tmp`; local git commands (`add`, `commit`, `checkout`, `stash`, `reset`, ...); builds, tests and the folder's own scripts (`make`, `cmake --build`, `ctest`, `cargo test`, `npm test`, `pytest`, `./build/x`, ...), with `cd` into subfolders and plain `NAME=value` variables. Every path must stay in the folder. Also reads outside it, except secrets, hidden files in your home folder and `~/Library` |
 | `yolo` (`-y`) | everything |
 
@@ -294,6 +314,16 @@ report its background, set it explicitly, for example `PIKACHU_BACKGROUND=fff8ee
 | Enter while it works; ↑ | queue a message for the model; take queued ones back |
 | Esc or Ctrl-C; Ctrl-D | stop; quit |
 
+While it works, the interface shows what it's doing: the end of its thinking, the file being written and how far it has
+got, and the last lines a running command has printed. Each turn ends with its time, requests, tokens and, for models with
+a known price, its cost (not with a ChatGPT plan, where requests aren't paid for one by one). `--no-thinking` hides the
+thinking, and stops asking OpenAI for summaries of it. OpenAI may refuse those to an organization it hasn't verified;
+pikachu then says so and carries on without them.
+
+When a turn ends or needs your approval while you're in another window, pikachu sends a desktop notification, in terminals
+that show them, or rings the bell. `PIKACHU_NOTIFY=bell` always rings it, and `PIKACHU_NOTIFY=off` does neither. In terminals
+that don't say which window you're in, and in the text interface, it notifies after 10 seconds without you.
+
 Approvals are answered in the prompt: `y`, `a` (always) or `n`, then Enter, or type what to do instead. Keys pressed in
 the half second after a question appears don't answer it. `/restore <id>` doesn't ask again, as typing the id confirms
 it. `/resume` lists conversations, and `/resume <number>` continues one.
@@ -309,9 +339,7 @@ It also tells Rex how to continue the open conversation (OSC 7577), so Rex can b
 not after you quit. Rex only does that for programs you trust: add the rule in [docs/rex.md](docs/rex.md) to your Rex
 configuration. A conversation started with `--yolo` comes back in `auto` mode.
 
-Two commands open panes, and nothing else does. `/ps open [id]` shows a process's output below the conversation as it grows
-(`/ps close [id]` closes it, and the process goes on), and `/diff` shows what changed since the last commit on the right.
-pikachu closes its panes when it exits. None of this works inside tmux or screen.
+Neither works inside tmux or screen.
 
 ### Messages while pikachu works
 
@@ -408,7 +436,7 @@ patch, every file it names must be one). Files outside it
   `~/.cargo/registry/src`, `~/.rustup/toolchains` and `~/go/pkg/mod` doesn't, except for such files. Commands aren't sandboxed:
   a recursive search can still show a secret file it wasn't given by name.
 - Commands, MCP servers and syntax checks don't get the providers' API keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
-  `OPENAI_API_KEY`, `AI_GATEWAY_API_KEY`, `XAI_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, and
+  `OPENAI_API_KEY`, `AI_GATEWAY_API_KEY`, `XAI_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `EXA_API_KEY`, and
   credential variables named by custom providers). To pass some on, for example for tests that
   need one, name them before starting pikachu: `PIKACHU_PASS_KEYS=OPENAI_API_KEY,XAI_API_KEY`. To give one to a single MCP server,
   set it in that server's `env`. Agents run with `pikachu -a` still get them all. This prevents accidental leaks, but doesn't
@@ -493,10 +521,52 @@ patch, every file it names must be one). Files outside it
 `pikachu "prompt"` exits 0 only if the turn finished, 130 if interrupted, and 1 otherwise (API error, refusal, denied
 tool call, a limit, or a reply that was cut off). `--max-turns <n>` stops after n model requests.
 
+### Web search
+
+The model can search the web with `web_search` and read public pages with `web_fetch`. Both use [Exa](https://exa.ai), and
+work without an account up to Exa's limit for that. To go beyond it, add an Exa API key with `/login exa` or `EXA_API_KEY`.
+
+- **What leaves your computer:** the search queries, what the model wants from the results, and the addresses it reads go to
+  Exa, not your files. The model is told to keep secrets and private code out of them.
+- **What asks first:** in `auto` mode searches run by themselves, and so does reading an address that you wrote or that came up
+  in earlier results. Any other address asks, as a page could try to have the model send something private in one. `ask` asks
+  for every call.
+- Local and private addresses, such as `localhost`, are refused.
+- `--no-web` or `PIKACHU_WEB=off` turns both tools off. New conversations have them; ones saved before keep the tools they had.
+- Child agents in team mode get them only if their role lists them in `tools`.
+
+### Servers over SSH
+
+```sh
+pikachu ssh user@server "why is nginx down?"
+```
+
+This runs Pikachu on a Linux server (x86_64 or arm64) for one session. Nothing has to be installed there, and the server
+needs no internet access. The host is whatever `ssh` takes, including names from `~/.ssh/config`.
+
+1. Your own `ssh` makes one connection, so you sign in once.
+2. A static Linux Pikachu is copied to a temporary folder there. The first time, it is downloaded from this version's
+   release to `~/.pikachu/remote`, and its checksum is checked.
+3. You work with it in your terminal. It reads logs and configuration without asking, and asks before any change (`--approvals`
+   or `-y` for something else). The session stays open after the first answer.
+4. When you quit, the folder is deleted. If the connection drops, the server deletes it by itself.
+
+**Your keys stay on your computer.** The Pikachu on the server sends its model requests back through the SSH connection. Your
+computer adds the key and passes them on, only to the model provider you started with, its model list, and web search. What the
+model reads on the server still goes to that provider. Someone who controls the server can't read your key, but can use the
+connection to make model requests while the session is open, so it passes on at most 500 (`--max-requests`).
+
+- `--dir <folder>` chooses where to work, `-p`, `-m` and `-e` the model, and `-i`, `-J`, `-o` and `--port` go to `ssh`.
+- Commands can't be given a password, so use a user that is root or may use `sudo -n`, or run the last step yourself.
+- The conversation isn't kept, and `/undo` isn't available. Pikachu is told to copy a configuration file before editing it.
+- The server's sshd must allow Unix socket forwarding (`AllowStreamLocalForwarding`, which is on by default).
+- Without a terminal, the prompt runs once, and anything that needs approval is refused.
+
 ### Browser and computer use
 
 Start a new chat with `pikachu --browser` for isolated Chrome or `pikachu --computer-use` for macOS apps.
 Both flags can be combined. Each operation asks for approval in normal modes.
+Browser control needs Node.js 20+ and Chrome; the first use downloads Playwright (about 3 MB) from pikachu's release.
 [Setup, scope limits and examples](docs/automation.md) cover the optional dependencies and privacy settings.
 
 ### MCP servers
@@ -533,11 +603,29 @@ action returns the full definition of a named tool, including definitions too la
 
 The same servers are passed to ACP agents in `pikachu -a` mode.
 
+### Plugins
+
+A plugin is a folder with skills, slash commands, MCP servers and hooks, which can stop a tool call or a message. Its code runs in its own processes, never inside pikachu.
+
+```sh
+pikachu plugin add https://github.com/you/my-plugin#v1   # or a folder; asks first
+pikachu plugin list
+pikachu plugin remove my-plugin
+```
+
+A project's own plugins, in `.pikachu/plugins`, need your approval, and need it again whenever they change. See
+[docs/plugins.md](docs/plugins.md) to write one.
+
 ### Team mode
 
 Off by default. With `--team` (or `PIKACHU_TEAM=on`, or `"enabled": true` in a `team.json`), the model becomes an
 orchestrator: it can split work into tasks and run them in parallel child agents, each in a role whose provider, model
 and tools you choose. `--no-team` and `PIKACHU_TEAM=off` win over the files.
+
+**`/team` sets it up** in an interactive session. Add a teammate from the list (reviewer, researcher, tester, frontend, writer) or
+describe your own, then choose what it runs on: an agent you have installed, or any model of a connected provider. Choose
+a teammate to change or remove it. Adding one turns team mode on. It applies from the next conversation, and is saved in
+`~/.pikachu/team.json`, which you can also edit yourself:
 
 There are two built-in roles. `orchestrator` is the main session: it plans, delegates, reviews what the children did,
 runs builds and tests, and reports to you. `worker` implements one task, and by default uses the orchestrator's model.
@@ -557,6 +645,24 @@ per folder, like `.mcp.json`). A project role replaces a user role of the same n
 }
 ```
 
+A role can also run in another agent you have installed and signed in to, such as Claude Code, Codex, Grok or OpenCode,
+so one team can mix subscriptions and API providers:
+
+```json
+{
+  "enabled": true,
+  "roles": {
+    "worker":   {"agent": "claude", "model": "opus"},
+    "fixer":    {"description": "Small, well-defined fixes.", "agent": "grok", "edits": true},
+    "reviewer": {"description": "Reviews a finished change for bugs.", "agent": "codex"}
+  }
+}
+```
+
+`agent` is an id from `pikachu agents`; `pikachu team` lists the ones that are ready here. `edits` says whether the role may
+change files (default: only `worker`). `model` and `effort` are the agent's own names for them. You can also just ask, as in
+"have grok review this": the model can pick an agent for one task.
+
 The model IDs are examples. A role takes `description` (required for your own roles), `provider`, `model`, `effort`,
 `tools` (from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`; default `read_file`), `instructions` or
 `instructionsFile`, and `maxTurns` (default 40). The orchestrator takes only `provider`, `model` and `effort`, and only
@@ -567,6 +673,10 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
   anything else, even with `-y`. Children's shell commands may only read: the orchestrator builds and tests afterwards.
 - Children start with a fresh context: the task's brief, the group's contract and their role's instructions. They
   never get `task`, `process`, `wake` or MCP tools.
+- Another agent works in a private copy of your git repository, with your uncommitted changes but without ignored files such
+  as `.env` and `node_modules`. It can build and test there. Only changes to the task's files are brought back, under your
+  approval mode, and never over a file that changed meanwhile. The copy is deleted afterwards. This keeps changes apart but
+  isn't a sandbox: the agent runs with its own settings, and decides itself what to ask about.
 - Their approvals are asked one at a time and name the task, role and model. Ctrl-C stops the whole group.
 - `task` waits for the whole group, then returns each child's report (at most 6000 bytes each). `/undo` undoes
   everything the group changed, and the orchestrator gets the usual change notes.
@@ -589,9 +699,9 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 
 ## Numbers (Apple Silicon, release build)
 
-The local macOS release binary with the pixel interface and QuickJS enabled measured **4,103,760 bytes (about 4.1 MB) stripped** on December 18, 2026. Size varies with build options and toolchain.
+Built from source on December 24, 2026 (after 0.2.5, with plugins and `pikachu ssh`) and packaged like a release, the macOS arm64 binary, with the pixel interface and QuickJS, is **2.4 MB** on disk and a 1.43 MB download. On an Apple M4 Pro it used 11.3 MB of memory (RSS) in an idle interactive session and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
 
-The [launch benchmark](benchmarks/launch-numbers.md) records an earlier build on an Apple M4 Pro: 3.75 ms median for `--version` over 200 runs and 8.8 MB RSS for an idle interactive session. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
+The [launch benchmark](benchmarks/launch-numbers.md) has the method and the comparison with other agents. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
 
 The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS and the pixel interface are included by default when available; both can be disabled at build time.
 
@@ -610,15 +720,19 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/connect.cpp`, `src/credentials.cpp` | `/login` and `/logout`, and the API keys they save |
 | `src/model_list.cpp`, `src/repl_models.cpp` | `/model`: every connected provider's models, and switching between them |
 | `src/dialog.hpp` | Questions a command asks as it goes, answered in either interface (`src/ui/view_dialog.cpp` draws them) |
-| `src/panes.cpp`, `src/follow_log.cpp`, `src/repl_panes.cpp` | Panes beside the conversation (Rex), and what runs in them |
+| `src/team_dialog.cpp`, `src/team_file.cpp` | `/team`: setting up the team, and saving it in `team.json` |
 | `src/chatgpt.cpp` | Sign in with ChatGPT: PKCE, ID token checks, saved session and refresh |
 | `src/agent.cpp` | Agent loop, retries with backoff, approvals, Ctrl-C handling, usage line |
+| `src/agent_task.cpp` | Team mode: a task done by another ACP agent, in a private copy (`project_copy.cpp`) |
 | `src/roles.cpp` | Team mode: built-in roles, `team.json`, and the configuration each child runs with |
 | `src/task_group.cpp` | The `task` tool: checks a group, runs child agents in parallel, enforces their limits |
 | `src/feedback.cpp` | Syntax checks after edits, workspace change reports, stale-read notes, the `write_file` guard |
 | `src/instructions.cpp` | Finds and loads `AGENTS.md` files |
 | `src/login_env.cpp` | Loads the login shell's environment for `pikachu acp` |
 | `src/process.cpp` | `bash` and `process`: long-running commands, terminals, saved output |
+| `src/ssh.cpp`, `src/ssh_scripts.cpp` | `pikachu ssh`: the connection, and the scripts that run on the server |
+| `src/relay.cpp` | Passes on a server's model requests, adding the credentials here |
+| `src/web.cpp` | `web_search` and `web_fetch`, and the search service behind them |
 | `src/tools.cpp`, `src/discovery.cpp` | Local tools, workspace search, outlines and symbol reads |
 | `src/patch.cpp` | `apply_patch`: parses Codex-format patches, finds their lines, applies all files or none |
 | `src/script.cpp`, `src/agent_exec.cpp` | `exec`: the QuickJS sandbox, and running each call a script makes as a normal tool call |
@@ -626,13 +740,17 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/rpc.cpp` | Child processes + newline-delimited JSON-RPC peer (shared by MCP and ACP) |
 | `src/mcp_catalog.cpp` | What the model is told about MCP tools: the list, search and definitions |
 | `src/mcp.cpp` | MCP client: config, stdio + Streamable HTTP, dual-version lifecycle, tool bridging |
+| `src/plugins.cpp`, `src/plugin_prompts.cpp`, `src/plugin_cli.cpp` | Plugins: loading and approving them, skills and commands, `pikachu plugin` |
+| `src/hooks.cpp`, `src/agent_hooks.cpp` | Plugins' hooks: asking their servers, and what the agent does with the answers |
 | `src/acp_agent.cpp` | `pikachu acp`: ACP agent (sessions, streaming updates, permissions, modes, config options) |
 | `src/acp_client.cpp` | `pikachu -a`: ACP client (launchers, auth, permissions, fs, plans, usage) |
-| `src/term_ui.cpp` | Terminal frontend |
+| `src/term_ui.cpp`, `src/term_markdown.cpp` | Terminal frontend, and markdown drawn as it arrives |
+| `src/writing_progress.cpp`, `src/turn_summary.cpp`, `src/notify.cpp` | Progress of a file being written, a turn's summary line, notifications |
 | `src/repl.cpp` | An interactive session: its commands and switching conversations, shared by both interfaces |
 | `src/update.cpp` | Looks for a newer release, and installs it with the built-in `install.sh` or Homebrew |
 | `src/ui/` | The pixel interface: the view, the traced PIKACHU wordmark, and the bridge that runs the agent on its own thread |
-| `src/undo.cpp` | Saves the project's files around changes, and puts them back |
+| `src/undo.cpp`, `src/undo_queue.cpp` | Saves the project's files around changes (after one, in the background), and puts them back |
+| `src/browser_helper.cpp` | Finds Playwright for browser control, or downloads it once |
 | `src/composer.cpp` | The message box: queueing messages, or sending them at once, while pikachu works |
 
 Claude API defaults: `claude-opus-5-5`, adaptive thinking (summaries shown dimmed), effort `high`,
@@ -640,9 +758,11 @@ streaming with `eager_input_streaming` tools, automatic prompt caching, server-s
 
 ## Build
 
-For optional browser control, run `npm ci --prefix automation --ignore-scripts` before configuring CMake.
+For browser control in a build from source, run `npm ci --prefix automation --ignore-scripts` before configuring CMake.
 
 ```
+git clone https://github.com/govijr/Pikachu.git
+cd Pikachu
 cmake -S . -B build && cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```

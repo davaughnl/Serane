@@ -4,6 +4,7 @@
 
 #include "agent.hpp"
 #include "agent_internal.hpp"
+#include "hooks.hpp"
 #include "script.hpp"
 #include "read_batch.hpp"
 #include "tags.hpp"
@@ -24,7 +25,8 @@ std::string primary_parameter(const std::string& tool) {
   if (tool == "bash") return "command";
   if (tool == "read_file") return "path";
   if (tool == "apply_patch") return "patch";
-  if (tool == "search") return "query";
+  if (tool == "search" || tool == "web_search") return "query";
+  if (tool == "web_fetch") return "urls";
   return "";
 }
 
@@ -98,8 +100,8 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   auto* outer_batch = run.batch;
   run.batch = &reads;
   host.queue_read = [&](const std::string& name, const Value& input, size_t preceding) {
-    if ((name != "read_file" && name != "search") || run.stop || cancel_->load() || send_now() ||
-        !refuse(name, input).empty() || classify(name, input).approval) return false;
+    if ((name != "read_file" && name != "search" && !is_web_tool(name)) || run.stop || cancel_->load() || send_now() ||
+        !refuse(name, input).empty() || classify(name, input).approval || hooked(HookEvent::PreTool, name)) return false;
     if (!preceding) return true;
     if (!reads.schedule(n + preceding + 1, name, input, ToolContext{cfg_.cwd, cancel_})) return false;
     ++parallel_reads_;

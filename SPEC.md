@@ -440,7 +440,8 @@ benchmark shows it helps.
       for at most 5 s, or 2 s more for login files only. The editor's variables win; its own PATH entries
       come first, then the shell's. Providers' keys and addresses are all taken or all left, so a key from the editor
       can't be sent to an address from a startup file. If the shell doesn't answer, pikachu warns and continues.
-- [ ] `web_fetch` / `web_search` (server tools `web_fetch_20260209`, `web_search_20260209`)
+- [x] `web_search` / `web_fetch` for every provider, through Exa's hosted server (`WebBackend` in `src/web.hpp`)
+- [x] `pikachu ssh`: a temporary pikachu on a Linux server, with credentials added by a relay on the user's computer (`src/relay.hpp`)
 - [ ] `todo` tool (plan list rendered in the UI and sent as ACP `plan`)
 - [ ] `ask_user` tool (multiple-choice questions to the user)
 - [ ] Image input: paste/drag images and `read_file` on PNG/JPEG returns an image block
@@ -507,6 +508,8 @@ benchmark shows it helps.
         was saved (type, permissions, size, times including ctime, inode) and its parents must be real folders. Removals don't
         follow links, only empty folders are removed, and a file that has just appeared isn't replaced. There is still a moment between
         the check and the change.
+      - The save after a change runs in the background (`undo_queue.cpp`), as the model's next reply takes longer. It's
+        waited for before anything else may change files, before undoing, and at the end of the turn.
       - Undo takes a turn's own saves and puts back the files they changed, unless something else changed them in
         between or since. Turns with nothing left to undo are skipped. A restore counts as a turn.
       - Where branches, tags and the stash pointed is saved, to report it. pikachu doesn't change them.
@@ -540,17 +543,25 @@ benchmark shows it helps.
 
 ## Phase 5 — extensibility
 
-- [ ] Hooks: `pre_tool`, `post_tool`, `user_prompt`, `stop`, `session_start` — shell commands
-      with JSON on stdin, can block or rewrite
-- [ ] Skills: `SKILL.md` folders from `.pikachu/skills`, `~/.pikachu/skills`, `.claude/skills`,
-      `.agents/skills`; only name + description in context, body loaded on use
-- [ ] Custom slash commands from Markdown files (`.pikachu/commands/*.md`) with arguments
+- [~] Plugins: folders that bring everything below, so the binary stays small (see [docs/plugins.md](docs/plugins.md)).
+      Code runs in the plugin's own processes, never in pikachu's. A kind of contribution is one loader in `plugins.cpp`
+  - [x] Stage 1: `plugin.json`, skills, commands with arguments, MCP servers, `pikachu plugin add | list | remove`,
+        `/plugins`. A project's plugins are approved by a digest of all their files, so any change asks again. The system
+        prompt and tool list are the same with and without plugins; skills are listed in a note, by name and description
+  - [x] Stage 2: hooks (`session_start`, `user_prompt`, `pre_tool`, `post_tool`, `stop`) answered by the plugin's running
+        server. They can block or ask, never approve, and a `pre_tool` hook that fails blocks. They also cover reads
+        that start early, MCP calls from bash, child agents, and messages sent during a turn
+  - [ ] Stage 3: a TypeScript SDK, questions to the user, saved plugin state
+- [ ] Loose skills and commands, without a plugin: `.pikachu/skills`, `.claude/skills`, `.agents/skills`, `.pikachu/commands`
 - [ ] Team mode (off by default; `--team`, `PIKACHU_TEAM`, `team.json`): an orchestrator delegates to parallel child
       agents with their own context and tool subsets. Built-in roles are `orchestrator` (also reviews) and `worker`;
       users add their own roles and assign each a provider and model. Scoped workspace access and completion
       delivery; see [the subagent architecture spec](docs/subagents.md)
   - [x] Stage 1: blocking `run` groups, `team.json` roles, `pikachu team` and `/team`, tool and file limits, approvals
         relayed to the main thread, undo and change notes around the group (`roles.cpp`, `task_group.cpp`)
+  - [x] Roles done by another agent over ACP (Claude Code, Codex, Grok...), in a private copy of the project from which only
+        the task's files are taken back (`agent_task.cpp`, `project_copy.cpp`)
+  - [x] Setting up the team in a session: `/team` (`team_dialog.cpp`, `team_file.cpp`)
   - [ ] Stage 2: background groups and wake-up; team mode in `pikachu acp`
 - [ ] MCP server mode (`pikachu mcp`): expose pikachu's tools to other agents
 - [ ] Library build (`libax`): C API for embedding the agent core

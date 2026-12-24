@@ -144,7 +144,7 @@ bool Undo::open(std::string& error) {
   }
   cwd_ = cwd.string();
   root_ = root.string();
-  dir_ = home_dir + "/.pikachu/undo/" + saves_name(root);
+  dir_ = expand_home("~/.pikachu/undo/") + saves_name(root);
   return true;
 }
 
@@ -302,18 +302,22 @@ void Undo::tidy() {
 
 bool Undo::clean_up(std::string& error) {
   if (!open(error)) return false;
-  setpriority(PRIO_PROCESS, 0, 10);
+  auto lower_priority = [] { setpriority(PRIO_PROCESS, 0, 10); };
   const Limits limits = Undo::limits();
   if (!is_first()) {
-    std::string busy;
-    Lock lock(dir_, busy, nullptr, false);
-    if (!lock) return true;
     // Once there is twice as much as there should be, finish it, and let the saves wait. Otherwise turns
     // that follow each other closely could stop every clean-up, and there would be no limit.
-    std::string size_then;
-    current_text(dir_ + "/cleaned", size_then);
-    const int64_t size = disk_size(dir_);
-    const bool finish = size > 2 * limits.project && size > std::atoll(size_then.c_str()) / 4 * 5;
+    auto too_big = [&] {
+      std::string size_then;
+      current_text(dir_ + "/cleaned", size_then);
+      const int64_t size = disk_size(dir_);
+      return size > 2 * limits.project && size > std::atoll(size_then.c_str()) / 4 * 5;
+    };
+    const bool finish = too_big();
+    if (!finish) lower_priority();  // but not while a turn may be waiting for it
+    std::string busy;
+    Lock lock(dir_, busy, nullptr, finish);
+    if (!lock || (finish && !too_big())) return true;  // another one is doing it, or just did
     std::atomic<bool> cancel{false}, done{false};
     std::thread watch([&] {
       block_sigint();
@@ -328,6 +332,7 @@ bool Undo::clean_up(std::string& error) {
     if (cancel) return true;  // the next one will finish it
     if (!ok) return false;
   }
+  lower_priority();
   clean_others(limits);
   return true;
 }

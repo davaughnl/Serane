@@ -9,6 +9,7 @@
 #include "digest.hpp"
 #include "workspace.hpp"
 #include "rpc.hpp"
+#include "web.hpp"
 
 #include <fcntl.h>
 #include <glob.h>
@@ -490,6 +491,7 @@ std::string tool_summary(const std::string& name, const json::Value& in) {
     return first_line(display, 240);
   }
   if (name == "search") return first_line(in["mode"].as_str() + " " + in["query"].as_str() + " " + in["glob"].as_str(), 160);
+  if (is_web_tool(name)) return first_line(visible(web_summary(name, in)), 160);
   if (name == "bash") return first_line(in["command"].as_str(), 160);
   if (name == "process") {
     const std::string& text = in["input"].as_str();
@@ -581,6 +583,7 @@ ToolResult run_tool(const std::string& name, const json::Value& input, const Too
   if (!input.is_object()) return err("tool input must be a JSON object");
   try {
     if (name == "search") return search_workspace(input, ctx);
+    if (is_web_tool(name)) return run_web_tool(name, input, ctx.cancel);
     if (name == "read_file") return read_file(input, ctx);
     if (name == "write_file") return write_file(input, ctx);
     if (name == "edit_file") return edit_file(input, ctx);

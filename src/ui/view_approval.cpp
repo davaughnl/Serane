@@ -41,6 +41,7 @@ void View::approve(const std::string& id, const std::string& always, const std::
   editor_.set("");
   prompt_anchor_ = prompt_end_ = 0;
   show_approval_ = true;
+  notify("Pikachu needs your approval");
 }
 
 void View::choose_option(size_t index) {

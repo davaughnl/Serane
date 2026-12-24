@@ -10,7 +10,9 @@
 #include <cstring>
 
 #include "repl.hpp"
+#include "roles.hpp"
 #include "tools.hpp"
+#include "turn_summary.hpp"
 #include "ui/view.hpp"
 #include "wakes.hpp"
 
@@ -29,7 +31,7 @@ Tone tone_of(const char* style) {
 
 // What a turn that didn't finish normally says, or "" if it says nothing more.
 std::string why(const std::string& stop) {
-  if (stop == "end_turn" || stop == "error" || stop == "denied") return "";  // errors are reported as they happen
+  if (stop == "end_turn" || stop == "error" || stop == "denied" || stop == "blocked") return "";  // errors are reported as they happen
   if (stop == "cancelled") return "stopped";
   if (stop == "max_tokens") return "the reply was cut off: it hit max_tokens";
   if (stop == "model_context_window_exceeded") return "the reply was cut off: the context window is full";
@@ -41,11 +43,15 @@ std::string first_line(const std::string& s) { return s.substr(0, s.find('\n'));
 }  // namespace
 
 void Bridge::turn_end(const TurnStats& stats) {
-  if (!stats.generation_requests) return;
-  char label[128];
-  std::snprintf(label, sizeof label, "%.1f tok/s mean · %d measured", stats.generation_rate_sum / stats.generation_requests,
-                stats.generation_requests);
-  post([text = std::string(label)](Screen& s) { s.note({{text, Tone::Good}}); });
+  if (!stats.requests) return;
+  std::vector<Styled> line{{short_turn_summary(stats), Tone::Faint}};
+  if (stats.generation_requests) {
+    char label[128];
+    std::snprintf(label, sizeof label, "%.1f tok/s mean · %d measured", stats.generation_rate_sum / stats.generation_requests,
+                  stats.generation_requests);
+    line.push_back({" · " + std::string(label), Tone::Good});
+  }
+  post([line](Screen& s) { s.note(line); });
 }
 
 Bridge::Bridge(Repl& repl)
@@ -132,6 +138,7 @@ void Bridge::refresh() {
   current_ = repl_.agent().session_id();
   detail_ = cfg.effort == "default" || cfg.model.empty() ? "" : cfg.effort;
   if (cfg.model.empty()) model_ = "no model yet";
+  if (cfg.team) detail_ += (detail_.empty() ? "" : " · ") + std::string("team of ") + std::to_string(cfg.team->roles.size());
 }
 
 std::vector<std::string> Bridge::unsent() {
@@ -230,6 +237,10 @@ void Bridge::cancel() {
   asked_.notify_all();
 }
 
+void Bridge::typing() {
+  if (!typing_.exchange(true)) wake_up();
+}
+
 // ---- the agent's thread ----
 
 void Bridge::work() {
@@ -238,12 +249,14 @@ void Bridge::work() {
   flush();
   post([](Screen& s) { s.status(); });
   if (const std::string setup = repl_.setup_command(); !setup.empty()) handle(setup);
+  else if (const std::string prompt = repl_.take_message(); !prompt.empty()) handle(prompt);
   while (!stopping_) {
     std::string input;
     if (next(input)) {
       handle(input);
       continue;
     }
+    if (typing_.exchange(false) && repl_.setup_command().empty()) repl_.agent().expect_prompt();
     // Looked up each time: /resume, /fork and /handoff replace the agent, and its rules with it.
     WakeHub* hub = repl_.agent().wakes();
     if (hub && hub->has_fired() && (hub->may_wake() || hub->just_paused())) {
@@ -357,6 +370,8 @@ ToolCall Bridge::describe(const std::string& id, const std::string& name, const 
   json::Value tool_input;
   if (name == "read_file") call.verb = "read";
   else if (name == "bash") call.verb = "run";
+  else if (name == "web_search") call.verb = "web";
+  else if (name == "web_fetch") call.verb = "fetch";
   else if (name == "write_file" || name == "edit_file") {
     call.verb = name == "write_file" ? "write" : "edit";
     call.target = input["path"].as_str();
@@ -375,6 +390,38 @@ ToolCall Bridge::describe(const std::string& id, const std::string& name, const 
 void Bridge::task_start(const std::string& id, const std::string& title) { repl_.status().task_started(id, title); }
 
 void Bridge::task_end(const std::string& id) { repl_.status().task_ended(id); }
+void Bridge::thinking_delta(std::string_view text) {
+  post([t = std::string(text)](Screen& s) { s.thinking(t); });
+}
+
+void Bridge::tool_writing(const Writing& progress) {
+  post([what = ax::describe(progress)](Screen& s) { s.writing(what); });
+}
+
+void Bridge::tool_output(const std::string& id, std::string_view text) {
+  constexpr size_t kTail = 4000;
+  if (text.size() > kTail) text.remove_prefix(text.size() - kTail);
+  bool first;
+  {
+    std::lock_guard<std::mutex> g(live_mu_);
+    first = live_.find(id) == live_.end();
+    std::string& tail = live_[id];
+    tail += text;
+    if (tail.size() > kTail) tail.erase(0, tail.size() - kTail);
+    while (!tail.empty() && (static_cast<unsigned char>(tail[0]) & 0xC0) == 0x80) tail.erase(0, 1);  // half a character
+  }
+  // Once for all that arrives before the next frame, as a command can print far faster than that.
+  if (first && view_)
+    view_->post([this, id](Screen& s) {
+      std::string tail;
+      {
+        std::lock_guard<std::mutex> g(live_mu_);
+        tail = std::exchange(live_[id], "");
+        live_.erase(id);
+      }
+      s.tool_output(id, tail);
+    });
+}
 
 void Bridge::block_start(const std::string& type) {
   repl_.status().saved();  // a new conversation has been saved by now

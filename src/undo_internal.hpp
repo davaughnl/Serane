@@ -207,7 +207,7 @@ class Undo::Lock {
           unlink(wanted.c_str());
           // Left by a git that was killed.
           for (const char* name : {"index.lock", "packed-refs.lock", "refs/ax/timeline.lock", "HEAD.lock", "shallow.lock",
-                                   "objects/maintenance.lock", "gc.pid", "gc.pid.lock"})
+                                   "objects/maintenance.lock", "gc.pid", "gc.pid.lock", "packed-refs.new"})
             unlink((dir + "/" + name).c_str());
           return;
         }

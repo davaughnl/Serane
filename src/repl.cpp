@@ -6,6 +6,8 @@
 #include <cstdlib>
 
 #include "composer.hpp"
+#include "plugin_cli.hpp"
+#include "plugins.hpp"
 #include "process.hpp"
 #include "provider.hpp"
 #include "team_cli.hpp"
@@ -23,8 +25,9 @@ std::string trimmed(std::string s) {
 }
 }  // namespace
 
-const std::vector<CommandInfo>& session_commands() {
-  static const std::vector<CommandInfo> c = {
+namespace {
+std::vector<CommandInfo>& command_list() {
+  static std::vector<CommandInfo> c = {
       {"/undo", "undo the file changes of the last turn"},
       {"/redo", "take the last /undo back"},
       {"/restore", "list saved states of the files, or go back to one"},
@@ -43,16 +46,20 @@ const std::vector<CommandInfo>& session_commands() {
       {"/logout", "disconnect a provider"},
       {"/effort", "show or change reasoning: /effort [level]"},
       {"/approvals", "what runs without asking: /approvals [ask, auto or yolo]"},
-      {"/ps", "the processes the model started; in Rex, /ps open [id] shows one in a pane"},
+      {"/ps", "the processes the model started"},
       {"/stop", "stop a process: /stop <id>"},
-      {"/diff", "what changed since the last commit, in a pane (Rex)"},
       {"/mcp", "MCP servers and their state"},
+      {"/plugins", "the plugins in use, and what they add"},
       {"/wakes", "wake rules (off: cancel them all)"},
-      {"/team", "team mode's roles (on, off)"},
+      {"/team", "set up your team of agents, and turn it on or off"},
       {"/update", "install the latest version of pikachu"},
   };
   return c;
 }
+}  // namespace
+
+const std::vector<CommandInfo>& session_commands() { return command_list(); }
+void add_session_command(CommandInfo command) { command_list().push_back(std::move(command)); }
 
 bool is_command(const std::string& text) {
   const std::string word = text.substr(0, text.find_first_of(" \t\n"));
@@ -354,7 +361,7 @@ bool Repl::run_command(const std::string& input, bool& quit) {
   if (settings_command(input)) return true;
   if (model_command(input)) return true;
   if (handoff_command(input)) return true;
-  if (team_command(input, *agent_, term_)) return true;
+  if (team_command(input, *this)) return true;
   if (update_command(input, term_)) return true;
   const std::string word = input.substr(0, input.find_first_of(" \t"));
   if (word == "/undo" || word == "/redo" || word == "/restore") {
@@ -369,11 +376,22 @@ bool Repl::run_command(const std::string& input, bool& quit) {
     if (agent_->compact()) term_.styled(ansi::dim, "conversation compacted into a summary\n");
     return true;
   }
-  if (process_command(input) || diff_command(input)) return true;
+  if (input == "/ps" || input.rfind("/stop ", 0) == 0 || input == "/stop") {
+    if (input != "/ps" && !agent_->processes().stop(std::atoi(input.c_str() + std::min<size_t>(6, input.size()))))
+      term_.styled(ansi::yellow, "no such process\n");
+    auto lines = agent_->processes().list();
+    if (lines.empty()) term_.out("no processes running\n");
+    for (const auto& l : lines) term_.out(visible(l) + "\n");
+    return true;
+  }
   if (input == "/mcp") {
     auto lines = mcp_.status_lines();
     if (lines.empty()) term_.out("no MCP servers configured\n");
     for (const auto& l : lines) term_.out(l + "\n");
+    return true;
+  }
+  if (input == "/plugins") {
+    print_plugins(term_, agent_->config().plugins.get());
     return true;
   }
   if (input == "/usage") {
@@ -383,11 +401,15 @@ bool Repl::run_command(const std::string& input, bool& quit) {
               fmt_tokens(agent_->context_tokens()) + "\n");
     return true;
   }
+  if (const auto& plugins = agent_->config().plugins)
+    if (std::string prompt = plugins->expand(input); !prompt.empty()) {
+      message_ = std::move(prompt);
+      return true;
+    }
   return false;
 }
 
 void Repl::finish(const std::vector<std::string>& unsent) {
-  panes_.close_all();
   for (const std::string& m : unsent) warn("not sent: " + m);
   if (WakeHub* hub = agent_->wakes(); hub && !hub->empty())
     warn("wake rules end with this session: " + std::to_string(hub->list().size()) + " cancelled");
@@ -412,6 +434,8 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
   }
   Composer composer(term, is_command);
   fe.set_composer(&composer);
+  // The terminal keeps what is typed until Enter, so connect while the first prompt is being written.
+  if (can_ask_user() && repl.setup_command().empty()) repl.agent().expect_prompt();
   Updater updater;
   std::string told;
   if (can_ask_user()) updater.check();
@@ -428,7 +452,9 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
     }
     std::string input;
     ReadResult r = ReadResult::Line;
-    if (composer.next(input) || composer.finish_draft(input, r)) {
+    if (input = repl.setup_command().empty() ? repl.take_message() : ""; !input.empty()) {
+      term.prompt(input);
+    } else if (composer.next(input) || composer.finish_draft(input, r)) {
       if (!input.empty() && r == ReadResult::Line) term.prompt(input);
     } else {
       term.styled(ansi::bold, "›");
@@ -463,14 +489,15 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       continue;
     }
     if (input.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+    bool quit = false;
     if (input == "/" && repl.present_choices) {
       Choices choices{"Choose a command"};
       for (const auto& command : session_commands()) choices.items.push_back({command.name, command.about, command.name});
       repl.present_choices(std::move(choices));
-      continue;
-    }
-    bool quit = false;
-    if (repl.command(input, quit)) {
+      input = repl.take_message();
+      if (input.empty()) continue;
+      term.prompt(input);
+    } else if (repl.command(input, quit)) {
       if (quit) break;
       input = repl.take_message();
       if (input.empty()) continue;
@@ -481,6 +508,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       repl.command(setup, quit);
       continue;
     }
+    fe.turn_started();
     composer.open();
     const std::string stop = repl.run_user_turn(input);
     composer.close();

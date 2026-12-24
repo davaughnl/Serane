@@ -8,6 +8,7 @@
 #include "credentials.hpp"
 #include "defaults.hpp"
 #include "http.hpp"
+#include "relay.hpp"
 
 namespace ax {
 
@@ -155,6 +156,7 @@ std::vector<std::string> provider_variables() {
 }
 
 Connection connection(const Provider& p) {
+  if (relayed()) return p.id == relay_provider() ? Connection::Environment : Connection::None;
   if (p.id == "chatgpt") return chatgpt_signed_in() ? Connection::Browser : Connection::None;
   if (env(p.key_env) || (p.id == "anthropic" && env("ANTHROPIC_AUTH_TOKEN"))) return Connection::Environment;
   if (!saved_key(p.key_env).empty()) return Connection::SavedKey;
@@ -220,6 +222,20 @@ bool use_provider(Config& cfg, const Provider* p, const std::string& model, cons
   cfg.completions = p->completions;
   cfg.messages = p->messages;
   cfg.provider_headers.clear();
+  if (relayed()) {  // the relay adds the rest: the address, the headers and the credentials
+    if (p->id != relay_provider()) {
+      error = p->label + " isn't available here: `pikachu ssh` uses the provider it was started with";
+      return false;
+    }
+    cfg.base_url = std::string(kRelayOrigin) + "/model";
+    cfg.models_url = std::string(kRelayOrigin) + "/models";
+    cfg.model = !model.empty() ? model : p->models[0].id;
+    cfg.api_key.clear();
+    cfg.auth_token.clear();
+    cfg.get_token = nullptr;
+    cfg.websocket = false;
+    return true;
+  }
   cfg.websocket = cfg.websocket_wanted && p->api == Api::OpenAIResponses && p->websocket;
   for (const auto& [name, value] : p->headers) {
     const char* from_env = !value.empty() && value[0] == '$' ? env(value.substr(1)) : nullptr;
@@ -272,28 +288,36 @@ bool use_provider(Config& cfg, const Provider* p, const std::string& model, cons
 }
 }  // namespace
 
+bool add_credentials(const Config& cfg, const std::string& rejected, std::vector<std::string>& headers, std::string& token,
+                     std::string& error) {
+  if (cfg.get_token) {
+    if (!cfg.get_token(token, error, rejected)) return false;
+    headers.push_back("authorization: Bearer " + token);
+  } else if (!cfg.api_key.empty()) {
+    headers.push_back((cfg.api == Api::AnthropicMessages ? "x-api-key: " : "authorization: Bearer ") + cfg.api_key);
+  } else if (!cfg.auth_token.empty()) {
+    headers.push_back("authorization: Bearer " + cfg.auth_token);
+    const std::string name = "anthropic-beta: ", beta = "oauth-2025-04-20";
+    for (std::string& h : headers)
+      if (h.rfind(name, 0) == 0) return h += "," + beta, true;
+    headers.push_back(name + beta);
+  }
+  return true;
+}
+
+std::string models_address(const Config& cfg) {
+  if (!cfg.models_url.empty()) return cfg.models_url;
+  return cfg.base_url + (cfg.api == Api::AnthropicMessages ? "/v1/models?limit=1000" : "/models");
+}
+
 bool list_models(const Config& cfg, std::vector<std::string>& out, std::string& error, long timeout_ms) {
   std::vector<std::string> headers = cfg.provider_headers;
-  if (cfg.get_token) {
-    std::string token;
-    if (!cfg.get_token(token, error, "")) return false;
-    headers.push_back("authorization: Bearer " + token);
-  } else if (cfg.api == Api::AnthropicMessages) {
-    headers.push_back("anthropic-version: 2026-10-21");
-    if (!cfg.api_key.empty()) headers.push_back("x-api-key: " + cfg.api_key);
-    else if (!cfg.auth_token.empty()) {
-      headers.push_back("authorization: Bearer " + cfg.auth_token);
-      headers.push_back("anthropic-beta: oauth-2025-04-20");
-    }
-  } else if (!cfg.api_key.empty()) {
-    headers.push_back("authorization: Bearer " + cfg.api_key);
-  }
-  const std::string url = !cfg.models_url.empty() ? cfg.models_url
-                          : cfg.api == Api::AnthropicMessages ? cfg.base_url + "/v1/models?limit=1000"
-                                                             : cfg.base_url + "/models";
+  std::string token;
+  if (cfg.api == Api::AnthropicMessages) headers.push_back("anthropic-version: 2026-10-21");
+  if (!add_credentials(cfg, "", headers, token, error)) return false;
   HttpClient http;
   std::string body;
-  const HttpResult r = http.fetch(url, headers, nullptr, body, g_cancel, timeout_ms);
+  const HttpResult r = http.fetch(models_address(cfg), headers, nullptr, body, g_cancel, timeout_ms);
   json::Value v;
   if (r.aborted) error = "interrupted";
   else if (!r.error.empty()) error = "network error: " + r.error;

@@ -220,6 +220,7 @@ struct Processes::Proc {
   Clock::time_point last_output;
   TtyCleaner cleaner;
   Window fresh;
+  std::function<void(std::string_view)> live;  // also gets the output, until bash returns
   std::string last_line;   // the last one that isn't empty
   bool line_done = false;  // last_line is complete
 
@@ -359,7 +360,7 @@ struct Processes::Proc {
       if (calls && calls->waiting()) {  // notify() needs mu, so one that comes after this isn't missed
         lk.unlock();
         const auto start = Clock::now();
-        calls->handle_next(handler);
+        calls->handle_next(handler, cancel);
         end += Clock::now() - start;
         lk.lock();
         continue;

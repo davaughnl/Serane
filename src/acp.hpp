@@ -22,6 +22,13 @@ struct AcpAgentSpec {
 };
 
 std::vector<AcpAgentSpec> acp_agents();  // built-ins + ~/.pikachu/agents.json + ~/.gx/agents.json
+const AcpAgentSpec* find_acp_agent(const std::vector<AcpAgentSpec>& agents, const std::string& id);
+// How to start it here: the first of its launches whose program exists, or null.
+const std::vector<std::string>* acp_launch(const AcpAgentSpec& agent);
+// Whether the user has it. An adapter that npx would fetch only counts if the agent's own CLI is installed.
+bool acp_agent_installed(const AcpAgentSpec& agent);
+// What pikachu tells an agent about itself. `interactive`: it serves files and can run sign-ins in a terminal.
+json::Value acp_initialize_params(bool interactive);
 int run_acp_client(const std::string& agent_id, const Config& cfg, const std::string& prompt,
                    const std::vector<McpServerConfig>& mcp_servers);
 

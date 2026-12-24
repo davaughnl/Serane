@@ -15,14 +15,18 @@ Child agents cannot use these tools.
 
 ## Build and install
 
-Browser use needs Node.js 20 or newer and installed Google Chrome. The pinned Playwright Core dependency
-uses the existing Chrome executable. Install it before configuring CMake so it gets packaged.
+Browser use needs Node.js 20 or newer and installed Google Chrome. Playwright Core drives the existing Chrome.
+Pikachu's downloads leave it out, as it's larger than Pikachu itself: the first `--browser` session gets
+`pikachu-browser.tar.gz` (about 3 MB) from the same release, checks it against `SHA256SUMS`, and keeps it in
+`~/.pikachu/playwright-<version>`. A new Pikachu downloads it again only if it uses another version of Playwright.
+You can delete that folder at any time. `PIKACHU_RELEASES` sets another place to download from.
+
+A build folder uses npm's copy instead. Install it before configuring CMake:
 
 ```sh
 npm ci --prefix automation --ignore-scripts
 cmake -S . -B build
 cmake --build build -j
-cmake --install build --prefix ~/.local --strip
 ```
 
 The macOS helper needs macOS 14 or newer and a recent Swift compiler with the ScreenCaptureKit SDK.

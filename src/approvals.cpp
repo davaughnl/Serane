@@ -26,6 +26,7 @@ using json::Value;
 const std::vector<ApprovalModeInfo>& approval_modes() {
   static const std::vector<ApprovalModeInfo> modes = {
       {ApprovalMode::Ask, "ask", "ask before anything but reading this folder"},
+      {ApprovalMode::Read, "read", "read freely; ask before any change"},
       {ApprovalMode::Auto, "auto", "edit, build, test and read freely; ask for the rest"},
       {ApprovalMode::Yolo, "yolo", "never ask"},
   };
@@ -52,6 +53,7 @@ ApprovalMode default_approval_mode() {
 
 AutoPolicy auto_policy(ApprovalMode mode) {
   if (mode == ApprovalMode::Ask) return {};
+  if (mode == ApprovalMode::Read) return {.outside = true};
   return {true, true, true};
 }
 

@@ -41,11 +41,17 @@ std::vector<int> numbers(const std::string& version) {
   }
 }
 
+// The last line a program printed, which is where these say what went wrong.
+std::string last_line(std::string s) {
+  s.erase(s.find_last_not_of(" \t\r\n") + 1);
+  s = s.substr(s.rfind('\n') + 1);
+  return s.rfind("pikachu: ", 0) == 0 ? s.substr(9) : s;
+}
+
 std::string find_latest(const std::atomic<bool>& cancel, std::string& error) {
-  std::string base = env("PIKACHU_RELEASES"), body;
-  if (base.empty()) base = "https://github.com/govijr/Pikachu/releases";
+  std::string body;
   HttpClient http;
-  const HttpResult r = http.fetch(base + "/latest", {}, nullptr, body, cancel, kCheckTimeout);
+  const HttpResult r = http.fetch(releases_url() + "/latest", {}, nullptr, body, cancel, kCheckTimeout);
   if (!r.error.empty()) return error = "couldn't look for a new version: " + r.error, "";
   const std::string to = r.header("location");
   const std::string version = release_version(to.substr(to.rfind('/') + 1));
@@ -86,16 +92,27 @@ std::string installed_version(const Installation& to, const std::atomic<bool>& c
   return release_version(r.output.substr(name.size(), r.output.find('\n') - name.size()));
 }
 
-// The last line a program printed, which is where these say what went wrong.
-std::string last_line(std::string s) {
-  s.erase(s.find_last_not_of(" \t\r\n") + 1);
-  s = s.substr(s.rfind('\n') + 1);
-  return s.rfind("pikachu: ", 0) == 0 ? s.substr(9) : s;
+std::string install_release(const Installation& to, const std::string& version, const std::atomic<bool>& cancel) {
+  if (to.kind == Installation::Kind::Homebrew) {
+    // The old version stays until the next `brew cleanup`: this process still uses its helpers.
+    const EnvList quiet = {{"HOMEBREW_NO_AUTO_UPDATE", "1"}, {"HOMEBREW_NO_INSTALL_CLEANUP", "1"}, {"HOMEBREW_NO_ENV_HINTS", "1"}};
+    if (std::string error = run_step({to.brew, "update"}, quiet, cancel, kInstallTimeout); !error.empty()) return error;
+    return run_step({to.brew, "upgrade", "pikachu"}, quiet, cancel, kInstallTimeout);
+  }
+  EnvList settings = {{"PIKACHU_INSTALL_VERSION", version}, {"PIKACHU_BIN_DIR", fs::path(to.command).parent_path().string()}};
+  if (!to.home.empty()) settings.emplace_back("PIKACHU_INSTALL_DIR", to.home);
+  return run_step({"/bin/sh", "-c", kInstaller}, settings, cancel, kInstallTimeout);
+}
+}  // namespace
+
+std::string releases_url() {
+  const std::string url = env("PIKACHU_RELEASES");
+  return url.empty() ? "https://github.com/govijr/Pikachu/releases" : url;
 }
 
-// Why it failed, or "".
-std::string run_step(const std::vector<std::string>& argv, const EnvList& extra, const std::atomic<bool>& cancel) {
-  const ProcResult r = run_process(argv, "/", kInstallTimeout, &cancel, extra);
+std::string run_step(const std::vector<std::string>& argv, const EnvList& extra, const std::atomic<bool>& cancel,
+                     long timeout_ms) {
+  const ProcResult r = run_process(argv, "/", timeout_ms, &cancel, extra);
   if (!r.spawn_error.empty()) return r.spawn_error;
   if (r.interrupted) return "stopped";
   if (r.timed_out) return "it took too long";
@@ -103,19 +120,6 @@ std::string run_step(const std::vector<std::string>& argv, const EnvList& extra,
   const std::string line = last_line(r.output);
   return line.empty() ? argv[0] + " failed (exit status " + std::to_string(r.code) + ")" : line;
 }
-
-std::string install_release(const Installation& to, const std::string& version, const std::atomic<bool>& cancel) {
-  if (to.kind == Installation::Kind::Homebrew) {
-    // The old version stays until the next `brew cleanup`: this process still uses its helpers.
-    const EnvList quiet = {{"HOMEBREW_NO_AUTO_UPDATE", "1"}, {"HOMEBREW_NO_INSTALL_CLEANUP", "1"}, {"HOMEBREW_NO_ENV_HINTS", "1"}};
-    if (std::string error = run_step({to.brew, "update"}, quiet, cancel); !error.empty()) return error;
-    return run_step({to.brew, "upgrade", "pikachu"}, quiet, cancel);
-  }
-  EnvList settings = {{"PIKACHU_INSTALL_VERSION", version}, {"PIKACHU_BIN_DIR", fs::path(to.command).parent_path().string()}};
-  if (!to.home.empty()) settings.emplace_back("PIKACHU_INSTALL_DIR", to.home);
-  return run_step({"/bin/sh", "-c", kInstaller}, settings, cancel);
-}
-}  // namespace
 
 std::string describe(const UpdateState& s) {
   switch (s.phase) {

@@ -129,6 +129,20 @@ const SafeOptions* safe_options(const std::string& prog) {
     t["fd"] = {"adeEgHiILpst",
                {"--hidden", "--no-ignore", "--glob", "--extension", "--exclude", "--type", "--max-depth",
                 "--absolute-path", "--full-path", "--fixed-strings", "--ignore-case", "--case-sensitive"}};
+    // About the machine. Left out on purpose: ss -K (closes connections), -D and -F, dmesg -c/-C/-D/-E/-n,
+    // journalctl --vacuum-*, --rotate, --flush, --sync and --relinquish-var, netstat -r's changes on macOS.
+    for (const char* prog : {"free", "uptime", "nproc", "lsblk", "lscpu", "last", "w", "who"}) t[prog].any = true;
+    t["ss"] = {"aehilmnoprstuwx46", {}};
+    t["dmesg"] = {"HTkxelPtu", {"--ctime", "--level", "--facility", "--human", "--nopager"}};
+    t["journalctl"] = {"abefgknNopqrtuxSUF",
+                       {"--unit", "--since", "--until", "--lines", "--no-pager", "--boot", "--list-boots", "--priority", "--grep",
+                        "--output", "--reverse", "--dmesg", "--catalog", "--identifier", "--disk-usage", "--quiet", "--all",
+                        "--no-hostname", "--user", "--system", "--follow", "--full"}};
+    t["systemctl"] = {"alnpqtr", {"--no-pager", "--all", "--lines", "--type", "--state", "--failed", "--full", "--no-legend", "--plain",
+                                  "--quiet", "--user", "--system", "--reverse", "--output"}};
+    t["docker"] = {"afnqst", {"--all", "--filter", "--format", "--no-trunc", "--quiet", "--tail", "--since", "--until",
+                              "--timestamps", "--size", "--latest", "--last"}};
+    t["nginx"] = {"tvVq", {}};
     t["find"] = {"",
                  {"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-type",
                   "-maxdepth", "-mindepth", "-size", "-mtime", "-mmin", "-newer", "-empty", "-perm", "-user",
@@ -177,7 +191,7 @@ bool read_only_segment(const std::vector<std::string>& w) {
   std::string prog = w[0];
   if (size_t slash = prog.rfind('/'); slash != std::string::npos) {
     std::string dir = prog.substr(0, slash);
-    if (dir != "/bin" && dir != "/usr/bin") return false;  // ./ls is the workspace's program, not ls
+    if (dir != "/bin" && dir != "/usr/bin" && dir != "/sbin" && dir != "/usr/sbin") return false;  // ./ls is the workspace's program, not ls
     prog = prog.substr(slash + 1);
   }
   if (prog == "sed") return read_only_sed(w);
@@ -202,6 +216,16 @@ bool read_only_segment(const std::vector<std::string>& w) {
     for (size_t i = 1; i < w.size(); ++i)
       if (w[i].empty() || (w[i][0] != '-' && !(prog == "date" && w[i][0] == '+'))) return false;
   }
+  if (prog == "systemctl" || prog == "docker") {  // the verb comes first, so an option's value is never taken for it
+    static const std::set<std::string> service = {"status", "is-active", "is-enabled", "is-failed", "is-system-running", "list-units",
+                                                  "list-unit-files", "list-timers", "list-sockets", "list-dependencies", "cat"};
+    static const std::set<std::string> container = {"ps", "logs", "images", "version", "info", "port", "top"};
+    if (w.size() == 1) return true;
+    if (prog == "systemctl" && (w[1] == "--failed" || w[1] == "--version")) return w.size() == 2;
+    return (prog == "systemctl" ? service : container).count(w[1]) > 0;
+  }
+  if (prog == "nginx")  // without one of these it starts the server; -c could name any file to load modules from
+    return w.size() == 2 && (w[1] == "-t" || w[1] == "-v" || w[1] == "-V" || w[1] == "-tq");
   if (prog == "git") {
     size_t i = 1;
     while (i < w.size() && w[i] == "--no-pager") ++i;

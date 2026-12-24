@@ -27,7 +27,7 @@ struct ToolPolicy {
 };
 
 struct TaskSpec {
-  std::string id, title, role, prompt, provider, model, effort;
+  std::string id, title, role, prompt, provider, agent, model, effort;
   std::vector<std::string> files;  // canonical absolute
   std::vector<std::string> shown;  // as the model gave them
 };
@@ -47,8 +47,10 @@ json::Value task_tool_definition(const TeamConfig& team);
 // Checks a call before any child starts: ids, roles, prompts, and that write scopes are inside `cwd` and don't overlap.
 bool parse_task_request(const json::Value& input, const TeamConfig& team, const std::string& cwd, TaskRequest& out,
                         std::string& error);
-// The first message a child gets.
-std::string task_brief(const TaskRequest& request, const TaskSpec& task, const Role& role);
+// The other agent that does this task, or "" for a pikachu child agent: the task's choice, then its role's.
+std::string task_agent(const TaskSpec& task, const Role& role);
+// The first message a child gets. `external`: it is another agent, in a private copy of the project.
+std::string task_brief(const TaskRequest& request, const TaskSpec& task, const Role& role, bool external = false);
 
 // Runs the group and waits for it. Child agents run on worker threads; everything they need from `fe`
 // (approvals, progress) happens on the calling thread. `used` gets what the children used.

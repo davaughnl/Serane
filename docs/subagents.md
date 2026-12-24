@@ -153,11 +153,27 @@ Role fields:
 
 - `description` (required for custom roles): one line shown to the orchestrator so it knows when to use the role.
 - `provider`, `model`, `effort`: optional; missing values inherit from the orchestrator. Resolved through `set_provider` and the existing provider registry, so custom providers in `models.json` and sign-in work as in normal sessions.
-- `tools`: an allowlist drawn from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`. Custom roles default to `["read_file"]`. Write tools are still enabled only when a task gives a nonempty `files` scope, and `bash` is read-only for every child in the first release.
+- `tools`: an allowlist drawn from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`, `web_search`, `web_fetch`. Custom roles default to `["read_file"]`. Write tools are still enabled only when a task gives a nonempty `files` scope, and `bash` is read-only for every child in the first release.
 - `instructions` (inline, single string) or `instructionsFile` (path relative to the `team.json` that names it, kept inside that directory): role-specific instructions added to the child's task brief. Not both.
 - `maxTurns`: optional per-child turn budget.
 
 Validation runs when the conversation starts and fails loudly, naming the file and field: unknown fields or tools, a role name outside `[a-z][a-z0-9-]{0,31}`, a custom role without `description`, an unknown provider, or a provider without credentials. `orchestrator` accepts only `provider`, `model`, and `effort`; it is never a child role, and children never receive `task`, `wake`, `process`, or MCP tools, so delegation cannot recurse. `worker` cannot be removed, only overridden.
+
+### Roles that run in another agent
+
+A role with `agent` (an id from `acp_agents()`: `claude`, `codex`, `grok`, `opencode`, `fx`, or one in `agents.json`) is done by
+that agent over ACP instead of by a child `Agent`. It uses the agent's own sign-in, so a team can mix subscriptions and API keys.
+
+- `agent` excludes `provider`, `tools` and `maxTurns`, which the agent brings itself. `edits` (default true for `worker`, false
+  for other roles) says whether tasks in the role may be given `files`. `model` and `effort` are matched against the options the
+  agent offers. A task can name an `agent` too, when the user asks for one.
+- `ToolPolicy` can't bind another agent's tools, so the limit is on what comes back: `ProjectCopy` clones the repository (shared
+  objects, no remote), adds the files as they are now except ignored ones, and afterwards takes back only changes to the task's
+  files. A file that changed in the project meanwhile isn't overwritten; links and other special files aren't taken back.
+- What the agent asks to do goes ahead unasked if it is a read or edit inside the copy, or a command the session's own approval
+  mode would run. The rest is asked on the UI thread like any child's approval. Taking changes back follows the approval mode too.
+- The copy keeps changes apart; it is not a sandbox. The agent's own settings decide what it asks about.
+- Cancelling discards the agent's changes. If it fails or stops early, changes to its files are kept and reported.
 
 The orchestrator's `task` tool description lists every resolved role with its description, model, and tools, fixed for the conversation. Task-level `provider`, `model`, and `effort` values override the role for that task. `pikachu team` (and `/team`) prints the resolved roles, which file each came from, and whether each provider has credentials, so a misconfigured role is found before a group starts.
 
@@ -225,9 +241,15 @@ Add aggregate usage displays, task progress in the terminal/ACP UI, reviewer han
 
 - `src/agent.hpp` / `src/agent.cpp`: child configuration and task-tool registration; `src/agent_feedback.cpp`: task dispatch and write ownership checks.
 - `src/roles.hpp` / `src/roles.cpp`: team-mode switch, built-in roles, `team.json` loading and validation, role resolution.
+- `src/team_dialog.cpp`: `/team` in an interactive session: adding, changing and removing roles. Roles that aren't ready are left
+  out of an interactive session with a warning; a one-shot run still stops, since nobody can fix it there.
+- `src/team_file.hpp` / `src/team_file.cpp`: changes one role in `team.json`, and writes it only if the result is valid.
 - `src/team_cli.hpp` / `src/team_cli.cpp`: project trust for `team.json`, `pikachu team`, `/team`.
 - `src/agent_team.cpp`: the orchestrator's `task` call: validation, change notes and usage around the group.
 - `src/task_group.hpp` / `src/task_group.cpp`: tool policy, request validation, briefs, group/task state, bounded scheduling, child lifecycle, and result aggregation.
+- `src/agent_task.hpp` / `src/agent_task.cpp`: a task done by another agent over ACP, its approvals and what is kept.
+- `src/project_copy.hpp` / `src/project_copy.cpp`: the private copy such an agent works in.
+- `src/acp_agents.cpp`: the agents pikachu can start, shared with `pikachu -a`.
 - `src/tools.cpp`: stable task schema and concise task summaries.
 - `src/events.hpp` / `src/events.cpp` and `src/wakes.hpp` / `src/wakes.cpp`: typed completion events and idle-session notification.
 - `src/term_ui.cpp` and `src/acp_agent.cpp`: UI-thread approval brokerage and task progress/permission reporting.

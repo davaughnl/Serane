@@ -3,6 +3,7 @@
 #include "read_batch.hpp"
 #include "mcp.hpp"
 #include "calls.hpp"
+#include "plugins.hpp"
 #include "tags.hpp"
 
 namespace ax {
@@ -11,7 +12,7 @@ using json::Object;
 using json::Array;
 
 ToolResult Agent::execute(const std::string& name, const json::Value& input, bool back_to_back,
-                          const ToolTraits& traits, ReadBatch& batch, size_t index) {
+                          const ToolTraits& traits, ReadBatch& batch, size_t index, const std::string& call_id) {
   if (name == "task") return run_tasks(input);
   if (name == "wake") {
     if (!wakes_) return {"Not run: wakes are only available in an interactive pikachu session.", true, Value()};
@@ -29,6 +30,7 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
     if (std::string no = refuse(name, input); !no.empty()) return {no, true, Value()};
     ToolContext ctx{cfg_.cwd, cancel_, &processes_, fe_->send_now(), {}, cfg_.feedback, cfg_.tool_previews};
     if (name == "write_file" || name == "apply_patch") ctx.before_replace = [this, name, input] { return feedback_.refuse_write(name, input); };
+    if (name == "bash") ctx.on_output = [fe = fe_, call_id](std::string_view text) { fe->tool_output(call_id, text); };
     if (name == "bash" && mcp_on_demand_ && mcp_ && !mcp_->empty())
       ctx.on_call = [this](const Value& call) { return call_from_command(call); };
     auto run = [&]() {
@@ -60,6 +62,15 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
     }
     if (cfg_.instructions && !res.is_error)
       if (std::string text = report(instructions_.for_tool(name, input)); !text.empty()) append_note(res, text);
+    return res;
+  }
+  if (is_web_tool(name)) {
+    ToolResult res;
+    if (auto early = batch.take(index)) res = std::move(*early);
+    else res = run_tool(name, input, ToolContext{cfg_.cwd, cancel_});
+    if (!res.is_error) web_links_.learn(res.text);
+    hide_code(res.text);
+    shorten(res);
     return res;
   }
   if (name == "mcp") {
@@ -125,6 +136,12 @@ std::vector<std::string> Agent::deliver(Boundary at) {
   }
   const std::string tools = mcp_news();
   if (cfg_.instructions) add(report(instructions_.start()));
+  // A child agent only gets its task: whoever delegates can name a skill's file in it.
+  if (std::exchange(plugins_due_, false) && !cfg_.policy) {
+    if (cfg_.plugins) add(tagged(kNoteTag, cfg_.plugins->skill_catalog()));
+    const char* reason = at == Boundary::Compaction || starts_with_summary() ? "compact" : resumed_ ? "resume" : "start";
+    add(tagged(kNoteTag, ask_hooks(HookEvent::SessionStart, {{"reason", reason}}).notes));
+  }
   add(tools);
   add(tagged(kNoteTag, news));
   return out;

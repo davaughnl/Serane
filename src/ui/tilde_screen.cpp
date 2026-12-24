@@ -34,6 +34,8 @@ void TildeScreen::approve(const std::string& id, const std::string& always, cons
   to_.approve(id, tilde_home(always), tilde(details));
 }
 
+void TildeScreen::tool_output(const std::string& id, const std::string& text) { to_.tool_output(id, tilde_home(text)); }
+
 void TildeScreen::tool_end(const std::string& id, const ToolDone& result) {
   ToolDone shown = result;
   shown.output = tilde_home(shown.output);

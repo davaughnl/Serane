@@ -20,3 +20,6 @@ npm test --prefix site
 
 The production build is written to `site/dist`: one page that holds every
 section of `pages.js`. Govi Sans (text) and Govi Mono (code and labels), both OFL, live in `fonts/`.
+
+`public/og.png` is the image shown with links to the site on X, Slack and others. After changing `og/`, the
+headline or the logo, run `npm run og --prefix site` to save it again (needs Chrome).

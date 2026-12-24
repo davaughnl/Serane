@@ -23,6 +23,7 @@
 #include <thread>
 
 #include "provider.hpp"
+#include "web.hpp"
 
 extern char** environ;
 
@@ -39,6 +40,12 @@ void block_sigint() {
 
 std::string expand_home(const std::string& path) {
   if (path.empty() || path[0] != '~') return path;
+  // Set by `pikachu ssh`, so that nothing is left in the home folder of a server. The folder is still called .pikachu,
+  // which is how path_policy.cpp knows it.
+  constexpr std::string_view kState = "~/.pikachu";
+  if (const char* state = std::getenv("PIKACHU_STATE_DIR"); state && *state == '/' && path.starts_with(kState) &&
+      (path.size() == kState.size() || path[kState.size()] == '/'))
+    return state + path.substr(kState.size());
   const char* home = std::getenv("HOME");
   if (!home) return path;
   if (path.size() == 1) return home;
@@ -101,6 +108,7 @@ bool make_pipe(int fds[2]) {
 // $PIKACHU_PASS_KEYS, separated by commas or spaces.
 std::vector<std::string> withheld_keys() {
   std::vector<std::string> keys = provider_keys();
+  keys.push_back(web_backend().key_env());
   const char* allowed = std::getenv("PIKACHU_PASS_KEYS");
   const std::string list = allowed ? allowed : "";
   for (size_t pos = 0; (pos = list.find_first_not_of(", \t", pos)) != std::string::npos;) {
@@ -108,6 +116,7 @@ std::vector<std::string> withheld_keys() {
     keys.erase(std::remove(keys.begin(), keys.end(), list.substr(pos, end - pos)), keys.end());
     pos = end;
   }
+  keys.push_back("PIKACHU_RELAY");
   return keys;
 }
 
@@ -300,12 +309,20 @@ std::shared_ptr<StderrTail> StderrTail::start(int fd, size_t max_lines) {
       }
     }
     close(fd);
+    {
+      std::lock_guard<std::mutex> g(t->mu_);
+      if (!buf.empty()) t->lines_.push_back(buf);  // it needn't end its last line
+      if (t->lines_.size() > t->max_) t->lines_.pop_front();
+      t->ended_ = true;
+    }
+    t->cv_.notify_all();
   }).detach();
   return t;
 }
 
-std::string StderrTail::text(size_t last_n) const {
-  std::lock_guard<std::mutex> g(mu_);
+std::string StderrTail::text(size_t last_n, bool gone) const {
+  std::unique_lock<std::mutex> g(mu_);
+  if (gone) cv_.wait_for(g, std::chrono::milliseconds(500), [&] { return ended_; });
   std::string out;
   size_t start = lines_.size() > last_n ? lines_.size() - last_n : 0;
   for (size_t i = start; i < lines_.size(); ++i) {

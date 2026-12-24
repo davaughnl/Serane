@@ -31,9 +31,8 @@ code,kbd,pre,.crumb,.listing>div,.status,#results small,dialog form{font-family:
 header{position:sticky;top:0;z-index:3;background:color-mix(in srgb,var(--paper) 88%,transparent);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
 .bar{display:flex;align-items:center;height:54px;gap:4px}
 .logo{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:500;letter-spacing:-.02em;margin-right:auto}
-.tile{width:22px;height:22px;display:block}
+.bolt{width:18px;height:24px;display:block}
 .nav-mark{display:block;width:76px;height:auto}
-[data-theme=dark] .tile>rect:first-child{fill:#1d1d1b}
 .links{display:flex;gap:26px;margin-right:14px;font-size:14px;color:var(--body)}
 .links a:hover{color:var(--ink)}
 .star-button{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 13px;margin-left:8px;border:1px solid var(--rule);border-radius:999px;font-size:13.5px;font-weight:500;font-variant-numeric:tabular-nums}
@@ -86,7 +85,11 @@ nav section a:hover,nav a[aria-current],.tree a.active{color:var(--ink)}
 article{min-width:0;overflow-wrap:anywhere}
 .intro{padding-bottom:0}
 .intro>p{margin-top:0;font-size:16.5px}
-.bench{margin-top:40px}
+.features,.bench{margin-top:40px}
+.features ul{display:grid;grid-template-columns:1fr 1fr;gap:26px 36px;margin:22px 0 0;padding:0;list-style:none}
+.features h3{margin:0;font-size:16.5px}
+.features h3 a:hover{text-decoration:underline;text-decoration-color:var(--accent);text-decoration-thickness:2px;text-underline-offset:4px}
+.features p{margin:4px 0 0}
 .bench table{width:100%;margin:22px 0 14px;border-collapse:collapse;font-variant-numeric:tabular-nums}
 .bench th,.bench td{padding:9px 0;border-bottom:1px solid var(--line);font-weight:400;text-align:right;color:var(--body)}
 .bench th:first-child{text-align:left}
@@ -153,6 +156,7 @@ dialog input::placeholder{color:var(--muted)}
   .install,.cta{width:min(100%,282px)}
   .cta{justify-content:center}
   .install{max-width:100%;padding-left:12px;gap:6px;font-size:12px}
+  .features ul{grid-template-columns:1fr;gap:20px}
   .hero p{flex-direction:column}
   .hero p i{display:none}
   pre{font-size:11.5px;padding:12px}

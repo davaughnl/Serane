@@ -6,6 +6,7 @@
 #include "defaults.hpp"
 #include "handoff.hpp"
 #include "provider.hpp"
+#include "relay.hpp"
 #include "repl.hpp"
 
 namespace ax {
@@ -40,6 +41,7 @@ const ModelList* Repl::models() {
 }
 
 std::string Repl::connect(const std::string& id) {
+  if (relayed()) return warn("keys stay on your own computer: connect the provider there, then start pikachu ssh with -p"), "";
   const std::string provider = connect_provider(*dialog, term_, agent_->config(), id);
   listed_.reset();
   return provider;
