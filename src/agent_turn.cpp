@@ -23,10 +23,12 @@
 
 #include "calls.hpp"
 #include "fold.hpp"
+#include "hooks.hpp"
 #include "mcp.hpp"
 #include "mcp_catalog.hpp"
 #include "responses.hpp"
 #include "completions.hpp"
+#include "plugins.hpp"
 #include "provider.hpp"
 #include "task_group.hpp"
 #include "term_ui.hpp"
@@ -79,6 +81,8 @@ ToolTraits Agent::classify(const std::string& name, const Value& input) const {
     if (name == "bash") traits.may_change = !is_read_only_command(input["command"].as_str());
     if (name == "process") traits.may_change = input["stop"].as_bool() || !input["input"].as_str().empty();
     traits.approval = tool_needs_approval(name, input, cfg_.cwd, processes_.log_dir(), auto_policy(cfg_.approvals));
+    if (traits.approval && name == "read_file" && cfg_.plugins)
+      traits.approval = !cfg_.plugins->in_skill(tool_path(ToolContext{cfg_.cwd}, name, input));
   } else if (mcp_) {
     const auto* tool = mcp_->find(name);
     // The outer wrapper can perform both reads and writes. Only the known reads above are exempt.
@@ -119,6 +123,10 @@ void Agent::follow_up(bool cut_off, int n, int most) {
       cut_off ? "[pikachu] Your last reply was cut off by the output limit. Go on from where it stopped, in smaller steps."
               : "[pikachu] Your last reply had no text and no tool call. If the task isn't finished, go on with it. If it is, "
                 "reply with a short summary.";
+  go_on(note);
+}
+
+void Agent::go_on(const std::string& note) {
   Value message(Object{{"role", "user"}, {"content", Value(Array{Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, note)}})})}});
   mark_effort(message);
   change(messages_.size(), 0, {std::move(message)}, {{"kind", "follow_up"}});
@@ -165,10 +173,20 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
   bool allowed = true;
   std::string feedback;
   const auto traits = classify(name, input);
-  if (traits.approval) {
+  std::string ask;
+  if (hooked(HookEvent::PreTool, name)) {
+    back_to_back = false;  // a hook can take a while too
+    if (std::string no = check_call(name, input, ask); !no.empty()) {
+      if (cancel_->load()) run.stop = true;
+      return {"Not run: " + no, true, Value()};
+    }
+  }
+  if (traits.approval || !ask.empty()) {
     back_to_back = false;  // the user can take any amount of time
-    Frontend::Approval a = fe_->approve(id, name, input, name == "process" ? processes_.about(input) : "", feedback);
-    if (a == Frontend::Approval::AllowAlways) {
+    std::string about = name == "process" ? processes_.about(input) : "";
+    if (!ask.empty()) about += (about.empty() ? "" : "\n") + ask;
+    Frontend::Approval a = fe_->approve(id, name, input, about, feedback);
+    if (a == Frontend::Approval::AllowAlways && ask.empty()) {  // a hook that asks does so each time
       std::string key = always_key(name, input, cfg_.cwd);
       if (!key.empty()) always_allow_.insert(key);
     }
@@ -230,6 +248,12 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
   }
   if (std::string calls = report_calls(); !calls.empty()) append_note(res, calls);
   if (command_calls_.declined) run.stop = true;  // as for one the model makes itself
+  const bool noted = hooked(HookEvent::PostTool, name);
+  if (noted)  // before the files are saved, so what a hook changes, such as by formatting, is part of the call
+    if (std::string notes = notes_on_call(name, input, res); !notes.empty()) {
+      if (nested_checks) *nested_checks += (nested_checks->empty() ? "" : "\n") + notes;
+      else append_note(res, tagged(kNoteTag, notes));
+    }
   if (may_change) {
     save_files_soon(name + " " + tool_summary(name, input));  // even if it was interrupted
     std::vector<std::string> done = std::move(command_calls_.changes);
@@ -240,7 +264,7 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
       else if (*run.listed == kMaxListed + 1) *run.did += "\n- and more";
     }
   }
-  run.after_bash = name == "bash";
+  run.after_bash = name == "bash" && !noted;
   run.after_save = may_change;
   if (cancel_->load()) run.stop = true;
   return res;
@@ -289,12 +313,19 @@ std::string Agent::run_turn(json::Array user_content) {
     fe_->turn_end(stats);
     return stats.stop_reason;
   }
+  std::string hook_notes;
+  if (!accept_prompt(user_content, hook_notes)) {
+    TurnStats stats;
+    stats.stop_reason = cancel_->load() ? "cancelled" : "blocked";
+    fe_->turn_end(stats);
+    return stats.stop_reason;
+  }
   std::string title;
   for (const Value& b : user_content)
     if (title.empty()) title = b["text"].as_str().substr(0, 400);
   if (messages_.empty()) start_saving(title);
 
-  turn_ = {messages_.size(), false, {}, context_tokens_, instructions_, undone_, resume_note_, known_mcp_};
+  turn_ = {messages_.size(), false, {}, context_tokens_, instructions_, undone_, resume_note_, plugins_due_, known_mcp_};
   turn_id_ = Undo::new_turn();
   turn_title_ = title;
   changed_.clear();
@@ -302,7 +333,8 @@ std::string Agent::run_turn(json::Array user_content) {
   size_t listed = 0;
   std::string did;  // what tools may have changed, in case this turn has to be undone
   feedback_.begin_batch();
-  const std::vector<std::string> notes = deliver(Boundary::TurnStart);
+  std::vector<std::string> notes = deliver(Boundary::TurnStart);
+  if (!hook_notes.empty()) notes.push_back(tagged(kNoteTag, hook_notes));
   // These are only sent once, even if the prompt is undone: they may be why.
   Array attached;
   std::vector<Attachment> kept;  // except these, if the prompt is rejected
@@ -332,6 +364,7 @@ std::string Agent::run_turn(json::Array user_content) {
   stats.stop_reason = "end_turn";
   StreamAccumulator acc{StreamCallbacks{}};
   bool answered = false;     // the model has replied to the prompt
+  int holds = 0;             // times a plugin's hook had the model go on
   int follow_ups = 0;        // sent since a reply that got somewhere
   bool new_message = false;  // the last message is one from add_messages() that it hasn't replied to
 
@@ -428,6 +461,7 @@ std::string Agent::run_turn(json::Array user_content) {
         stats.stop_reason = "no_reply";
         break;
       }
+      if (acc.stop_reason == "end_turn" && held_by_hooks(holds)) continue;
       stats.stop_reason = acc.stop_reason.empty() ? "error" : acc.stop_reason;
       break;
     }
@@ -480,7 +514,7 @@ std::string Agent::run_turn(json::Array user_content) {
             const auto& tool = call["name"].as_str();
             const auto& args = call["input"];
             if ((tool != "read_file" && tool != "search" && !is_web_tool(tool)) || acc.input_errors.count(next) || !refuse(tool, args).empty() ||
-                classify(tool, args).approval || cancel_->load() || send_now() ||
+                classify(tool, args).approval || hooked(HookEvent::PreTool, tool) || cancel_->load() || send_now() ||
                 !batch.schedule(next, tool, args, ToolContext{cfg_.cwd, cancel_})) break;
             ++parallel_reads_;
           }

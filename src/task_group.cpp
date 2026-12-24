@@ -138,11 +138,12 @@ class ChildFrontend : public Frontend {
   }
   void tool_start(const std::string&, const std::string& name, const json::Value& input) override {
     std::string line = label_ + " › " + name + (input.size() ? " " + tool_summary(name, input) : "");
-    broker_.post([this, line] { parent_.notice(Level::Info, visible(line)); });
+    // Not `this`: the child may be gone by the time this runs.
+    broker_.post([&parent = parent_, line] { parent.notice(Level::Info, visible(line)); });
   }
   void notice(Level level, const std::string& message) override {
     if (level == Level::Info) return;
-    broker_.post([this, level, m = label_ + ": " + message] { parent_.notice(level, m); });
+    broker_.post([&parent = parent_, level, m = label_ + ": " + message] { parent.notice(level, m); });
   }
 
  private:
@@ -402,6 +403,8 @@ ToolResult run_task_group(const TaskRequest& request, const TeamConfig& team, co
       a.approvals = orchestrator.approvals;
       c->runs_on = a.agent.label + (a.model.empty() ? "" : " " + a.model);
       c->label = "task " + t.id + " (" + role.name + ", " + c->runs_on + ")";
+      a.hooks = orchestrator.hooks;
+      a.role = t.role;
       c->agent = std::move(a);
       children.push_back(std::move(c));
       continue;

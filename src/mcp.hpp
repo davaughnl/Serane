@@ -72,10 +72,11 @@ class McpClient {
   const std::string& protocol() const { return version_; }
   std::string stderr_tail() const;
 
- private:
-  struct Impl;
   RpcPeer::Reply request(const std::string& method, json::Value params, int timeout_ms,
                          const std::atomic<bool>* cancel);
+
+ private:
+  struct Impl;
   void notify(const std::string& method, json::Value params, const std::atomic<bool>* cancel);
   bool list_tools(std::string& error, const std::atomic<bool>* cancel);
 
@@ -113,6 +114,10 @@ class McpManager {
   const McpTool* find(const std::string& api_name) const;
   ToolResult call(const std::string& api_name, const json::Value& input, const std::atomic<bool>& cancel,
                   json::Value* raw = nullptr);
+  // Sends one server a request that isn't part of MCP, once it has connected. `source` is the file that must have
+  // defined it, so another server with the same name can't answer. Any thread.
+  RpcPeer::Reply ask(const std::string& server, const std::string& source, const std::string& method, json::Value params,
+                     int timeout_ms, const std::atomic<bool>* cancel);
   std::vector<std::string> status_lines() const;
   bool empty() const { return servers_.empty(); }
 

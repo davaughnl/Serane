@@ -10,6 +10,7 @@
 #include <set>
 
 #include "agent.hpp"
+#include "hooks.hpp"
 #include "project_copy.hpp"
 #include "shell_policy.hpp"
 
@@ -209,19 +210,38 @@ class Runner {
       peer_->respond(request["id"], Value(Object{{"outcome", Value(Object{{"outcome", "cancelled"}})}}));
     };
     if (cancel_.load()) return answer({});
-    if (agent_may(call, copy_.root(), copy_.cwd(), task_.approvals)) return answer({"allow_once", "allow_always"});
     const std::string command = agent_command(call);
+    std::string ask;
+    if (!command.empty())
+      if (const std::string no = check("bash", Value(Object{{"command", command}}), copy_.cwd(), ask); !no.empty()) {
+        if (cancel_.load()) return answer({});
+        declined_ = true;
+        note("Not allowed: " + one_line(command) + ", because " + no);
+        return answer({"reject_once", "reject_always"});
+      }
+    if (ask.empty() && agent_may(call, copy_.root(), copy_.cwd(), task_.approvals)) return answer({"allow_once", "allow_always"});
     const std::string name = command.empty() ? "agent action" : "bash";
     Value input = command.empty() ? Value(Object{{"action", one_line(call["title"].as_str(), 400)}}) : Value(Object{{"command", command}});
     if (command.empty() && call["rawInput"].is_object()) input.set("input", call["rawInput"]);
     std::string said;
-    const Frontend::Approval a = fe_.approve("", name, input, "in its private copy of the project", said);
-    if (a == Frontend::Approval::AllowAlways) return answer({"allow_always", "allow_once"});
-    if (a == Frontend::Approval::Allow) return answer({"allow_once", "allow_always"});
+    const Frontend::Approval a = fe_.approve("", name, input, "in its private copy of the project" + (ask.empty() ? "" : "\n" + ask), said);
+    if (a == Frontend::Approval::AllowAlways && ask.empty()) return answer({"allow_always", "allow_once"});
+    if (a == Frontend::Approval::AllowAlways) return answer({"allow_once"});  // a hook that asks does so each time
+    if (a == Frontend::Approval::Allow) return answer(ask.empty() ? std::initializer_list<const char*>{"allow_once", "allow_always"}
+                                                                 : std::initializer_list<const char*>{"allow_once"});
     declined_ = true;
     // ACP has no way to tell the agent why, but the orchestrator can act on it.
     note("The user declined: " + one_line(command.empty() ? call["title"].as_str() : command) + (said.empty() ? "" : " — \"" + said + "\""));
     answer({"reject_once", "reject_always"});
+  }
+
+  // Why plugins' hooks don't let this happen, or "". `ask`: why the user must be asked.
+  std::string check(const std::string& name, const Value& input, const std::string& cwd, std::string& ask) {
+    if (!task_.hooks) return "";
+    HookOutcome out = task_.hooks->ask(HookEvent::PreTool, {{"tool", name}, {"input", input}, {"cwd", cwd}, {"role", task_.role}}, name, &cancel_);
+    if (cancel_.load()) return "the user interrupted";
+    ask = std::move(out.ask);
+    return out.why;
   }
 
   void note(const std::string& line) { out_.notes += (out_.notes.empty() ? "" : "\n") + line; }
@@ -234,17 +254,20 @@ class Runner {
   }
 
   bool approved(const ProjectCopy::Change& c, std::string& why) {
-    if (task_.approvals == ApprovalMode::Yolo) return true;
     const std::string name = c.deleted ? "apply_patch" : "write_file";
     const Value input = c.deleted
                             ? Value(Object{{"patch", "*** Begin Patch\n*** Delete File: " + c.path + "\n*** End Patch\n"}})
                             : Value(Object{{"path", c.path}, {"content", c.content}});
-    if (!tool_needs_approval(name, input, task_.cwd, "", auto_policy(task_.approvals))) return true;
-    for (const std::string& key : always_)
-      if (always_covers(key, name, input, task_.cwd)) return true;
-    std::string said;
-    const Frontend::Approval a = fe_.approve("", name, input, "", said);
-    if (a == Frontend::Approval::AllowAlways) always_.insert(always_key(name, input, task_.cwd));
+    std::string ask, said;
+    if (why = check(name, input, task_.cwd, ask); !why.empty()) return false;
+    if (ask.empty()) {
+      if (task_.approvals == ApprovalMode::Yolo) return true;
+      if (!tool_needs_approval(name, input, task_.cwd, "", auto_policy(task_.approvals))) return true;
+      for (const std::string& key : always_)
+        if (always_covers(key, name, input, task_.cwd)) return true;
+    }
+    const Frontend::Approval a = fe_.approve("", name, input, ask, said);
+    if (a == Frontend::Approval::AllowAlways && ask.empty()) always_.insert(always_key(name, input, task_.cwd));
     if (a != Frontend::Approval::Deny) return true;
     why = "the user declined it" + (said.empty() ? "" : ": \"" + said + "\"");
     return false;

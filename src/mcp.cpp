@@ -465,6 +465,7 @@ bool McpClient::list_tools(std::string& error, const std::atomic<bool>* cancel) 
       return false;
     }
     RpcPeer::Reply r = request("tools/list", params, static_cast<int>(left), cancel);
+    if (r.code == -32601) break;  // a server without tools, such as one that only answers hooks
     if (!r.ok) {
       error = "tools/list failed: " + r.message;
       return false;
@@ -627,6 +628,24 @@ ToolResult McpManager::call(const std::string& api_name, const json::Value& inpu
       if (t.api_name == api_name) return e->client->call(t.name, input, cancel, raw);
   }
   return {"unknown MCP tool: " + api_name, true, Value()};
+}
+
+RpcPeer::Reply McpManager::ask(const std::string& server, const std::string& source, const std::string& method,
+                               json::Value params, int timeout_ms, const std::atomic<bool>* cancel) {
+  RpcPeer::Reply r;
+  for (const auto& e : servers_) {
+    const McpServerConfig& c = e->client->config();
+    if (c.name != server || c.source != source) continue;
+    while (!e->done) {
+      if (cancel && cancel->load()) return r.message = "cancelled", r;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (e->ok) return e->client->request(method, std::move(params), timeout_ms, cancel);
+    r.message = "its server didn't start: " + e->error;
+    return r;
+  }
+  r.message = "its server isn't running; another MCP server may be named " + server;
+  return r;
 }
 
 std::vector<std::string> McpManager::status_lines() const {

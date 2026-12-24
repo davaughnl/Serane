@@ -4,6 +4,7 @@
 
 #include "agent.hpp"
 #include "agent_internal.hpp"
+#include "hooks.hpp"
 #include "script.hpp"
 #include "read_batch.hpp"
 #include "tags.hpp"
@@ -100,7 +101,7 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   run.batch = &reads;
   host.queue_read = [&](const std::string& name, const Value& input, size_t preceding) {
     if ((name != "read_file" && name != "search" && !is_web_tool(name)) || run.stop || cancel_->load() || send_now() ||
-        !refuse(name, input).empty() || classify(name, input).approval) return false;
+        !refuse(name, input).empty() || classify(name, input).approval || hooked(HookEvent::PreTool, name)) return false;
     if (!preceding) return true;
     if (!reads.schedule(n + preceding + 1, name, input, ToolContext{cfg_.cwd, cancel_})) return false;
     ++parallel_reads_;

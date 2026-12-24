@@ -113,6 +113,11 @@ add_library(axcore STATIC
   src/choices.cpp
   src/update.cpp
   src/update_cli.cpp
+  src/plugins.cpp
+  src/plugin_prompts.cpp
+  src/plugin_cli.cpp
+  src/hooks.cpp
+  src/agent_hooks.cpp
   src/credentials.cpp
   src/model_list.cpp
   src/dialog.cpp
@@ -243,6 +248,9 @@ add_test(NAME git_changes COMMAND git_changes_tests)
 add_executable(team_tests tests/test_team.cpp)
 target_link_libraries(team_tests PRIVATE axcore)
 add_test(NAME team COMMAND team_tests)
+add_executable(plugin_tests tests/test_plugins.cpp)
+target_link_libraries(plugin_tests PRIVATE axcore)
+add_test(NAME plugins COMMAND plugin_tests)
 add_executable(web_tests tests/test_web.cpp)
 target_link_libraries(web_tests PRIVATE axcore)
 add_test(NAME web COMMAND web_tests)
@@ -297,6 +305,10 @@ if(Python3_FOUND)
   set_tests_properties(update_integration PROPERTIES TIMEOUT 120)
   add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
+  add_test(NAME plugins_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/plugin_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(plugins_integration PROPERTIES TIMEOUT 120)
+  add_test(NAME hooks_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/hook_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(hooks_integration PROPERTIES TIMEOUT 120)
   add_test(NAME connect COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/connect_test.py $<TARGET_FILE:pikachu>
     $<$<BOOL:${PIKACHU_HAS_PIXEL_UI}>:--pixel>)
   set_tests_properties(connect PROPERTIES TIMEOUT 120)

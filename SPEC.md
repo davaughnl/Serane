@@ -542,11 +542,16 @@ benchmark shows it helps.
 
 ## Phase 5 — extensibility
 
-- [ ] Hooks: `pre_tool`, `post_tool`, `user_prompt`, `stop`, `session_start` — shell commands
-      with JSON on stdin, can block or rewrite
-- [ ] Skills: `SKILL.md` folders from `.pikachu/skills`, `~/.pikachu/skills`, `.claude/skills`,
-      `.agents/skills`; only name + description in context, body loaded on use
-- [ ] Custom slash commands from Markdown files (`.pikachu/commands/*.md`) with arguments
+- [~] Plugins: folders that bring everything below, so the binary stays small (see [docs/plugins.md](docs/plugins.md)).
+      Code runs in the plugin's own processes, never in pikachu's. A kind of contribution is one loader in `plugins.cpp`
+  - [x] Stage 1: `plugin.json`, skills, commands with arguments, MCP servers, `pikachu plugin add | list | remove`,
+        `/plugins`. A project's plugins are approved by a digest of all their files, so any change asks again. The system
+        prompt and tool list are the same with and without plugins; skills are listed in a note, by name and description
+  - [x] Stage 2: hooks (`session_start`, `user_prompt`, `pre_tool`, `post_tool`, `stop`) answered by the plugin's running
+        server. They can block or ask, never approve, and a `pre_tool` hook that fails blocks. They also cover reads
+        that start early, MCP calls from bash, child agents, and messages sent during a turn
+  - [ ] Stage 3: a TypeScript SDK, questions to the user, saved plugin state
+- [ ] Loose skills and commands, without a plugin: `.pikachu/skills`, `.claude/skills`, `.agents/skills`, `.pikachu/commands`
 - [ ] Team mode (off by default; `--team`, `PIKACHU_TEAM`, `team.json`): an orchestrator delegates to parallel child
       agents with their own context and tool subsets. Built-in roles are `orchestrator` (also reviews) and `worker`;
       users add their own roles and assign each a provider and model. Scoped workspace access and completion

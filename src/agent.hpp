@@ -37,6 +37,10 @@ namespace ax {
 struct Handoff;
 class McpManager;
 class McpClient;
+class PluginSet;
+class HookRunner;
+struct HookOutcome;
+enum class HookEvent;
 class ReadBatch;
 struct ToolTraits {
   bool may_change = true;
@@ -98,6 +102,9 @@ struct Config {
   std::shared_ptr<const TeamConfig> team;
   // A child agent's limits (see task_group.hpp). Null for the main session.
   std::shared_ptr<const ToolPolicy> policy;
+  bool use_plugins = true;
+  std::shared_ptr<const PluginSet> plugins;  // skills and commands (see plugins.hpp). Null when there are none
+  std::shared_ptr<const HookRunner> hooks;    // the plugins' hooks (see hooks.hpp), which child agents share
   std::string role;  // a child's role, for usage records ("" for the main session)
 };
 
@@ -324,6 +331,17 @@ class Agent {
   json::Object script_store_;  // what exec scripts store() for later ones
   ToolResult run_tasks(const json::Value& input);  // the `task` tool; see agent_team.cpp
   std::string refuse(const std::string& name, const json::Value& input) const;  // why it can't run, or ""
+  // Plugins' hooks: see agent_hooks.cpp.
+  bool hooked(HookEvent event, const std::string& tool = "") const;
+  HookOutcome ask_hooks(HookEvent event, json::Object params, const std::string& tool = "");
+  // Before a call: why it must not run, or "". `ask`: why the user must be asked first, whatever the approval mode.
+  std::string check_call(const std::string& name, const json::Value& input, std::string& ask);
+  std::string notes_on_call(const std::string& name, const json::Value& input, const ToolResult& res);
+  // Whether what the user sent may go to the model. Says why not. `notes` go with it.
+  bool accept_message(const std::string& text, std::string& notes);
+  bool accept_prompt(const json::Array& content, std::string& notes);
+  bool held_by_hooks(int& holds);  // the model is done, but a hook has it go on
+  void go_on(const std::string& note);
   void follow_up(bool cut_off, int n, int most);  // asks the model to go on after a reply that stopped short
   std::string report(const Instructions::Loaded& loaded);  // tells the user; returns the text, tagged
   // Only ax can write these tags: they hold a random code, so a file or a command's output can't
@@ -363,6 +381,7 @@ class Agent {
     std::set<std::string> not_run;
     std::set<std::string> undefined;  // tools that weren't run because the model hasn't seen their definitions
     std::vector<std::string> changes;  // calls that may have changed something
+    std::string notes;                 // from plugins' hooks
   } command_calls_;
   std::set<std::string> reported_mcp_;  // problems the user has been told about
   json::Array messages_;
@@ -432,6 +451,7 @@ class Agent {
     int64_t context_tokens = 0;
     Instructions instructions;
     std::string undone, resume_note;
+    bool plugins_due = false;
     KnownMcp known_mcp;
   } turn_;
   Undo undo_;
@@ -444,6 +464,7 @@ class Agent {
   bool woken_ = false;  // the current turn was started by wake rules
   Feedback feedback_;
   Instructions instructions_;
+  bool plugins_due_ = true;  // the model hasn't got what plugins add to a conversation, or has lost sight of it
   Processes processes_;
 };
 

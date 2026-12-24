@@ -31,7 +31,7 @@ Tone tone_of(const char* style) {
 
 // What a turn that didn't finish normally says, or "" if it says nothing more.
 std::string why(const std::string& stop) {
-  if (stop == "end_turn" || stop == "error" || stop == "denied") return "";  // errors are reported as they happen
+  if (stop == "end_turn" || stop == "error" || stop == "denied" || stop == "blocked") return "";  // errors are reported as they happen
   if (stop == "cancelled") return "stopped";
   if (stop == "max_tokens") return "the reply was cut off: it hit max_tokens";
   if (stop == "model_context_window_exceeded") return "the reply was cut off: the context window is full";
