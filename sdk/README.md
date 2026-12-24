@@ -4,11 +4,15 @@ A Node.js SDK for the [Serane coding agent](https://github.com/davaughnl/Serane)
 
 ## Install
 
-```sh
-npm install serane-sdk
-```
+> **Private preview: the SDK is not published to npm yet.** Do not expect `npm install serane-sdk` to work today.
+> It will be published when it is ready for customers and users. Until then, use it from a checkout of this private
+> repository (which requires access), as shown under [Development](#development), and depend on the local `sdk`
+> folder from your application if you need to try it.
 
-Install and configure the [Serane CLI](https://github.com/davaughnl/Serane#quick-start) separately and make sure `serane` is on your `PATH`. The SDK does not include the executable. Configure a [model provider](https://github.com/davaughnl/Serane/blob/master/docs/providers.md) before starting a session. TypeScript consumers also need `@types/node`.
+Build and configure the [Serane CLI](https://github.com/davaughnl/Serane#quick-start) separately and make sure `serane` is on your `PATH`. The SDK does not include the executable. Configure a [model provider](https://github.com/davaughnl/Serane/blob/master/docs/providers.md) before starting a session. TypeScript consumers also need `@types/node`.
+
+SERANE is free and open source under the Apache License, Version 2.0. Bring your own provider API key or plan; you
+pay that provider for model use, not SERANE.
 
 ## Use
 

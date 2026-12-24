@@ -10,9 +10,14 @@ Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
 </div>
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/davaughnl/Serane/master/install.sh | sh
-```
+![SERANE pixel interface with conversations, the horizon splash, a file mention menu, and a changes panel](docs/assets/serane-window.png)
+
+> **Private preview.** SERANE is not publicly released yet: there is no public download, Homebrew package, or npm SDK
+> today. If you have access to this repository, build it from source as shown in [Quick start](#quick-start).
+> Public installers and releases will come at launch.
+>
+> SERANE is free and open source under the [Apache License, Version 2.0](LICENSE). Bring your own provider API key
+> or plan; you pay that provider for model use, not SERANE.
 
 | | Serane | Claude Code | Codex |
 |---|---|---|---|
@@ -36,14 +41,8 @@ Serane is a coding agent for your terminal, written in C++20. Use an API key, yo
 
 ## Quick start
 
-With the install script, on macOS 13 or later and Linux:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/davaughnl/Serane/master/install.sh | sh
-```
-
-It installs `serane` to `~/.local/share/serane` with a link in `~/.local/bin`, and needs no sudo.
-Or build it yourself from source:
+SERANE is in private preview, so the only way to run it today is to build it from source. That requires access to
+this private repository; sign in to GitHub first, then clone it over HTTPS (or use your SSH clone URL):
 
 ```sh
 git clone https://github.com/davaughnl/Serane.git serane
@@ -53,7 +52,11 @@ cmake --build build --parallel
 ./build/serane --help
 ```
 
-See [Build](#build) for prerequisites and installing the build on your `PATH`.
+This works on macOS 13 or later and on Linux. There is no native Windows build; on Windows, build and run the Linux
+version inside WSL2. See [Build](#build) for prerequisites and installing the build on your `PATH`.
+
+At launch, public releases, a Homebrew package, and the `install.sh` script in this repository will provide the
+one-command install. They do not work publicly yet, because the repository and its releases are private.
 
 Start a session, and connect a provider in it: sign in with ChatGPT or paste an API key.
 
@@ -286,6 +289,9 @@ changes take up little space, and drops the oldest when they reach a limit:
 `serane restore` shows how much space they use.
 
 ### Updates
+
+During the private preview there are no public releases to update to, so the update check will not find one; rebuild
+from source to get newer code. The mechanism below is how updates will work once public releases exist at launch.
 
 When a newer release is out, an interactive session says so: the pixel interface shows **Install now** and **Later**
 above the prompt, and the text interface prints a line. `/update` installs it from either one. An installed copy is
@@ -551,7 +557,8 @@ needs no internet access. The host is whatever `ssh` takes, including names from
 
 1. Your own `ssh` makes one connection, so you sign in once.
 2. A static Linux Serane is copied to a temporary folder there. The first time, it is downloaded from this version's
-   release to `~/.serane/remote`, and its checksum is checked.
+   release to `~/.serane/remote`, and its checksum is checked. During the private preview there is no public release
+   to download from, so this first-use download will fail until launch unless that binary is already cached.
 3. You work with it in your terminal. It reads logs and configuration without asking, and asks before any change (`--approvals`
    or `-y` for something else). The session stays open after the first answer.
 4. When you quit, the folder is deleted. If the connection drops, the server deletes it by itself.
@@ -572,6 +579,8 @@ connection to make model requests while the session is open, so it passes on at 
 Start a new chat with `serane --browser` for isolated Chrome or `serane --computer-use` for macOS apps.
 Both flags can be combined. Each operation asks for approval in normal modes.
 Browser control needs Node.js 20+ and Chrome; the first use downloads Playwright (about 3 MB) from serane's release.
+During the private preview there is no public release to download it from, so use a build from source with the
+automation dependencies installed as described in [docs/automation.md](docs/automation.md) until launch.
 [Setup, scope limits and examples](docs/automation.md) cover the optional dependencies and privacy settings.
 
 ### MCP servers
@@ -765,6 +774,8 @@ streaming with `eager_input_streaming` tools, automatic prompt caching, server-s
 
 For browser control in a build from source, run `npm ci --prefix automation --ignore-scripts` before configuring CMake.
 
+Cloning requires access to this private repository while SERANE is in private preview:
+
 ```
 git clone https://github.com/davaughnl/Serane.git serane
 cd serane
@@ -810,5 +821,8 @@ Sanitizers: `cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DSERANE_SANITIZE
 See Providers. `ANTHROPIC_AUTH_TOKEN` can be used instead of `ANTHROPIC_API_KEY`, for an OAuth token.
 
 ## License
+
+SERANE is free and open source. Bring your own provider API key or plan; you pay that provider for model use, not
+SERANE.
 
 Copyright 2026 Govijr and Pikachu contributors; SERANE modifications copyright 2026 davaughnl. Licensed under the [Apache License, Version 2.0](LICENSE). Bundled and linked third-party software is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

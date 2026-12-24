@@ -3,13 +3,16 @@ const sdk = "Node.js SDK";
 const intro = "Getting started";
 
 export const script = "curl -fsSL https://raw.githubusercontent.com/davaughnl/Serane/master/install.sh | sh";
-export const build = `git clone https://github.com/davaughnl/Serane.git serane
+export const build = `# Requires access to the private preview repository; sign in to GitHub first
+git clone https://github.com/davaughnl/Serane.git serane
 cd serane
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 export PATH="$PWD/build:$PATH"
 serane --help`;
-const install = `npm install serane-sdk`;
+const install = `# From a checkout of the private preview repository
+npm ci --prefix sdk
+npm run build --prefix sdk`;
 const connect = `import { Serane } from "serane-sdk";
 
 const client = await Serane.connect({
@@ -35,19 +38,20 @@ export const pages = [
       "The terminal and SDK use the same engine. Your provider handles inference, while file operations and commands run on your machine."],
     ["Choose an interface", "Use the [command line](cli) for interactive work or a single task. Use the [Node.js SDK](sdk) to manage conversations, stream responses and build your own approval UI.",
       "Already building an editor? Run `serane acp` to speak Agent Client Protocol directly. To extend what the agent can do, connect [MCP tools](tools)."],
-    ["Before you start", "Use a trusted project. Model requests can include code, tool output and instructions from your workspace. Approval rules are not a sandbox.",
+    ["Before you start", "SERANE is in private preview: there is no public download, Homebrew package, or npm SDK yet. If you have access to the repository, build it from source. Public installers and releases will come at launch.",
+      "SERANE is free and open source under the Apache License, Version 2.0. Bring your own provider API key or plan; you pay that provider for model use, not SERANE.",
+      "Use a trusted project. Model requests can include code, tool output and instructions from your workspace. Approval rules are not a sandbox.",
       "Start with [installation](installation), then choose a [model provider](providers)."]],
   [intro, "installation", "Installation",
-    "Install a prebuilt release, or build it from source. Both the CLI and the SDK need it.",
-    ["Install script", "On macOS 13 or newer, or on Linux:", ["Shell", `${script}
-serane --help`],
-      "It installs to `~/.local/share/serane` and `~/.local/bin`, and doesn’t need sudo. The Linux builds are static, so they run on any distribution."],
-    ["Update", "Serane looks for a new version when a session starts. Type `/update` to install it."],
-    ["Prerequisites", "To build from source on macOS or Linux, install CMake 3.20 or newer, a C++20 compiler and the libcurl development files. The default build fetches QuickJS for the `exec` tool."],
-    ["Build from source", "From the repository root:", ["Shell", build],
+    "Private preview: build from source if you have access to the repository. Public releases and installers come at launch.",
+    ["Build from source", "This is the only way to run SERANE today, and it requires access to the private repository. Sign in to GitHub first, then clone and build on macOS 13 or newer, or on Linux. There is no native Windows build; on Windows, build and run the Linux version inside WSL2.", ["Shell", build],
       "The PATH change lasts for this shell. For a build without QuickJS, add `-DSERANE_EXEC=OFF` to the configure command. Without AXTUI the CLI uses its text interface."],
-    ["Install locally", "Optional: install to your home directory and add `~/.local/bin` to your shell’s PATH.", ["Shell", "cmake --install build --prefix ~/.local --strip"],
-      "Next, configure a [provider](providers). For application development, install the [Node.js SDK](sdk) from npm."]],
+    ["Prerequisites", "To build from source on macOS or Linux, install CMake 3.20 or newer, a C++20 compiler and the libcurl development files. The default build fetches QuickJS for the `exec` tool."],
+    ["Install locally", "Optional: install your build to your home directory and add `~/.local/bin` to your shell’s PATH.", ["Shell", "cmake --install build --prefix ~/.local --strip"],
+      "Next, configure a [provider](providers). For application development, see the [Node.js SDK](sdk); it is not published to npm yet."],
+    ["At launch", "Public releases, a Homebrew package, and this install script will provide the one-command install. They do not work publicly yet, because the repository and its releases are private.", ["Shell", script],
+      "The script will install to `~/.local/share/serane` and `~/.local/bin`, without sudo. The Linux builds are static, so they run on any distribution."],
+    ["Update", "During the private preview there are no public releases to update to, so the update check will not find one; rebuild from source for newer code. At launch, Serane will look for a new version when a session starts, and `/update` will install it."]],
   [intro, "providers", "Models & providers",
     "Select who receives your prompts and which model handles the conversation.",
     ["Connect in a session", "Start `serane` and type `/login`. Sign in with ChatGPT in your browser, or choose a provider and paste its API key. You can connect as many as you like.",
@@ -112,7 +116,8 @@ serane restore`],
     ["Approvals", "It reads logs and configuration without asking, and asks before any change. Use `--approvals` to choose another mode."],
     ["Your keys", "Model requests go back through the SSH connection, and your computer adds the key. What the model reads on the server still goes to your model provider.",
       ["Note", "Someone who controls the server can’t read your key, but can make model requests while the session is open. Your computer passes on at most 500, or the number you set with `--max-requests`."]],
-    ["Requirements", "Linux on x86_64 or arm64, and a user who can sign in with ssh. Servers that forbid forwarding work too."]],
+    ["Requirements", "Linux on x86_64 or arm64, and a user who can sign in with ssh. Servers that forbid forwarding work too.",
+      "Private preview note: the first session downloads a static Linux Serane from that version’s release. There is no public release yet, so that download will fail until launch unless the binary is already cached."]],
   [cli, "websearch", "Web search",
     "Serane can search the web and read public pages, with any model provider. It uses Exa.",
     ["Searching", "Nothing to set up: ask for something current and it searches. Exa limits how much you can search without a key. To go beyond that, type `/login exa` or set `EXA_API_KEY`."],
@@ -121,12 +126,12 @@ serane restore`],
   [cli, "browser", "Browser & computer use",
     "Let Serane use web pages in Chrome, or apps on your Mac.",
     ["Browser", ["Shell", "serane --browser"],
-      "This opens an isolated Chrome. It needs Node.js 20 or later and Chrome. The first use downloads Playwright, about 3 MB."],
+      "This opens an isolated Chrome. It needs Node.js 20 or later and Chrome. The first use downloads Playwright, about 3 MB, from Serane’s release. During the private preview there is no public release to download it from, so use a build from source with the automation dependencies installed until launch."],
     ["macOS apps", ["Shell", "serane --computer-use"], "You can use both flags together. In normal modes, each operation asks for approval."]],
   [sdk, "sdk", "SDK quickstart",
     "Embed the same C++ agent in TypeScript or JavaScript. The SDK uses Node.js child processes, with no runtime packages or native addons.",
-    ["Install the SDK", "Use Node.js 20 or later. In your application directory, install the published package:", ["Shell", install],
-      "Install the [Serane executable](installation) separately; the npm package does not bundle it. Make sure `serane` is on your PATH or provide its path when connecting.",
+    ["Install the SDK", "Private preview: the SDK is not published to npm yet, and will only be published when it is ready for customers and users. Do not expect `npm install serane-sdk` to work today. Use Node.js 20 or later and build it from a checkout of the private repository, which requires access:", ["Shell", install],
+      "Build the [Serane executable](installation) separately; the SDK does not bundle it. Make sure `serane` is on your PATH or provide its path when connecting.",
       "Use ESM (`.mjs` or `type: module`). TypeScript projects should install `@types/node` and use NodeNext module resolution."],
     ["Run a prompt", "Set `OPENAI_API_KEY` first or change the [provider and model](providers). Save as `app.mjs` and run `node app.mjs`.", ["JavaScript", example],
       "The SDK starts `serane acp`. If the executable is not on PATH, pass `binary` with its absolute path to `connect`. This API is for Node, not the browser."],
