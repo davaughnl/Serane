@@ -44,3 +44,15 @@ test("spawn failure and unexpected EOF", async t => {
   const s = await client.createSession();
   await assert.rejects(s.prompt("exit"), /disconnected/);
 });
+
+test("malformed ACP outcomes cannot resolve a prompt or strand another session", async t => {
+  for (const input of ["missing", "both", "bad error"]) {
+    const client = await connect(t);
+    const waiting = await client.createSession();
+    const broken = await client.createSession();
+    await Promise.all([
+      assert.rejects(waiting.prompt("hang"), /Invalid ACP response outcome/),
+      assert.rejects(broken.prompt(input), /Invalid ACP response outcome/)
+    ]);
+  }
+});

@@ -48,6 +48,12 @@ export class Peer {
         if (typeof msg.id !== "number") throw new Error("Invalid ACP response");
         const call = this.pending.get(msg.id);
         if (!call) return;
+        // A null result is valid JSON-RPC. A missing or ambiguous outcome is not.
+        const hasError = "error" in msg;
+        if (hasError === ("result" in msg) ||
+            (hasError && (!Number.isInteger(msg.error?.code) || typeof msg.error?.message !== "string"))) {
+          throw new Error("Invalid ACP response outcome");
+        }
         this.pending.delete(msg.id);
         if (msg.error) call.reject(new RpcError(msg.error.code, msg.error.message));
         else call.resolve(msg.result);
