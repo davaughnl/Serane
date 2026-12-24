@@ -37,6 +37,8 @@ class View : public axtui::App, public Screen {
   // Runs `f` on the interface's thread. Can be called from any thread, such as the agent's.
   void post(std::function<void(Screen&)> f);
   void post_text(std::string_view delta);
+  // Sends the terminal a sequence that draws nothing, between frames. From any thread.
+  void report(const std::string& sequence);
 
   void user(const std::string& text) override;
   void command_start(const std::string& text) override;
@@ -55,6 +57,9 @@ class View : public axtui::App, public Screen {
   void cleared() override;
   void status() override {}
   void choose(Choices choices) override;
+  void ask(const Question& question) override;
+  void busy(const std::string& title, const std::string& detail) override;
+  void dialog_done() override;
   void quit() override { quit_ = true; }
 
   // For tests.
@@ -133,9 +138,16 @@ class View : public axtui::App, public Screen {
   void start_update();
   bool update_click(const std::string& id);  // false if the id isn't one of its buttons
 
+  // Choosing from a list, and a command's questions. See view_dialog.cpp.
   axtui::Node picker() const;
+  axtui::Node question_panel(double now) const;
+  axtui::Node framed(std::vector<axtui::Node> lines) const;  // set apart from the conversation by a rule
   void pick(size_t index);
   void close_picker();
+  void picker_key(const axtui::Event& e, double now);
+  void question_key(const axtui::Event& e);
+  void search(const std::string& query);
+  void end_question();
   bool paint_hero(axtui::Paint& p, axtui::Rect r, double now) const;  // whether it's still moving
   void paint_conversation(axtui::Paint& p, double dt);
   std::string doing() const;
@@ -167,6 +179,12 @@ class View : public axtui::App, public Screen {
   std::vector<std::string> queued_;  // as the backend said at the last frame
   std::optional<Choices> choices_;
   UpdateState update_, update_dismissed_;  // as the backend said at the last frame, and the one put away
+  std::string search_;         // what is typed to narrow choices_
+  std::vector<size_t> found_;  // the items that match it; choices_->selected is one of them unless it's empty
+  std::optional<Question> question_;
+  std::string unsent_;         // what was in the prompt before the question
+  std::string busy_, busy_detail_;
+  bool asked_ = false;         // the latest command asked something
 
   std::mutex mu_;
   std::vector<std::function<void(Screen&)>> posted_;

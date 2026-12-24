@@ -14,6 +14,7 @@
 
 #include "composer.hpp"
 #include "display_path.hpp"
+#include "session_status.hpp"
 
 namespace ax {
 
@@ -132,10 +133,17 @@ void Term::reply(std::string_view s) {
   sink_(safe, ansi::markdown);
 }
 
-void Term::set_sink(Sink sink) {
+void Term::set_sink(Sink sink, std::function<void(const std::string&)> reports) {
   std::lock_guard<std::recursive_mutex> g(mu_);
   sink_ = std::move(sink);
+  reports_ = std::move(reports);
   style_ = nullptr;
+}
+
+void Term::report(const std::string& sequence) {
+  std::lock_guard<std::recursive_mutex> g(mu_);
+  if (reports_) return reports_(sequence);
+  control(sequence);
 }
 
 void Term::diff(const std::vector<DiffLine>& lines) {
@@ -205,6 +213,7 @@ void Term::preview(const std::string& text, bool error, int max_lines) {
 }
 
 void TerminalFrontend::block_start(const std::string& type) {
+  if (status_) status_->saved();  // a new conversation has been saved by now
   if (type == "compaction") {
     t_.ensure_newline();
     t_.styled(ansi::dim, "[compacting context…]\n");
@@ -247,6 +256,15 @@ void TerminalFrontend::tool_start(const std::string&, const std::string& name, c
   t_.styled(ansi::cyan, "● ");
   t_.styled(ansi::bold, name);
   t_.out(" " + tool_summary(name, input) + "\n");
+  if (status_) status_->tool_started(name, input);
+}
+
+void TerminalFrontend::task_start(const std::string& id, const std::string& title) {
+  if (status_) status_->task_started(id, title);
+}
+
+void TerminalFrontend::task_end(const std::string& id) {
+  if (status_) status_->task_ended(id);
 }
 
 Frontend::Approval TerminalFrontend::approve(const std::string&, const std::string& name, const json::Value& input,
@@ -256,6 +274,7 @@ Frontend::Approval TerminalFrontend::approve(const std::string&, const std::stri
     t_.styled(ansi::yellow, "  denied: approval needs a terminal (stdin is not a TTY); pass -y to allow tools\n");
     return Approval::Deny;
   }
+  const SessionStatus::Asking asking(status_, name, input, about);
   // So that what is typed into the message box can't be an answer.
   struct Closed {
     Composer* c;

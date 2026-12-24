@@ -214,6 +214,7 @@ struct Processes::Proc {
   bool background = false;   // the model knows it by number
   bool told_exit = false;    // the model knows the exit code
   bool stopped = false;      // by us
+  bool watched = false;      // the user has its log open
   size_t total = 0, seen = 0;  // bytes read; of those, how many were reported
   size_t added = 0;            // bytes of text made from them
   Clock::time_point last_output;
@@ -288,6 +289,19 @@ struct Processes::Proc {
     last_line.append(piece.substr(piece.size() > 200 ? piece.size() - 200 : 0));
     if (last_line.size() > 200) last_line.erase(0, last_line.size() - 200);
     line_done = s.back() == '\n';
+  }
+
+  // For a watcher: what is left of its output, and how it ended. Call with mu held.
+  void write_end() {
+    if (!log_failed) {
+      std::string rest;
+      cleaner.flush(rest);
+      add(rest);
+    }
+    const int f = open((log_path(".log") + ".end").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (f < 0) return;
+    write_fd(f, status());
+    close(f);
   }
 
   // Where the whole output is, for the model ("" if it is all in the result).

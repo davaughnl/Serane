@@ -13,6 +13,7 @@
 namespace ax {
 
 class Composer;
+class SessionStatus;
 
 namespace ansi {
 constexpr const char* dim = "\x1b[2m";
@@ -71,11 +72,15 @@ class Term {
   // Sends what would be printed here instead, with the style it would have (an ansi:: code, or null).
   // For an interface that draws the screen itself. Control codes are dropped. Empty prints again.
   using Sink = std::function<void(std::string_view text, const char* style)>;
-  void set_sink(Sink sink);
+  // `reports` gets what report() is given.
+  void set_sink(Sink sink, std::function<void(const std::string&)> reports = {});
+  // Sends the terminal a sequence that draws nothing, whoever draws the screen.
+  void report(const std::string& sequence);
 
  private:
   std::recursive_mutex mu_;
   Sink sink_;
+  std::function<void(const std::string&)> reports_;
   const char* style_ = nullptr;
   bool color_;
   char last_ = '\n';
@@ -102,10 +107,15 @@ class TerminalFrontend : public Frontend {
   const std::atomic<bool>* send_now() const override;
   // Lets the user queue messages during turns.
   void set_composer(Composer* composer) { composer_ = composer; }
+  // Told what the agent is doing, for the terminal.
+  void set_status(SessionStatus* status) { status_ = status; }
+  void task_start(const std::string& id, const std::string& title) override;
+  void task_end(const std::string& id) override;
 
  private:
   void end_thinking();
   Composer* composer_ = nullptr;
+  SessionStatus* status_ = nullptr;
   Term& t_;
   bool show_thinking_;
   bool in_thinking_ = false;

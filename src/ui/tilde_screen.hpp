@@ -30,6 +30,9 @@ class TildeScreen : public Screen {
   void status() override { to_.status(); }
   void choose(Choices choices) override;
   void quit() override { to_.quit(); }
+  void ask(const Question& question) override;
+  void busy(const std::string& title, const std::string& detail) override;
+  void dialog_done() override { to_.dialog_done(); }
 
  private:
   Screen& to_;

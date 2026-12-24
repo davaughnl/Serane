@@ -3,11 +3,13 @@
 #pragma once
 #include <ctime>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "tools.hpp"  // DiffLine
 #include "choices.hpp"
+#include "dialog.hpp"
 #include "diff.hpp"
 #include "git_changes.hpp"
 #include "update.hpp"
@@ -55,6 +57,11 @@ class Screen {
   virtual void cleared() = 0;                         // the conversation started again
   virtual void status() = 0;                          // what the backend says about itself changed
   virtual void choose(Choices choices) = 0;
+  // For a command that asks as it goes: a line of text, or that it's working on something. Each replaces the last
+  // question. dialog_done() comes when the command ends.
+  virtual void ask(const Question&) {}
+  virtual void busy(const std::string& /*title*/, const std::string& /*detail*/) {}
+  virtual void dialog_done() {}
   virtual void quit() = 0;
 };
 
@@ -88,6 +95,8 @@ class Backend {
   virtual std::vector<std::string> take_back() = 0;     // and forget them
   virtual void answer(Answer a, const std::string& feedback) = 0;
   virtual void cancel() = 0;
+  // The answer to ask(), or to choose() with Choices::replies. Nothing if the user went back.
+  virtual void reply(std::optional<std::string>) {}
   // The folder's files, relative to it, for @ mentions: null while they're still being listed (the screen is
   // woken when they are). Read on the interface's thread.
   virtual std::shared_ptr<const std::vector<std::string>> files() { return nullptr; }

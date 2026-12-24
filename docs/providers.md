@@ -13,6 +13,8 @@ All three adapters use the same agent, tools, approvals, saved conversations, an
 OpenAI-compatible Chat Completions servers need `openai-completions`; a base URL override alone does not change
 the protocol. Gemini, Bedrock and other distinct protocols need additional adapters.
 
+To connect a built-in or configured provider, type `/login` in a session, or set its variable. A variable wins over a saved key.
+
 ## Add a local server
 
 For Cerebras Inkling 2 Small, set `CEREBRAS_API_KEY` and run `pikachu -p cerebras -m inkling-2-small`.

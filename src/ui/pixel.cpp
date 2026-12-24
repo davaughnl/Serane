@@ -67,7 +67,8 @@ bool run_pixel(Repl& repl, const std::function<void()>& start) {
   repl.set_frontend(bridge);
   repl.may_pick = false;
   set_screen_owned(true);
-  term.set_sink([&bridge](std::string_view text, const char* style) { bridge.print(text, style); });
+  term.set_sink([&bridge](std::string_view text, const char* style) { bridge.print(text, style); },
+                [&view](const std::string& sequence) { view.report(sequence); });
   Started app(view, [&] { bridge.start(start); });
   const std::string error = axtui::run(app);
   bridge.stop();
@@ -77,6 +78,8 @@ bool run_pixel(Repl& repl, const std::function<void()>& start) {
   repl.set_frontend(before);
   if (!app.started()) return false;  // it couldn't show anything: `error` says why, and the text interface will do
   (void)error;
+  // Only if the user quit: when the terminal itself goes, it should bring this conversation back.
+  if (view.finished()) repl.status().closed();
   repl.finish(bridge.unsent());
   return true;
 }

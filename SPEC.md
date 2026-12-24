@@ -579,11 +579,21 @@ benchmark shows it helps.
 - [ ] Esc to interrupt, double-Esc to rewind
 - [ ] Interrupting a reply can take a second, because libcurl only checks that often while no data arrives
 - [ ] Notifications on turn end (terminal bell / OSC 9 / OSC 777)
+- [x] Telling the terminal what pikachu is doing and how to resume it (`terminal_host.cpp`, `session_status.cpp`): OSC 7501 and
+      OSC 7577, for Rex. `SessionStatus` turns what a session does into reports, and a `TerminalHost` sends them, so another
+      terminal needs only another host.
+      - Sequences go through `Term::report`. While the pixel interface draws, its thread writes them between frames.
+      - `OSC7577_TOKEN` leaves the environment at startup, before any thread or child, so commands can't register one.
+      - Quitting clears the resume record. Losing the terminal (SIGHUP, SIGTERM) doesn't: that is when it's needed.
 - [ ] Themes respecting `NO_COLOR`, light/dark detection
 
 ## Phase 7 — providers and platforms
 
-- [ ] Model switching mid-session (`/model`), per-message effort
+- [x] Model switching mid-session (`/model`), across every connected provider: another provider's model takes over as `/handoff`
+      does (`model_list.cpp`, `repl_models.cpp`)
+- [x] Connecting providers in a session (`/login`, `/logout`): keys are checked, then kept in `~/.pikachu/keys.json` with mode 0600
+      and never put in the environment. A session can start with no provider, and asks for one (`connect.cpp`)
+- [ ] Per-message effort
 - [ ] Claude on Bedrock / Vertex / Foundry endpoints
 - [x] Responses API (`responses.cpp`): OpenAI, xAI, Vercel AI Gateway, OpenCode, or any server that has it
       (`OPENAI_BASE_URL`). Requests are stateless (`store: false`). Output items, with their encrypted reasoning, are
@@ -592,7 +602,8 @@ benchmark shows it helps.
       are sent with `strict: false`, so optional fields stay optional
 - [x] Compaction on these providers: the model writes the summary as an ordinary reply that isn't shown, and it goes
       first in the history as an `<pikachu-note>`. Otherwise it works as it does for Claude
-- [x] Choosing a provider (`provider.cpp`): `-p`, `PIKACHU_PROVIDER`, Anthropic if it has a key, or the only one set up.
+- [x] Choosing a provider (`provider.cpp`): `-p`, `PIKACHU_PROVIDER`, the one last chosen in a session, Anthropic if it has a key,
+      or the only one set up.
       pikachu never guesses between several. `pikachu models` lists a provider's models
 - [x] Sign in with ChatGPT (`chatgpt.cpp`), as documented at developers.openai.com/siwc/token-sharing-open-source:
       a public client registered at the first sign-in, PKCE, a callback on 127.0.0.1 checked against `state`, and

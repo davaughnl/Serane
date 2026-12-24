@@ -69,7 +69,7 @@ class Api:
 class Terminal:
     """Answers the checks a kitty-graphics terminal answers, and keeps what is sent."""
 
-    def __init__(self, api, ws, home, args=(), plain=False):
+    def __init__(self, api, ws, home, args=(), plain=False, env=None):
         self.raw, self.alt, self.images = b"", False, 0
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -77,6 +77,9 @@ class Terminal:
             os.environ.update({ "PIKACHU_APPROVALS": "ask","PATH": "/usr/bin:/bin", "HOME": home, "TERM": "xterm-256color", "PIKACHU_UI": "pixel",
                                "NO_MOTION": "1", "ANTHROPIC_API_KEY": "test",
                                "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server.server_port}"})
+            if env is not None:
+                for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"): del os.environ[k]
+                os.environ.update(env)
             if plain: os.environ["PIKACHU_UI"] = "plain"
             os.chdir(ws)
             time.sleep(0.1)  # until the size is set
@@ -226,4 +229,5 @@ def main():
         until(plain.exited, "plain interface exit", pump=plain.pump)
 
 
-main()
+if __name__ == "__main__":
+    main()

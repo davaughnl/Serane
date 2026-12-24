@@ -40,6 +40,21 @@ void apply_defaults(Config& cfg, bool model_set, bool effort_set) {
                       effort == "xhigh" || effort == "max")) cfg.effort = effort;
 }
 
+// Next to the providers' own entries, which are objects.
+std::string default_provider() {
+  json::Value root;
+  std::string error;
+  return read_defaults(root, error) ? root["provider"].as_str() : "";
+}
+
+bool save_default_provider(const std::string& provider, std::string& error) {
+  json::Value root;
+  if (!read_defaults(root, error)) return false;
+  if (root["provider"].as_str() == provider) return true;
+  root.set("provider", provider);
+  return write_all(path(), root.dump() + "\n", error);
+}
+
 bool save_default(const std::string& provider, const std::string& key, const std::string& value, std::string& error) {
   json::Value root;
   if (!read_defaults(root, error)) return false;

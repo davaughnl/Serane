@@ -67,6 +67,7 @@ void Processes::read_output(std::shared_ptr<Proc> p) {
   // Under the lock: nothing may signal this pid once it is free for reuse.
   while (waitpid(p->pid, nullptr, exited ? 0 : WNOHANG) < 0 && errno == EINTR) {}
   p->ended = true;
+  if (p->watched) p->write_end();
   p->cv.notify_all();
 }
 
@@ -139,6 +140,26 @@ std::shared_ptr<Processes::Proc> Processes::find(int id) const {
   return nullptr;
 }
 
+Processes::Log Processes::watch(int id) {
+  std::shared_ptr<Proc> p;
+  {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto matches = [&](const std::shared_ptr<Proc>& q) { return q->background && (id ? q->id == id : !p || q->id > p->id); };
+    for (const auto& q : procs_)
+      if (matches(q)) p = q;
+    if (!p)  // it has ended
+      for (const Ended& e : ended_)
+        if (matches(e.proc)) p = e.proc;
+  }
+  if (!p) return {};
+  std::lock_guard<std::mutex> g(p->mu);
+  const std::string path = p->log_path(".log");
+  if (!p->log_started || path.empty() || access(path.c_str(), R_OK) != 0) return {};
+  if (p->ended && !p->watched) p->write_end();
+  p->watched = true;
+  return {p->id, path, short_command(p->command)};
+}
+
 void Processes::retire(const std::shared_ptr<Proc>& p) {
   if (p->reader.joinable()) p->reader.join();
   std::string summary;
@@ -157,7 +178,7 @@ void Processes::retire(const std::shared_ptr<Proc>& p) {
   if (summary.empty() && !p->log_started) return;
   ended_.push_back({p->id, std::move(summary), p});
   if (ended_.size() > kMaxEnded) {
-    for (const char* suffix : {".log", "-recent.log"})
+    for (const char* suffix : {".log", "-recent.log", ".log.end"})
       if (const std::string path = ended_.front().proc->log_path(suffix); !path.empty()) unlink(path.c_str());
     ended_.pop_front();
   }

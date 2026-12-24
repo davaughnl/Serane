@@ -1,9 +1,7 @@
 #include "repl.hpp"
 
 #include <algorithm>
-#include <charconv>
 
-#include "provider.hpp"
 #include "defaults.hpp"
 #include "undo.hpp"
 
@@ -39,7 +37,7 @@ bool Repl::restore_choices() {
 bool Repl::settings_command(const std::string& input) {
   const size_t split = input.find_first_of(" \t");
   const std::string name = input.substr(0, split);
-  if (name != "/model" && name != "/effort" && name != "/approvals") return false;
+  if (name != "/effort" && name != "/approvals") return false;
   std::string arg = split == std::string::npos ? "" : input.substr(split + 1);
   const size_t first = arg.find_first_not_of(" \t");
   arg = first == std::string::npos ? "" : arg.substr(first, arg.find_last_not_of(" \t") - first + 1);
@@ -97,55 +95,7 @@ bool Repl::settings_command(const std::string& input) {
     }
     return true;
   }
-
-  if (arg.empty()) {
-    shown_models_.clear();
-    std::string error;
-    if (!list_models(cfg, shown_models_, error)) {
-      warn("couldn't load the provider's models: " + error);
-      if (const Provider* p = find_provider(cfg.provider))
-        for (const auto& m : p->models) shown_models_.push_back(m.id);
-      if (!shown_models_.empty()) term_.out("built-in suggestions (availability isn't verified):\n");
-    }
-    if (shown_models_.empty()) term_.out("the provider returned no models; enter an ID with /model <id>\n");
-    if (present_choices && !shown_models_.empty()) {
-      Choices choices{"Select model"};
-      choices.subtitle = "For this conversation and new ones. Any other model: /model <id>.";
-      for (size_t i = 0; i < shown_models_.size(); ++i) {
-        const std::string& model = shown_models_[i];
-        if (model == cfg.model) choices.selected = i, choices.current = static_cast<long>(i);
-        choices.items.push_back({model, "", "/model " + std::to_string(i + 1)});
-      }
-      present_choices(std::move(choices));
-      return true;
-    }
-    for (size_t i = 0; i < shown_models_.size(); ++i)
-      term_.out(std::to_string(i + 1) + ". " + visible(shown_models_[i]) +
-                (shown_models_[i] == cfg.model ? "  (current)" : "") + "\n");
-    term_.out("choose with /model <number or id>\n");
-    return true;
-  }
-
-  size_t number = 0;
-  const auto [end, ec] = std::from_chars(arg.data(), arg.data() + arg.size(), number);
-  if (ec == std::errc() && end == arg.data() + arg.size()) {
-    if (number == 0 || number > shown_models_.size()) {
-      warn("that model number isn't in the last /model list");
-      return true;
-    }
-    arg = shown_models_[number - 1];
-    if (const size_t annotation = arg.find("  ("); annotation != std::string::npos) arg.resize(annotation);
-  }
-  if (arg.find_first_of(" \t\r\n") != std::string::npos) {
-    warn("use /model followed by one model ID or a number from the list");
-    return true;
-  }
-  cfg.model = arg;
-  agent_->save_settings();
-  std::string error;
-  if (!save_default(cfg.provider, "model", arg, error)) warn("could not save default model: " + error);
-  term_.out("model set to " + visible(arg) + "\n");
-  return true;
+  return false;
 }
 
 }  // namespace ax

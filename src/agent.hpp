@@ -135,6 +135,10 @@ class Frontend {
   // ask for it. Unlike cancelling, this never stops anything that is running.
   virtual const std::atomic<bool>* send_now() const { return nullptr; }
 
+  // A child agent of the `task` tool began or finished its task.
+  virtual void task_start(const std::string& id, const std::string& title) { (void)id, (void)title; }
+  virtual void task_end(const std::string& id) { (void)id; }
+
   virtual void notice(Level level, const std::string& message) { (void)level, (void)message; }
   // How many files changed in the turn that is ending, all of which can be undone.
   virtual void files_changed(size_t files) { (void)files; }

@@ -372,8 +372,13 @@ ToolResult run_task_group(const TaskRequest& request, const TeamConfig& team, co
     threads.emplace_back([&] {
       for (size_t i; (i = next.fetch_add(1)) < children.size();) {
         Child& c = *children[i];
-        if (!c.cancel.load()) run_child(c, broker, fe);
-        else c.stop = "cancelled";
+        if (!c.cancel.load()) {
+          broker.post([&fe, &c] { fe.task_start(c.spec->id, visible(c.spec->title)); });
+          run_child(c, broker, fe);
+          broker.post([&fe, &c] { fe.task_end(c.spec->id); });
+        } else {
+          c.stop = "cancelled";
+        }
         const std::string line = c.label + ": " + (c.stop == "end_turn" ? "done" : c.stop) + " in " +
                                  std::to_string(static_cast<long>(c.seconds)) + " s";
         broker.post([&fe, line] { fe.notice(Frontend::Level::Info, visible(line)); });

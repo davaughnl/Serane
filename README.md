@@ -33,7 +33,13 @@ cmake -S . -B build
 cmake --build build -j
 ```
 
-Choose a provider and start a session:
+Start a session, and connect a provider in it: sign in with ChatGPT or paste an API key.
+
+```sh
+./build/pikachu
+```
+
+Or from the command line:
 
 ```sh
 # Sign in with ChatGPT, then start an interactive session
@@ -83,12 +89,22 @@ There are two ways to use a model:
 | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | `lyber` | `LYBER_API_KEY` | `deepseek-v4.1-flash-1214-abliterated` |
 
-Without `-p`, pikachu uses Anthropic if it has a key, else the only other one you have set up. If there are several, it
-asks you to choose rather than guess who gets your code. `pikachu models -p <provider>` lists models, and `-m` picks one.
-In an interactive session, `/model` opens the provider's available models and `/effort` opens reasoning levels.
-Use the arrow keys and Enter to choose, or Escape to cancel. `/history`, `/resume`, and `/attach` also offer
-conversation selectors. You can also type `/model <id>` or `/effort high` directly. The next
-request uses the new settings; supported reasoning levels vary by model.
+Without `-p`, pikachu uses the provider you last chose with `/model`, else Anthropic if it has a key, else the only other one
+you have set up. If there are several, it asks you to choose rather than guess who gets your code. `pikachu models -p <provider>`
+lists models, and `-m` picks one.
+
+In an interactive session:
+
+- `/login` connects a provider: it opens your browser for ChatGPT, or takes an API key and checks it. Connect as many as you
+  like. Keys are kept in `~/.pikachu/keys.json`, readable only by you; a variable such as `OPENAI_API_KEY` wins over a saved
+  one. `/logout` disconnects one.
+- `/model` lists the models of every connected provider. Type to search, by model or provider. Choosing another provider's
+  model in the middle of a conversation carries on as [`/handoff`](#saved-conversations) does. `/model <id>` and
+  `/model <provider>:<id>` work too.
+- `/effort` opens reasoning levels, which vary by model.
+
+Use the arrow keys and Enter to choose, or Escape to go back. `/history`, `/resume`, and `/attach` also offer
+conversation selectors. The next request uses the new settings.
 Some OpenCode models use another API, which OpenCode says it translates. Its free models only work in OpenCode itself.
 Each address can be changed with `<PREFIX>_BASE_URL` (such as `OPENAI_BASE_URL`), for servers with a Responses API.
 Use `-e default` for models without reasoning settings.
@@ -282,6 +298,21 @@ Approvals are answered in the prompt: `y`, `a` (always) or `n`, then Enter, or t
 the half second after a question appears don't answer it. `/restore <id>` doesn't ask again, as typing the id confirms
 it. `/resume` lists conversations, and `/resume <number>` continues one.
 
+### In Rex
+
+In [Rex](https://www.superlogical.com/rex), pikachu tells the terminal what it is doing, so tabs and the session picker show
+when it works, needs your approval, has finished or has failed. Child agents in team mode are reported too. This uses the
+[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501); `PIKACHU_STATUS=on` sends it
+to any terminal, and `off` sends nothing.
+
+It also tells Rex how to continue the open conversation (OSC 7577), so Rex can bring it back after a restart or crash, but
+not after you quit. Rex only does that for programs you trust: add the rule in [docs/rex.md](docs/rex.md) to your Rex
+configuration. A conversation started with `--yolo` comes back in `auto` mode.
+
+Two commands open panes, and nothing else does. `/ps open [id]` shows a process's output below the conversation as it grows
+(`/ps close [id]` closes it, and the process goes on), and `/diff` shows what changed since the last commit on the right.
+pikachu closes its panes when it exits. None of this works inside tmux or screen.
+
 ### Messages while pikachu works
 
 While pikachu works, there is a message box at the bottom of the terminal, also with `pikachu -a`:
@@ -381,7 +412,8 @@ patch, every file it names must be one). Files outside it
   credential variables named by custom providers). To pass some on, for example for tests that
   need one, name them before starting pikachu: `PIKACHU_PASS_KEYS=OPENAI_API_KEY,XAI_API_KEY`. To give one to a single MCP server,
   set it in that server's `env`. Agents run with `pikachu -a` still get them all. This prevents accidental leaks, but doesn't
-  stop a command that looks for keys: it can read files and the environment pikachu started with (`ps eww` on macOS).
+  stop a command that looks for keys: it can read files, such as the keys saved with `/login`, and the environment pikachu
+  started with (`ps eww` on macOS).
   Other variables, such as `GITHUB_TOKEN`, are passed on.
 - Token use, with any provider: each turn ends with its request count and how much of its input came from the prompt
   cache. pikachu warns when a request misses a cache it should have hit, and before a model or effort change makes the next
@@ -575,6 +607,10 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/session.cpp` | Saved conversations: an append-only log, with locking and crash recovery |
 | `src/history.cpp` | Shows saved conversations, and turns them into reference for the model |
 | `src/handoff.cpp`, `src/repl_handoff.cpp` | `/handoff`: the account another model gets, and switching to it |
+| `src/connect.cpp`, `src/credentials.cpp` | `/login` and `/logout`, and the API keys they save |
+| `src/model_list.cpp`, `src/repl_models.cpp` | `/model`: every connected provider's models, and switching between them |
+| `src/dialog.hpp` | Questions a command asks as it goes, answered in either interface (`src/ui/view_dialog.cpp` draws them) |
+| `src/panes.cpp`, `src/follow_log.cpp`, `src/repl_panes.cpp` | Panes beside the conversation (Rex), and what runs in them |
 | `src/chatgpt.cpp` | Sign in with ChatGPT: PKCE, ID token checks, saved session and refresh |
 | `src/agent.cpp` | Agent loop, retries with backoff, approvals, Ctrl-C handling, usage line |
 | `src/roles.cpp` | Team mode: built-in roles, `team.json`, and the configuration each child runs with |

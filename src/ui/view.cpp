@@ -75,6 +75,12 @@ void View::post_text(std::string_view delta) {
   if (first) wake();
 }
 
+void View::report(const std::string& sequence) {
+  post([this, sequence](Screen&) {
+    if (term_) term_->write(sequence);
+  });
+}
+
 void View::post(std::function<void(Screen&)> f) {
   {
     std::lock_guard<std::mutex> g(mu_);
@@ -86,28 +92,6 @@ void View::post(std::function<void(Screen&)> f) {
     posted_.push_back(std::move(f));
   }
   wake();
-}
-
-void View::choose(Choices choices) {
-  if (choices.items.empty()) return;
-  choices.selected = std::min(choices.selected, choices.items.size() - 1);
-  choices_ = std::move(choices);
-  menu_closed_ = true;
-  scroll_.follow = true;
-}
-
-void View::pick(size_t index) {
-  if (!choices_ || index >= choices_->items.size()) return;
-  const std::string command = choices_->items[index].command;
-  choices_.reset();
-  picked_from_list_ = true;
-  backend_.submit(command);
-}
-
-void View::close_picker() {
-  choices_.reset();
-  // A command that only opened the picker leaves nothing behind.
-  if (!entries_.empty() && entries_.back().kind == Entry::Kind::Command && entries_.back().pieces.empty()) entries_.pop_back();
 }
 
 // ---- what the backend reports ----
@@ -269,7 +253,7 @@ void View::toggle(size_t i) {
 
 std::optional<View::Menu> View::menu() const {
   const std::string& s = editor_.text();
-  if (menu_closed_ || !approval_.empty() || s.empty()) return {};
+  if (menu_closed_ || !approval_.empty() || question_ || s.empty()) return {};
   if (s[0] != '/' || s.find_first_of(" \n") != std::string::npos) return mentions();
   Menu m;
   const std::string q = lower(s);
@@ -338,7 +322,7 @@ bool View::command(const std::string& s) {
 
 void View::enter(double) {
   if (!approval_.empty()) return choose_option(approval_pick_);
-  if (choices_) return pick(choices_->selected);
+  if (choices_) return found_.empty() ? void() : pick(choices_->selected);
   if (auto m = menu(); m && !m->items.empty()) {
     if (m->files) return complete(*m);  // enter chooses a path; the next one sends
     editor_.set("/" + m->items[std::min(picked_, m->items.size() - 1)].id);
@@ -389,18 +373,11 @@ void View::copy_prompt_selection(double now) {
 
 void View::key(const Event& e, double now) {
   if (choices_ && approval_.empty()) {
-    const size_t n = choices_->items.size();
-    size_t& at = choices_->selected;
-    if (e.is_ctrl('c') || e.key == Key::Escape) close_picker();
-    else if (e.key == Key::Up || e.is_ctrl('p')) at = (at + n - 1) % n;
-    else if (e.key == Key::Down || e.is_ctrl('n') || e.key == Key::Tab) at = (at + 1) % n;
-    else if (e.key == Key::PageUp) at = at > 8 ? at - 8 : 0;
-    else if (e.key == Key::PageDown) at = std::min(n - 1, at + 8);
-    else if (e.key == Key::Home) at = 0;
-    else if (e.key == Key::End) at = n - 1;
-    else if (e.key == Key::Enter && !e.shift && !e.alt) enter(now);
-    else if (e.key == Key::Char && e.text.size() == 1 && e.text[0] >= '1' && e.text[0] <= '9' && static_cast<size_t>(e.text[0] - '1') < n)
-      pick(static_cast<size_t>(e.text[0] - '1'));  // as in Claude Code: a number chooses at once
+    return picker_key(e, now);
+  }
+  if (question_ && approval_.empty()) return question_key(e);
+  if (!busy_.empty() && approval_.empty()) {
+    if (e.is_ctrl('c') || e.key == Key::Escape) backend_.cancel();
     return;
   }
   if (!approval_.empty() && approval_key(e)) return;
@@ -474,6 +451,7 @@ void View::mouse(const Event& e, double now) {
     prompt_top_ = std::clamp(prompt_top_ + (e.mouse == Event::Mouse::WheelUp ? -3 : 3), 0, std::max(0, prompt_count_ - 8));
     prompt_follow_ = false;
   } else if (e.mouse == Event::Mouse::Press && e.button == 0 && prompt_rect_.contains(e.x, e.y)) {
+    if (question_) return;  // it may be a secret, which can't be selected and copied
     const size_t pos = prompt_position(e.x, e.y);
     editor_.set(editor_.text(), editor_.text().size() - pos);
     prompt_anchor_ = prompt_end_ = pos;
@@ -541,7 +519,16 @@ void View::event(const Event& e, double now) {
     return;
   if (e.type == Event::Type::Mouse) mouse(e, now);
   else if (e.type == Event::Type::Key) key(e, now);
-  else if (e.type == Event::Type::Paste) {
+  else if (e.type == Event::Type::Paste && approval_.empty() && (choices_ || question_ || !busy_.empty())) {
+    std::string s = trim(e.text);
+    std::replace(s.begin(), s.end(), '\n', ' ');
+    if (choices_ && choices_->search) search(search_ + s);
+    if (!choices_ && question_) {
+      Event line = e;
+      line.text = s;
+      editor_.handle(line);
+    }
+  } else if (e.type == Event::Type::Paste) {
     if (!approval_.empty() && !telling()) approval_pick_ = approval_options().size() - 1;  // pasted text is what to do
     erase_prompt_selection();
     editor_.handle(e), menu_closed_ = true, prompt_follow_ = true;

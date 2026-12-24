@@ -27,6 +27,7 @@
 #include "login_env.hpp"
 #include "mcp.hpp"
 #include "process.hpp"
+#include "panes.hpp"
 #include "repl.hpp"
 #include "session.hpp"
 #include "team_cli.hpp"
@@ -133,6 +134,7 @@ void usage() {
       "                                   window isn't known)\n"
       "  PIKACHU_UI                            pixel: try the pixel interface in any terminal (it's tried in Rex,\n"
       "                                   Ghostty, kitty and WezTerm); plain: never use it\n"
+      "  PIKACHU_STATUS                        on or off: tell the terminal what pikachu is doing (default: in Rex)\n"
       "  PIKACHU_UPDATE_CHECK                  off: don't look for new versions when a session starts\n"
       "  PIKACHU_FONT                          the pixel interface's monospaced font\n"
       "  PIKACHU_PASS_KEYS                     the API keys above that commands and MCP servers may have, such\n"
@@ -141,6 +143,7 @@ void usage() {
       "the next prompt. Ctrl-S sends it now: a reply is interrupted, and a command keeps running in the\n"
       "background. Up takes queued messages back. Ctrl-C stops, and sends nothing.\n\n"
       "interactive commands: /model [id or number]  /effort [level]  /compact  /clear  /usage  /mcp  /ps  /stop <id>  /exit\n"
+      "in Rex: /ps open [id]  a process's output in a pane    /ps close [id]    /diff  what changed, in a pane\n"
       "  /team [on|off]    list team-mode roles, or turn team mode on or off for new conversations\n"
       "  /history [all]    list saved conversations, numbered; <chat> below can be one of these numbers\n"
       "  /show [<chat>]    show this conversation, or another one, with its turns numbered\n"
@@ -150,6 +153,8 @@ void usage() {
       "  /fork [<n>]       switch to a copy of this conversation, or of its first n turns\n"
       "  /handoff [<provider>[:<model>]] [<message>]\n"
       "                    carry on with another provider or model, which gets an account of this conversation\n"
+      "  /model            switch models, of any connected provider\n"
+      "  /login  /logout   connect a provider (sign in, or add its API key), or disconnect one\n"
       "  /attach <chat>    give the model a past conversation with your next message; /detach undoes it\n"
       "  /update           install the latest version of pikachu");
 }
@@ -191,7 +196,9 @@ std::vector<ax::McpServerConfig> mcp_servers(const std::string& cwd, ax::Term& t
 int main(int argc, char** argv) {
   // Run by commands, so it's kept apart from everything else pikachu does.
   if (argc > 2 && std::string(argv[1]) == "mcp" && std::string(argv[2]) == "call") return ax::run_mcp_call(argc - 3, argv + 3);
+  if (argc == 5 && std::string(argv[1]) == "follow-log") return ax::follow_log(argv[2], std::atol(argv[3]), argv[4]);  // in a pane
 
+  const std::string resume_token = ax::take_resume_token();
   ax::Config cfg;
   cfg.color = isatty(STDOUT_FILENO) && !env("NO_COLOR");
   std::string prompt, agent_id, command, provider, model;
@@ -548,6 +555,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  const bool interactive = prompt.empty() && tty_in && isatty(STDOUT_FILENO);
   std::unique_ptr<ax::SessionLog> log;
   ax::SavedSession saved;
   std::string error;
@@ -564,7 +572,15 @@ int main(int argc, char** argv) {
     if (effort_set) what.effort = cfg.effort;
     if (!ax::open_session(what, cfg, log, saved, error)) return fail(error);
   } else if (!ax::set_provider(cfg, provider, model, error)) {
-    return fail(error);
+    // A session can start without a provider: the user connects one, or chooses between several, in it.
+    const char* named = env("PIKACHU_PROVIDER");
+    const std::string wanted = !provider.empty() ? provider : named ? named : "";
+    const ax::Provider* p = ax::find_provider(wanted);
+    if (!interactive || !ax::provider_config_error().empty() || (!wanted.empty() && (!p || ax::connection(*p) != ax::Connection::None)))
+      return fail(error);
+    if (!wanted.empty()) term.styled(ax::ansi::yellow, ax::visible(p->label) + " isn't connected yet\n");
+    cfg.provider.clear();
+    cfg.model.clear();
   }
   if (!resuming) ax::apply_defaults(cfg, !model.empty() || (env("PIKACHU_MODEL") && *env("PIKACHU_MODEL")), effort_set);
   if (!ax::apply_team(cfg, team, team_flag, term)) return 1;
@@ -579,6 +595,10 @@ int main(int argc, char** argv) {
   const std::string title = saved.title;
   if (resuming) agent->resume(std::move(log), std::move(saved), what.fork);
   ax::Repl repl(term, mcp, fe, std::move(agent));
+  if (isatty(STDOUT_FILENO))
+    repl.status().set_host(ax::make_terminal_host(env, resume_token, [&](const std::string& s) { term.report(s); }));
+  repl.panes().set_host(ax::make_pane_host(env));
+  fe.set_status(&repl.status());
   auto attach_all = [&] {
     for (const auto& ref : references)
       if (!repl.attach(ref, error)) term.styled(ax::ansi::yellow, error + "\n");
@@ -587,12 +607,13 @@ int main(int argc, char** argv) {
   int rc = 0;
   if (!prompt.empty()) {
     attach_all();
-    rc = ax::exit_code(repl.agent().run_user_turn(prompt));
+    rc = ax::exit_code(repl.run_user_turn(prompt));
     auto& processes = repl.agent().processes();
     if (rc != 130)  // the task may be a server to leave running, but Ctrl-C stops everything
       for (const auto& line : processes.leave_running()) term.styled(ax::ansi::yellow, "left running: " + ax::visible(line) + "\n");
     if (!processes.list().empty()) term.styled(ax::ansi::yellow, "stopping these processes, because pikachu is exiting\n");
   } else {
+    repl.allow_resume(ax::program_to_resume(argv[0], cfg.cwd));
     auto start = [&](bool banner) {
       if (banner) repl.print_start();
       if (resuming) repl.print_continuing(title, what.fork ? what.id : "");

@@ -60,6 +60,10 @@ add_library(axcore STATIC
   src/compaction.cpp
   src/calls.cpp
   src/term_ui.cpp
+  src/terminal_host.cpp
+  src/panes.cpp
+  src/follow_log.cpp
+  src/session_status.cpp
   src/display_path.cpp
   src/composer.cpp
   src/undo.cpp
@@ -97,11 +101,17 @@ add_library(axcore STATIC
   src/history.cpp
   src/repl.cpp
   src/repl_settings.cpp
+  src/repl_models.cpp
+  src/repl_panes.cpp
   src/repl_handoff.cpp
   src/handoff.cpp
   src/choices.cpp
   src/update.cpp
   src/update_cli.cpp
+  src/credentials.cpp
+  src/model_list.cpp
+  src/dialog.cpp
+  src/connect.cpp
 )
 target_include_directories(axcore PUBLIC src)
 # install.sh is built in, so an update runs the installer this version was tested with.
@@ -123,7 +133,7 @@ include(cmake/quickjs.cmake)
 include(cmake/axtui.cmake)
 if(PIKACHU_HAS_PIXEL_UI)
   # The pixel interface: the view, the PIKACHU wordmark, and the bridge to a session.
-  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/view_update.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
+  add_library(pikachuui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/view_update.cpp src/ui/view_dialog.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
     src/ui/view_panels.cpp src/ui/panel.cpp src/ui/sidebar.cpp src/ui/changes.cpp src/ui/bridge_panels.cpp src/ui/tilde_screen.cpp)
   target_link_libraries(pikachuui PUBLIC axcore axtui)
   target_compile_options(pikachuui PRIVATE -Wall -Wextra -Wpedantic)
@@ -202,6 +212,9 @@ if(PIKACHU_HAS_PIXEL_UI)
   target_link_libraries(ui_tests PRIVATE pikachuui)
   add_test(NAME ui COMMAND ui_tests)
 endif()
+add_executable(terminal_host_tests tests/test_terminal_host.cpp)
+target_link_libraries(terminal_host_tests PRIVATE axcore)
+add_test(NAME terminal_host COMMAND terminal_host_tests)
 add_executable(update_tests tests/test_update.cpp)
 target_link_libraries(update_tests PRIVATE axcore)
 add_test(NAME update COMMAND update_tests)
@@ -252,11 +265,19 @@ if(Python3_FOUND)
     add_test(NAME pixel COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/pixel_test.py $<TARGET_FILE:pikachu>)
     set_tests_properties(pixel PROPERTIES TIMEOUT 120)
   endif()
+  add_test(NAME status COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/status_test.py $<TARGET_FILE:pikachu>
+    $<$<BOOL:${PIKACHU_HAS_PIXEL_UI}>:--pixel>)
+  set_tests_properties(status PROPERTIES TIMEOUT 120)
+  add_test(NAME panes COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/panes_test.py $<TARGET_FILE:pikachu>
+    $<$<BOOL:${PIKACHU_HAS_PIXEL_UI}>:--pixel>)
+  set_tests_properties(panes PROPERTIES TIMEOUT 120)
   add_test(NAME update_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/update_test.py $<TARGET_FILE:pikachu>
     $<$<BOOL:${PIKACHU_HAS_PIXEL_UI}>:--pixel>)
   set_tests_properties(update_integration PROPERTIES TIMEOUT 120)
   add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
+  add_test(NAME connect COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/connect_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(connect PROPERTIES TIMEOUT 120)
   add_test(NAME handoff COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/handoff_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(handoff PROPERTIES TIMEOUT 120)
 endif()
