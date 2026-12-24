@@ -565,12 +565,13 @@ def test_acp():
         sid, hi = new["sessionId"], [{"type": "text", "text": "hi"}]
         first = call(2, "session/prompt", {"sessionId": sid, "prompt": hi})["result"]
         call(3, "session/set_config_option", {"sessionId": sid, "configId": "model", "value": "gpt-6.2-astra"})
-        call(4, "session/prompt", {"sessionId": sid, "prompt": hi})
+        second = call(4, "session/prompt", {"sessionId": sid, "prompt": hi})["result"]
+        check(second["usage"].get("thoughtTokens") == 2, "reasoning is per prompt", str(second))
         return [o["value"] for o in new["configOptions"][0]["options"]], first
 
     options, first = session(environment(s, OPENAI_API_KEY="KEY", OPENAI_BASE_URL=s.url + "/v1"), [], talk)
     check(first.get("usage") == {"inputTokens": 41000, "outputTokens": 10, "cachedReadTokens": 20000,
-                                 "cachedWriteTokens": 20, "totalTokens": 41010}, "a prompt's response has its usage", str(first))
+                                 "cachedWriteTokens": 20, "thoughtTokens": 4, "totalTokens": 41010}, "a prompt's response has its usage", str(first))
     text = "".join(said)
     check("the model changed, so the next request can't reuse the prompt cache" in text and "prompt cache missed" not in text,
           "changing the model warns about the cache, instead of reporting a miss", text)
