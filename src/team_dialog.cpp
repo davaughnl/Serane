@@ -210,7 +210,8 @@ class TeamDialog {
     return "role:" + role.name;
   }
 
-  void change(const std::string& name) {
+  // By value: saving loads the team again, and a name in it would go with the old one.
+  void change(const std::string name) {
     std::string selected;
     while (const Role* found = team_.find(name)) {
       const Role role = *found;
