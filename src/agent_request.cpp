@@ -210,10 +210,8 @@ bool Agent::headers(bool compact_now, const std::string& rejected_token, std::ve
                     std::string& error) {
   out = {"content-type: application/json", "accept: text/event-stream"};
   out.insert(out.end(), cfg_.provider_headers.begin(), cfg_.provider_headers.end());
-  if (cfg_.get_token && !cfg_.get_token(token, error, rejected_token)) return false;
   if (cfg_.api != Api::AnthropicMessages) {
-    const std::string key = cfg_.get_token ? token : cfg_.api_key;
-    if (!key.empty()) out.push_back("authorization: Bearer " + key);
+    if (!add_credentials(cfg_, rejected_token, out, token, error)) return false;
     // The server needn't send the tool definitions back with every response.
     if (cfg_.provider == "chatgpt") out.push_back("x-codex-exclude: tools");
     if (cfg_.provider == "chatgpt" && retention() != "none") {
@@ -233,14 +231,8 @@ bool Agent::headers(bool compact_now, const std::string& rejected_token, std::ve
   if (fallbacks()) add_beta("server-side-fallback-2026-07-01");
   if (compact_now || starts_with_summary()) add_beta("compact-2026-09-04");
   if (info_.effort_updates) add_beta("mid-conversation-output-config-2026-07-01");
-  if (!cfg_.api_key.empty()) {
-    out.push_back("x-api-key: " + cfg_.api_key);
-  } else if (!cfg_.auth_token.empty()) {
-    out.push_back("authorization: Bearer " + cfg_.auth_token);
-    add_beta("oauth-2025-04-20");
-  }
   if (!betas.empty()) out.push_back("anthropic-beta: " + betas);
-  return true;
+  return add_credentials(cfg_, rejected_token, out, token, error);
 }
 
 bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Rejected& rejected) {
