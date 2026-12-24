@@ -24,9 +24,7 @@ void terminal_backgrounds() {
   for (const auto bg : {axtui::rgb(0x000000), axtui::rgb(0xfaf1e7), axtui::rgb(0x183448)}) {
     s.view.resize(s.size, bg);
     s.play(0.1);
-    // The splash reaches the top edge; sample the clear margin below the prompt.
-    const auto* top = s.canvas.row(0);
-    CHECK(top[0] != bg.r || top[1] != bg.g || top[2] != bg.b);
+    // The horizon splash keeps clear margins; sample below the prompt.
     const auto* p = s.canvas.row(s.canvas.height() - 1);
     CHECK(p[0] == bg.r && p[1] == bg.g && p[2] == bg.b);
   }

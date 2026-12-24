@@ -75,7 +75,7 @@ bool ChangesPanel::paint(Paint& p, Rect r, bool focused, double) {
   std::string detail = !changes_ ? "reading…" : !changes_->repo ? "" : changes_->branch;
   if (changes_ && !changes_->files.empty())
     detail += (detail.empty() ? "" : " · ") + std::to_string(changes_->files.size()) + (changes_->files.size() == 1 ? " file" : " files");
-  const Rect body = frame(p, r, title(), detail, blocks::palette(t()).blue, focused);
+  const Rect body = frame(p, r, title(), detail, blocks::palette(t()).cyan, focused);
   const float x = body.x + ch * 1.5f;
 
   if (!changes_ || !changes_->repo || changes_->files.empty()) {
