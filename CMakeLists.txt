@@ -224,6 +224,9 @@ add_test(NAME wakes COMMAND wake_tests)
 add_executable(approval_tests tests/test_approvals.cpp)
 target_link_libraries(approval_tests PRIVATE axcore)
 add_test(NAME approvals COMMAND approval_tests)
+# These tests supply their own Git config and assert decisions for a plain repository.
+# Apple Git can report its bundled credential helper under an unknown scope.
+set_property(TEST core approvals APPEND PROPERTY ENVIRONMENT "GIT_CONFIG_NOSYSTEM=1")
 add_executable(patch_tests tests/test_patch.cpp)
 target_link_libraries(patch_tests PRIVATE axcore)
 add_test(NAME patch COMMAND patch_tests)
