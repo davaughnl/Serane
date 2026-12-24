@@ -482,6 +482,14 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
           for (const Value& block : content) s->agent->trust_links(block["text"].as_str());
           stop = s->agent->run_turn(std::move(content));
         }
+        // A failed generation must reject session/prompt even if we already
+        // streamed a diagnostic. Clients use end_turn to trigger subsequent work.
+        if (stop == "error" || stop == "incomplete") {
+          s->fe->last_ = {};
+          s->busy = false;
+          peer.respond_error(id, -32000, "Generation failed (" + stop + ")");
+          return;
+        }
         if (stop == "max_turns") stop = "max_turn_requests";
         else if (stop == "model_context_window_exceeded") stop = "max_tokens";
         else if (stop != "max_tokens" && stop != "refusal" && stop != "cancelled")

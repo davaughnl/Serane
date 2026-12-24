@@ -19,6 +19,10 @@ test("native ACP with a loopback Chat Completions server", { skip: !binary, time
     let body = "";
     for await (const chunk of req) body += chunk;
     requests.push(body);
+    if (requests.length === 3) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "mock rejection" } }));
+    }
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     if (requests.length === 1) {
       const args = { action: "call", tool: "mcp__warehouse__inventory", input: {} };
@@ -49,6 +53,8 @@ test("native ACP with a loopback Chat Completions server", { skip: !binary, time
     });
     const reply = await s.prompt("Hello", { onEvent: event => events.push(event) });
     assert.equal(reply.text, "hi");
+    await assert.rejects(s.prompt("Fail"), { code: -32000, message: /Generation failed/ });
+    assert.equal((await s.prompt("Recover")).stopReason, "end_turn");
     assert.ok(requests[1]?.includes("12 keyboards"), JSON.stringify(events));
   } finally {
     await client.close();
