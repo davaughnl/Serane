@@ -153,7 +153,7 @@ Role fields:
 
 - `description` (required for custom roles): one line shown to the orchestrator so it knows when to use the role.
 - `provider`, `model`, `effort`: optional; missing values inherit from the orchestrator. Resolved through `set_provider` and the existing provider registry, so custom providers in `models.json` and sign-in work as in normal sessions.
-- `tools`: an allowlist drawn from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`. Custom roles default to `["read_file"]`. Write tools are still enabled only when a task gives a nonempty `files` scope, and `bash` is read-only for every child in the first release.
+- `tools`: an allowlist drawn from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`, `web_search`, `web_fetch`. Custom roles default to `["read_file"]`. Write tools are still enabled only when a task gives a nonempty `files` scope, and `bash` is read-only for every child in the first release.
 - `instructions` (inline, single string) or `instructionsFile` (path relative to the `team.json` that names it, kept inside that directory): role-specific instructions added to the child's task brief. Not both.
 - `maxTurns`: optional per-child turn budget.
 

@@ -440,7 +440,7 @@ benchmark shows it helps.
       for at most 5 s, or 2 s more for login files only. The editor's variables win; its own PATH entries
       come first, then the shell's. Providers' keys and addresses are all taken or all left, so a key from the editor
       can't be sent to an address from a startup file. If the shell doesn't answer, pikachu warns and continues.
-- [ ] `web_fetch` / `web_search` (server tools `web_fetch_20260209`, `web_search_20260209`)
+- [x] `web_search` / `web_fetch` for every provider, through Exa's hosted server (`WebBackend` in `src/web.hpp`)
 - [ ] `todo` tool (plan list rendered in the UI and sent as ACP `plan`)
 - [ ] `ask_user` tool (multiple-choice questions to the user)
 - [ ] Image input: paste/drag images and `read_file` on PNG/JPEG returns an image block

@@ -211,6 +211,44 @@ def plain(tmp):
     until(t.exited, "pikachu to exit", pump=t.pump)
 
 
+def web(tmp):
+    """An Exa key for web search is checked and kept like a provider's, without switching the model."""
+    api, keys = Providers(), []
+
+    class Exa(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["content-length"]))
+            keys.append(self.headers.get("x-api-key"))
+            ok = keys[-1] == "exa-good"
+            text = "Title: Exa" if ok else "web_search_exa error (401): Invalid API key."
+            out = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"isError": not ok, "content": [{"type": "text", "text": text}]}}).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Exa)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    t = start(api, tmp, "home6", plain=True, env={"EXA_MCP_URL": f"http://127.0.0.1:{server.server_port}", "LYBER_API_KEY": KEYS["lyber"]})
+    seen = lambda text: until(lambda: text.encode() in t.raw, text, pump=t.pump)
+    t.keys("/login exa\n")
+    seen("Exa web search API key")
+    t.keys("exa-bad\n")
+    seen("didn't accept it")
+    check(not pathlib.Path(tmp, "home6", ".pikachu", "keys.json").exists(), "a bad Exa key isn't saved")
+    t.keys("exa-good\n")
+    seen("connected Exa web search")
+    check(keys == ["exa-bad", "exa-good"] and t.file("keys.json") == {"EXA_API_KEY": "exa-good"}, "a good one is", str(keys))
+    check(b"exa-good" not in t.raw, "without showing it")
+    t.keys("/logout exa\n")
+    seen("forgot the key for Exa web search")
+    check(t.file("keys.json") == {}, "and /logout exa forgets it")
+    t.keys("/exit\n")
+    until(t.exited, "pikachu to exit", pump=t.pump)
+
+
 def browser(tmp):
     """Signing in to ChatGPT, whose success provider_test.py covers: stopping it, or declining, leaves the session usable."""
     api = Providers()
@@ -251,7 +289,7 @@ def browser(tmp):
 
 
 if __name__ == "__main__":
-    tests = {f.__name__: f for f in (pixel, unready_role, plain, browser) if PIXEL or f is not pixel}
+    tests = {f.__name__: f for f in (pixel, unready_role, plain, web, browser) if PIXEL or f is not pixel}
     named = [a for a in sys.argv[2:] if a and a != "--pixel"]  # cmake may pass an empty one
     if named:
         with tempfile.TemporaryDirectory() as tmp:

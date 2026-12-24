@@ -13,7 +13,8 @@ ToolCall saved_call(const Chat::Item& item) {
   const size_t space = item.text.find(' ');
   const std::string name = item.text.substr(0, space), target = space == std::string::npos ? "" : item.text.substr(space + 1);
   const std::string verb = name == "read_file" ? "read" : name == "bash" ? "run" : name == "write_file" ? "write"
-                           : name == "edit_file" ? "edit" : name == "apply_patch" ? "patch" : name;
+                           : name == "edit_file" ? "edit" : name == "apply_patch" ? "patch"
+                           : name == "web_search" ? "web" : name == "web_fetch" ? "fetch" : name;
   return {item.id, verb, target, {}};
 }
 }  // namespace

@@ -365,6 +365,8 @@ ToolCall Bridge::describe(const std::string& id, const std::string& name, const 
   json::Value tool_input;
   if (name == "read_file") call.verb = "read";
   else if (name == "bash") call.verb = "run";
+  else if (name == "web_search") call.verb = "web";
+  else if (name == "web_fetch") call.verb = "fetch";
   else if (name == "write_file" || name == "edit_file") {
     call.verb = name == "write_file" ? "write" : "edit";
     call.target = input["path"].as_str();

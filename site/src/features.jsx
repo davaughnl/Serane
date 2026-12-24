@@ -6,6 +6,7 @@ const features = [
   ["A team of agents", "Use `/team` to add a reviewer, tester or your own role. Each can run on a different model, or on Claude Code or Codex.", "team"],
   ["Progress as it happens", "See its thinking, the file being written and command output live. It notifies you when it’s done or needs you.", "cli"],
   ["Undo for file changes", "`/undo` puts back your project’s files as they were before the last turn, including changes made by commands.", "undo"],
+  ["Web search", "Looks up current docs and errors through Exa. No key needed to start.", "websearch"],
   ["Browser control", "Start with `--browser` to let it open pages, click and type in an isolated Chrome.", "browser"],
   ["Your own tools", "Connect MCP servers, or embed the same agent in a Node.js app with the SDK.", "tools"],
 ];

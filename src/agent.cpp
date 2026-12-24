@@ -390,7 +390,10 @@ bool Agent::add_messages(const std::string& note) {
   if (texts.empty()) return false;
   Array content;
   if (!note.empty()) content.push_back(Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, note)}}));
-  for (const std::string& text : texts) content.push_back(Value(Object{{"type", "text"}, {"text", text}}));
+  for (const std::string& text : texts) {
+    trust_links(text);
+    content.push_back(Value(Object{{"type", "text"}, {"text", text}}));
+  }
   Value message(Object{{"role", "user"}, {"content", Value(std::move(content))}});
   mark_effort(message);
   change(messages_.size(), 0, {std::move(message)}, {{"kind", "message"}});

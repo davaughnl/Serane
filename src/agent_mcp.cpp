@@ -123,6 +123,8 @@ bool Agent::prepare_tools() {
     if (!prepare_automation(tools_.items_mut())) return false;
   } else {
     Array defs = tool_definitions().items();
+    if (cfg_.web)
+      for (Value& t : web_tool_definitions()) defs.push_back(std::move(t));
     if (cfg_.policy)  // a child agent: only what its role allows
       defs.erase(std::remove_if(defs.begin(), defs.end(), [&](const Value& t) { return !cfg_.policy->tools.count(t["name"].as_str()); }),
                  defs.end());

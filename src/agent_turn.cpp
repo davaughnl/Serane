@@ -68,7 +68,12 @@ ToolTraits Agent::classify(const std::string& name, const Value& input) const {
   // exec itself changes nothing: each call its script makes is classified on its own.
   if (name == "mcp" || name == "wake" || name == "exec" || gx_tool_only_reads(name, input)) return {false, false, false};
   if (name == "task") return {true, false, false};
-  if (is_builtin_tool(name)) {
+  if (is_web_tool(name)) {
+    // Nothing here changes, but the request leaves this computer. In auto mode, only an address that came from the
+    // model alone asks: it could have been made to carry something to that site.
+    const bool given = name == "web_search" || web_links_.knows_all(input);
+    traits = {false, true, cfg_.approvals == ApprovalMode::Ask || !given};
+  } else if (is_builtin_tool(name)) {
     traits.parallel_read = name == "read_file" || name == "search";
     if (traits.parallel_read) traits.may_change = false;
     if (name == "bash") traits.may_change = !is_read_only_command(input["command"].as_str());
@@ -91,6 +96,11 @@ std::string Agent::refuse(const std::string& name, const json::Value& input) con
   if (cfg_.policy)
     if (std::string no = cfg_.policy->refuse(name, input, cfg_.cwd); !no.empty()) return no;
   if (is_automation(name)) return check_automation(name, input);
+  if (is_web_tool(name)) {
+    if (!cfg_.web) return "Not run: the web tools are turned off (--no-web or PIKACHU_WEB=off).";
+    const std::string problem = web_problem(name, input);
+    return problem.empty() ? "" : "Not run: " + problem + ".";
+  }
   return name == "process" ? processes_.refuse(input) : feedback_.refuse_write(name, input);
 }
 
@@ -119,6 +129,7 @@ std::string Agent::run_turn(const std::string& text) {
 }
 
 std::string Agent::run_user_turn(const std::string& text) {
+  trust_links(text);
   Array content{Value(Object{{"type", "text"}, {"text", text}})};
   const std::vector<Mention> mentions = find_mentions(text, cfg_.cwd);
   if (!mentions.empty()) {
@@ -468,7 +479,7 @@ std::string Agent::run_turn(json::Array user_content) {
             const Value& call = acc.blocks[next];
             const auto& tool = call["name"].as_str();
             const auto& args = call["input"];
-            if ((tool != "read_file" && tool != "search") || acc.input_errors.count(next) || !refuse(tool, args).empty() ||
+            if ((tool != "read_file" && tool != "search" && !is_web_tool(tool)) || acc.input_errors.count(next) || !refuse(tool, args).empty() ||
                 classify(tool, args).approval || cancel_->load() || send_now() ||
                 !batch.schedule(next, tool, args, ToolContext{cfg_.cwd, cancel_})) break;
             ++parallel_reads_;
