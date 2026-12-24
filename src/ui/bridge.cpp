@@ -245,6 +245,7 @@ void Bridge::work() {
   flush();
   post([](Screen& s) { s.status(); });
   if (const std::string setup = repl_.setup_command(); !setup.empty()) handle(setup);
+  else if (const std::string prompt = repl_.take_message(); !prompt.empty()) handle(prompt);
   while (!stopping_) {
     std::string input;
     if (next(input)) {

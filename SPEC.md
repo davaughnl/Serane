@@ -441,6 +441,7 @@ benchmark shows it helps.
       come first, then the shell's. Providers' keys and addresses are all taken or all left, so a key from the editor
       can't be sent to an address from a startup file. If the shell doesn't answer, pikachu warns and continues.
 - [x] `web_search` / `web_fetch` for every provider, through Exa's hosted server (`WebBackend` in `src/web.hpp`)
+- [x] `pikachu ssh`: a temporary pikachu on a Linux server, with credentials added by a relay on the user's computer (`src/relay.hpp`)
 - [ ] `todo` tool (plan list rendered in the UI and sent as ACP `plan`)
 - [ ] `ask_user` tool (multiple-choice questions to the user)
 - [ ] Image input: paste/drag images and `read_file` on PNG/JPEG returns an image block

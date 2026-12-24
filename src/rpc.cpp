@@ -40,6 +40,12 @@ void block_sigint() {
 
 std::string expand_home(const std::string& path) {
   if (path.empty() || path[0] != '~') return path;
+  // Set by `pikachu ssh`, so that nothing is left in the home folder of a server. The folder is still called .pikachu,
+  // which is how path_policy.cpp knows it.
+  constexpr std::string_view kState = "~/.pikachu";
+  if (const char* state = std::getenv("PIKACHU_STATE_DIR"); state && *state == '/' && path.starts_with(kState) &&
+      (path.size() == kState.size() || path[kState.size()] == '/'))
+    return state + path.substr(kState.size());
   const char* home = std::getenv("HOME");
   if (!home) return path;
   if (path.size() == 1) return home;
@@ -110,6 +116,7 @@ std::vector<std::string> withheld_keys() {
     keys.erase(std::remove(keys.begin(), keys.end(), list.substr(pos, end - pos)), keys.end());
     pos = end;
   }
+  keys.push_back("PIKACHU_RELAY");
   return keys;
 }
 

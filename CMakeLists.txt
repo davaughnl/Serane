@@ -23,6 +23,9 @@ add_library(axcore STATIC
   src/image_context.cpp
   src/tools.cpp
   src/web.cpp
+  src/relay.cpp
+  src/ssh.cpp
+  src/ssh_scripts.cpp
   src/media.cpp
   src/edit_hint.cpp
   src/patch.cpp
@@ -130,6 +133,9 @@ target_include_directories(axcore PUBLIC src)
 file(READ install.sh PIKACHU_INSTALLER)
 configure_file(src/installer.hpp.in generated/installer.hpp @ONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS install.sh)
+file(READ packaging/fetch-remote.sh PIKACHU_FETCH_REMOTE)
+configure_file(src/fetch_remote.hpp.in generated/fetch_remote.hpp @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS packaging/fetch-remote.sh)
 target_include_directories(axcore PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(APPLE)
   target_sources(axcore PRIVATE src/watcher_fsevents.cpp)
@@ -254,6 +260,9 @@ add_test(NAME plugins COMMAND plugin_tests)
 add_executable(web_tests tests/test_web.cpp)
 target_link_libraries(web_tests PRIVATE axcore)
 add_test(NAME web COMMAND web_tests)
+add_executable(ssh_tests tests/test_ssh.cpp)
+target_link_libraries(ssh_tests PRIVATE axcore)
+add_test(NAME ssh COMMAND ssh_tests)
 add_executable(catalog_tests tests/test_catalog.cpp)
 target_link_libraries(catalog_tests PRIVATE axcore)
 add_test(NAME catalog COMMAND catalog_tests)
@@ -286,6 +295,8 @@ if(Python3_FOUND)
   set_tests_properties(mcp PROPERTIES TIMEOUT 200)
   add_test(NAME web_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/web_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(web_integration PROPERTIES TIMEOUT 120)
+  add_test(NAME ssh_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/ssh_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(ssh_integration PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
   add_test(NAME calls COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/calls_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(calls PROPERTIES TIMEOUT 200)
   add_test(NAME providers COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/provider_test.py $<TARGET_FILE:pikachu>)

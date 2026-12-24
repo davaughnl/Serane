@@ -8,6 +8,7 @@
 
 #include "credentials.hpp"
 #include "http.hpp"
+#include "relay.hpp"
 
 namespace ax {
 using json::Array;
@@ -93,19 +94,34 @@ class Exa : public WebBackend {
     return call("web_fetch_exa", Value(std::move(args)), key, cancel, kFetchMs);
   }
 
- private:
-  static ToolResult call(const char* tool, Value args, const std::string& key, const std::atomic<bool>& cancel, long ms) {
+  std::string address() const override {
     const char* other = std::getenv("EXA_MCP_URL");
-    const std::string url = other && *other ? other : "https://mcp.exa.ai/mcp";
-    std::vector<std::string> headers = {"content-type: application/json", "accept: application/json, text/event-stream"};
-    if (!key.empty()) headers.push_back("x-api-key: " + key);
+    return other && *other ? other : "https://mcp.exa.ai/mcp";
+  }
+
+  std::vector<std::string> headers(const std::string& key) const override {
+    std::vector<std::string> out = {"content-type: application/json", "accept: application/json, text/event-stream"};
+    if (!key.empty()) out.push_back("x-api-key: " + key);
+    return out;
+  }
+
+  bool accepts(const std::string& body) const override {
+    Value v;
+    if (!json::try_parse(body, v) || v["method"].as_str() != "tools/call") return false;
+    const std::string& tool = v["params"]["name"].as_str();
+    return tool == "web_search_exa" || tool == "web_fetch_exa";
+  }
+
+ private:
+  ToolResult call(const char* tool, Value args, const std::string& key, const std::atomic<bool>& cancel, long ms) const {
+    const std::string url = relayed() ? std::string(kRelayOrigin) + "/web" : address();
     const std::string body =
         Value(Object{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"},
                      {"params", Value(Object{{"name", tool}, {"arguments", std::move(args)}})}}).dump();
     constexpr size_t kMaxReply = 4 << 20;
     std::string reply;
     HttpClient http;
-    const HttpResult r = http.post_stream(url, headers, body, [&](std::string_view d) {
+    const HttpResult r = http.post_stream(url, headers(key), body, [&](std::string_view d) {
       if (reply.size() <= kMaxReply) reply.append(d);
     }, cancel, ms);
     if (r.aborted || cancel.load()) return failed("Interrupted.");
@@ -127,7 +143,8 @@ class Exa : public WebBackend {
   static ToolResult explain(int status, std::string what, const std::string& key) {
     if (key.empty() && (status == 401 || status == 403 || status == 429))
       what += "\nExa's limit without an API key may have been reached, or it doesn't take requests without one from this network. "
-              "Tell the user they can add a key with /login exa or in EXA_API_KEY.";
+              "Tell the user they can add a key with /login exa or in EXA_API_KEY" +
+              std::string(relayed() ? " on their own computer." : ".");
     else if (status == 401 || status == 403)
       what += "\nExa didn't accept the API key. Tell the user to check it: /login exa, or EXA_API_KEY.";
     else if (status == 402) what += "\nThe user's Exa account is out of credits.";

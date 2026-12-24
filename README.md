@@ -2,17 +2,29 @@
 
 # PIKACHU
 
-**A small coding agent with a lot going on.**
+**The coding agent that fits in 2.4 MB.**
 
-Built in C++20 · Runs in your terminal · Speaks MCP and ACP
+Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
-[Get started](#quick-start) &nbsp;·&nbsp; [Features](#what-it-does) &nbsp;·&nbsp; [Providers](#providers) &nbsp;·&nbsp; [Build](#build) &nbsp;·&nbsp; [Node.js SDK](sdk/README.md)
+[Website](https://pikachu.sh) &nbsp;·&nbsp; [Quick start](#quick-start) &nbsp;·&nbsp; [Features](#what-it-does) &nbsp;·&nbsp; [Providers](#providers) &nbsp;·&nbsp; [Benchmarks](benchmarks/README.md)
 
 </div>
 
+```sh
+brew install govijr/tap/pikachu
+```
+
 ![Pikachu's pixel interface alongside a conversation list and code changes](docs/pikachu-screenshot.png)
 
-Pikachu is a coding agent for your terminal. Give it a task, let it explore and change your project, and follow along as it works. Use its built-in agent with your choice of model provider, or bring an existing agent through ACP.
+| | Pikachu | Claude Code | Codex |
+|---|---|---|---|
+| Binary on disk | **2.4 MB** | 310 MB | 294 MB |
+| Memory at idle | **11 MB** | 149 MB | 77 MB |
+| First screen output | **8 ms** | 60 ms | 333 ms |
+
+<sub>Pikachu built from source on December 24, 2026 (after 0.2.5), Claude Code 2.1.340 and Codex 0.178.0 on an Apple M4 Pro. [How it was measured](benchmarks/launch-numbers.md)</sub>
+
+Pikachu is a coding agent for your terminal, written in C++20. Use an API key, your ChatGPT plan or a local model, or have it drive Claude Code, Codex and other agents over ACP.
 
 ## What it does
 
@@ -20,39 +32,45 @@ Pikachu is a coding agent for your terminal. Give it a task, let it explore and 
 - **Keeps you in control.** Approval modes let you choose what runs automatically; snapshots give you undo and restore for project files.
 - **Feels at home in the terminal.** A pixel interface in supported terminals, a text interface everywhere else, and messages you can queue while it works.
 - **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
+- **Fixes servers.** `pikachu ssh user@server "why is nginx down?"` works there for one session, then removes itself. Your keys stay on your computer.
 - **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Pikachu itself as an ACP agent.
-- **Stays small.** The local Apple Silicon release build measures about 4.1 MB stripped, including the pixel interface and QuickJS. See [numbers](#numbers-apple-silicon-release-build) for details.
+- **Stays small.** Packaged for Apple Silicon, it is 2.4 MB, including the pixel interface and QuickJS. See [numbers](#numbers-apple-silicon-release-build) for details.
 
 ## Quick start
 
-Build on macOS or Linux with CMake 3.20+, a C++20 compiler and libcurl. The default build fetches QuickJS; see [Build](#build) for pixel UI, installation and Linux options.
+Install with Homebrew:
 
 ```sh
-git clone https://github.com/govijr/Pikachu.git
-cd Pikachu
-cmake -S . -B build
-cmake --build build -j
+brew install govijr/tap/pikachu
 ```
+
+Or with the install script, on macOS 13 or later and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/govijr/Pikachu/master/install.sh | sh
+```
+
+To build it yourself, see [Build](#build).
 
 Start a session, and connect a provider in it: sign in with ChatGPT or paste an API key.
 
 ```sh
-./build/pikachu
+pikachu
 ```
 
 Or from the command line:
 
 ```sh
 # Sign in with ChatGPT, then start an interactive session
-./build/pikachu login
-./build/pikachu -p chatgpt
+pikachu login
+pikachu -p chatgpt
 
 # Or use an API key for a one-shot task
 export OPENAI_API_KEY="your-api-key"
-./build/pikachu -p openai "Explain this project and suggest a first improvement"
+pikachu -p openai "Explain this project and suggest a first improvement"
 ```
 
-Install to `~/.local/bin` with `cmake --install build --prefix ~/.local --strip` and make sure that directory is on your `PATH`. For other providers and authentication options, see [Providers](#providers).
+For other providers and authentication options, see [Providers](#providers).
 
 ## Explore
 
@@ -185,6 +203,7 @@ How much runs without asking is the approval mode: `--approvals <mode>`, `$PIKAC
 | Mode | Runs without asking |
 |------|---------------------|
 | `ask` | reading this folder, and read-only commands in it |
+| `read` | also reading outside it, except secrets, hidden files in your home folder and `~/Library`. `pikachu ssh` starts in this mode |
 | `auto` (default) | also changes that `/undo` puts back: edits to ordinary files here; `rm`, `mv`, `cp`, `chmod`, `sed -i` and `tee` on them; output redirected to them or to `/tmp`; local git commands (`add`, `commit`, `checkout`, `stash`, `reset`, ...); builds, tests and the folder's own scripts (`make`, `cmake --build`, `ctest`, `cargo test`, `npm test`, `pytest`, `./build/x`, ...), with `cd` into subfolders and plain `NAME=value` variables. Every path must stay in the folder. Also reads outside it, except secrets, hidden files in your home folder and `~/Library` |
 | `yolo` (`-y`) | everything |
 
@@ -503,6 +522,33 @@ work without an account up to Exa's limit for that. To go beyond it, add an Exa 
 - `--no-web` or `PIKACHU_WEB=off` turns both tools off. New conversations have them; ones saved before keep the tools they had.
 - Child agents in team mode get them only if their role lists them in `tools`.
 
+### Servers over SSH
+
+```sh
+pikachu ssh user@server "why is nginx down?"
+```
+
+This runs Pikachu on a Linux server (x86_64 or arm64) for one session. Nothing has to be installed there, and the server
+needs no internet access. The host is whatever `ssh` takes, including names from `~/.ssh/config`.
+
+1. Your own `ssh` makes one connection, so you sign in once.
+2. A static Linux Pikachu is copied to a temporary folder there. The first time, it is downloaded from this version's
+   release to `~/.pikachu/remote`, and its checksum is checked.
+3. You work with it in your terminal. It reads logs and configuration without asking, and asks before any change (`--approvals`
+   or `-y` for something else). The session stays open after the first answer.
+4. When you quit, the folder is deleted. If the connection drops, the server deletes it by itself.
+
+**Your keys stay on your computer.** The Pikachu on the server sends its model requests back through the SSH connection. Your
+computer adds the key and passes them on, only to the model provider you started with, its model list, and web search. What the
+model reads on the server still goes to that provider. Someone who controls the server can't read your key, but can use the
+connection to make model requests while the session is open, so it passes on at most 500 (`--max-requests`).
+
+- `--dir <folder>` chooses where to work, `-p`, `-m` and `-e` the model, and `-i`, `-J`, `-o` and `--port` go to `ssh`.
+- Commands can't be given a password, so use a user that is root or may use `sudo -n`, or run the last step yourself.
+- The conversation isn't kept, and `/undo` isn't available. Pikachu is told to copy a configuration file before editing it.
+- The server's sshd must allow Unix socket forwarding (`AllowStreamLocalForwarding`, which is on by default).
+- Without a terminal, the prompt runs once, and anything that needs approval is refused.
+
 ### Browser and computer use
 
 Start a new chat with `pikachu --browser` for isolated Chrome or `pikachu --computer-use` for macOS apps.
@@ -640,9 +686,9 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 
 ## Numbers (Apple Silicon, release build)
 
-The local macOS release binary with the pixel interface and QuickJS enabled measured **4,103,760 bytes (about 4.1 MB) stripped** on December 18, 2026. Size varies with build options and toolchain.
+Built from source on December 24, 2026 (after 0.2.5, with plugins and `pikachu ssh`) and packaged like a release, the macOS arm64 binary, with the pixel interface and QuickJS, is **2.4 MB** on disk and a 1.43 MB download. On an Apple M4 Pro it used 11.3 MB of memory (RSS) in an idle interactive session and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
 
-The [launch benchmark](benchmarks/launch-numbers.md) records an earlier build on an Apple M4 Pro: 3.75 ms median for `--version` over 200 runs and 8.8 MB RSS for an idle interactive session. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
+The [launch benchmark](benchmarks/launch-numbers.md) has the method and the comparison with other agents. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
 
 The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS and the pixel interface are included by default when available; both can be disabled at build time.
 
@@ -671,6 +717,8 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/instructions.cpp` | Finds and loads `AGENTS.md` files |
 | `src/login_env.cpp` | Loads the login shell's environment for `pikachu acp` |
 | `src/process.cpp` | `bash` and `process`: long-running commands, terminals, saved output |
+| `src/ssh.cpp`, `src/ssh_scripts.cpp` | `pikachu ssh`: the connection, and the scripts that run on the server |
+| `src/relay.cpp` | Passes on a server's model requests, adding the credentials here |
 | `src/web.cpp` | `web_search` and `web_fetch`, and the search service behind them |
 | `src/tools.cpp`, `src/discovery.cpp` | Local tools, workspace search, outlines and symbol reads |
 | `src/patch.cpp` | `apply_patch`: parses Codex-format patches, finds their lines, applies all files or none |
@@ -700,6 +748,8 @@ streaming with `eager_input_streaming` tools, automatic prompt caching, server-s
 For browser control in a build from source, run `npm ci --prefix automation --ignore-scripts` before configuring CMake.
 
 ```
+git clone https://github.com/govijr/Pikachu.git
+cd Pikachu
 cmake -S . -B build && cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```

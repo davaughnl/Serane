@@ -71,6 +71,15 @@ bool load_provider_config(std::vector<Provider>& list, std::string& error);
 // Without need_key, a provider with a public model list works without one.
 bool set_provider(Config& cfg, const std::string& id, const std::string& model, std::string& error, bool need_key = true);
 
+// Adds the credentials to a request's headers, refreshing a sign-in if it is about to expire or is `rejected`. `token`
+// is the one used, for a provider that is signed in to.
+bool add_credentials(const Config& cfg, const std::string& rejected, std::vector<std::string>& headers, std::string& token,
+                     std::string& error);
+// Where the provider lists its models.
+std::string models_address(const Config& cfg);
+// A models.json that describes the provider to a pikachu that reaches it through a relay: no keys, headers or addresses.
+json::Value describe_provider(const Provider& p);
+
 // The models the provider lists, one per line.
 bool list_models(const Config& cfg, std::vector<std::string>& out, std::string& error, long timeout_ms = 30000);
 

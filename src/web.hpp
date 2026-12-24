@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "json.hpp"
 #include "tools.hpp"
@@ -22,6 +23,11 @@ class WebBackend {
   // The input has passed web_problem(). `key` is "" if there is none.
   virtual ToolResult search(const json::Value& input, const std::string& key, const std::atomic<bool>& cancel) const = 0;
   virtual ToolResult fetch(const json::Value& input, const std::string& key, const std::atomic<bool>& cancel) const = 0;
+  // For the relay (relay.hpp), which passes on a search made on a server: where it goes, with which headers, and
+  // whether a body is one of the requests that search() and fetch() make.
+  virtual std::string address() const = 0;
+  virtual std::vector<std::string> headers(const std::string& key) const = 0;
+  virtual bool accepts(const std::string& body) const = 0;
 };
 const WebBackend& web_backend();
 // The backend's key: the environment's, else the saved one, else "".

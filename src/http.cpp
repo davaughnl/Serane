@@ -2,6 +2,7 @@
 
 #include <curl/curl.h>
 
+#include "relay.hpp"
 #include "rpc.hpp"
 #include "tls_roots.hpp"
 
@@ -193,6 +194,11 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
   curl_slist* hl = nullptr;
   for (const auto& h : headers) hl = curl_slist_append(hl, h.c_str());
   hl = curl_slist_append(hl, "Expect:");  // skip the 100-continue round trip
+
+  if (relayed() && url.starts_with(kRelayOrigin)) {
+    curl_easy_setopt(curl_, CURLOPT_UNIX_SOCKET_PATH, relay_socket().c_str());
+    curl_easy_setopt(curl_, CURLOPT_PROXY, "");  // the server's own proxy has no part in this
+  }
 
   Ctx ctx{curl_, &on_data, &cancel, cancel_too, &res};
   curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());

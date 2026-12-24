@@ -41,8 +41,8 @@ std::string read_text(const fs::path& p) {
 }
 
 std::string ax_dir() {
-  const char* home = std::getenv("HOME");
-  return home ? std::string(home) + "/.pikachu" : ".pikachu";
+  const std::string dir = expand_home("~/.pikachu");
+  return dir[0] == '~' ? ".pikachu" : dir;
 }
 
 // ${VAR} and ${VAR:-default}

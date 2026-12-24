@@ -144,7 +144,7 @@ bool Undo::open(std::string& error) {
   }
   cwd_ = cwd.string();
   root_ = root.string();
-  dir_ = home_dir + "/.pikachu/undo/" + saves_name(root);
+  dir_ = expand_home("~/.pikachu/undo/") + saves_name(root);
   return true;
 }
 

@@ -29,8 +29,10 @@
 #include "plugin_cli.hpp"
 #include "plugins.hpp"
 #include "process.hpp"
+#include "relay.hpp"
 #include "repl.hpp"
 #include "session.hpp"
+#include "ssh.hpp"
 #include "team_cli.hpp"
 #include "term_ui.hpp"
 #include "undo.hpp"
@@ -48,6 +50,7 @@ void usage() {
       "usage:\n"
       "  pikachu [options] [prompt]      run a prompt once, or start an interactive session\n"
       "  pikachu -a <agent> [prompt]     drive another ACP agent (claude, codex, gemini, fx, grok, opencode)\n"
+      "  pikachu ssh [user@]host [prompt]   work on a Linux server, with your keys staying here (see pikachu ssh --help)\n"
       "  pikachu login | pikachu logout       sign in with ChatGPT, to use your ChatGPT plan, or sign out\n"
       "  pikachu models [-p <provider>]  list a provider's models\n"
       "  pikachu undo | pikachu redo          undo the file changes of the last turn, or take that back\n"
@@ -76,13 +79,15 @@ void usage() {
       "  -m, --model <id>      model (or $PIKACHU_MODEL; the default depends on the provider)\n"
       "  -e, --effort <level>  low | medium | high | xhigh | max (default high), or default to let the\n"
       "                        model choose (for models without reasoning; not for Claude)\n"
-      "      --approvals <m>   ask | auto (default: edits, builds, tests and reads run unasked) | yolo\n"
+      "      --approvals <m>   ask | read (only reads run unasked) | auto (default: so do edits, builds and\n"
+      "                        tests) | yolo\n"
       "  -y, --yolo            run tools without asking for approval (--approvals yolo)\n"
       "      --team, --no-team team mode: the model can run tasks in parallel child agents, in roles\n"
       "                        set in team.json (or $PIKACHU_TEAM=on|off; default off)\n"
       "      --websocket, --no-websocket\n"
       "                        send requests over a WebSocket where the provider has one (OpenAI,\n"
       "                        ChatGPT) instead of HTTP (or $PIKACHU_WEBSOCKET=on|off; default off)\n"
+      "  -i, --interactive     keep the session open after the prompt\n"
       "      --max-turns <n>   stop after n model requests per prompt\n"
       "      --no-thinking     do not show the model's thinking summaries\n"
       "      --no-fallback     disable server-side refusal fallbacks\n"
@@ -125,7 +130,7 @@ void usage() {
       "  DEEPSEEK_BASE_URL, GROQ_BASE_URL  other Chat Completions endpoints\n"
       "  EXA_API_KEY                      for web search beyond Exa's limit without a key (or /login exa)\n"
       "  PIKACHU_MODELS_FILE                   another path instead of ~/.pikachu/models.json\n"
-      "  PIKACHU_APPROVALS                     ask | auto | yolo: the default for --approvals\n"
+      "  PIKACHU_APPROVALS                     ask | read | auto | yolo: the default for --approvals\n"
       "  PIKACHU_USAGE_LOG                     where token counts of each request go (default\n"
       "                                   ~/.pikachu/usage.jsonl; off to turn it off)\n"
       "  PIKACHU_TOOL_PREVIEWS                 off to disable compact build and MCP previews (default: on)\n"
@@ -208,13 +213,16 @@ int main(int argc, char** argv) {
   // Run by commands, so it's kept apart from everything else pikachu does.
   if (argc > 2 && std::string(argv[1]) == "mcp" && std::string(argv[2]) == "call") return ax::run_mcp_call(argc - 3, argv + 3);
 
+  if (argc > 1 && std::string(argv[1]) == "--relay-protocol") return std::printf("%d\n", ax::kRelayProtocol), 0;
+  if (argc > 1 && std::string(argv[1]) == "ssh") return ax::run_ssh({argv + 2, argv + argc});
+
   ax::Config cfg;
   cfg.color = isatty(STDOUT_FILENO) && !env("NO_COLOR");
   std::string prompt, agent_id, command, provider, model;
   ax::Open what;
   std::vector<std::string> attach_args, plugin_args;
   bool use_mcp = true, effort_set = false, all = false, at_set = false, compact_at_set = false, resume_last = false, resume_pick = false, resume_id = false, no_save = false;
-  bool no_wake = false, no_web = false, plain = env("PIKACHU_UI") && std::string(env("PIKACHU_UI")) == "plain";
+  bool stay = false, no_wake = false, no_web = false, plain = env("PIKACHU_UI") && std::string(env("PIKACHU_UI")) == "plain";
   std::optional<bool> team_flag;
   std::optional<bool> websocket_flag;
 
@@ -260,7 +268,7 @@ int main(int argc, char** argv) {
     else if (a == "--approvals") {
       const std::string v = next("--approvals");
       if (!ax::parse_approval_mode(v, cfg.approvals)) {
-        std::fprintf(stderr, "pikachu: --approvals needs ask, auto or yolo\n");
+        std::fprintf(stderr, "pikachu: --approvals needs ask, read, auto or yolo\n");
         return 2;
       }
     }
@@ -268,6 +276,7 @@ int main(int argc, char** argv) {
     else if (a == "--browser") cfg.browser = true;
     else if (a == "--computer-use") cfg.computer_use = true;
     else if (a == "--no-wake") no_wake = true;
+    else if (a == "-i" || a == "--interactive") stay = true;
     else if (a == "--team" || a == "--no-team") team_flag = a == "--team";
     else if (a == "--websocket" || a == "--no-websocket") websocket_flag = a == "--websocket";
     else if (a == "--max-wakes") {
@@ -323,6 +332,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "pikachu: --max-turns can't be used with --agent\n");
     return 2;
   }
+  std::string first;  // the prompt that a session starts with
+  if (stay && agent_id.empty() && command.empty() && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) first.swap(prompt);
   if (websocket_flag) {
     cfg.websocket_wanted = *websocket_flag;
   } else if (const char* v = env("PIKACHU_WEBSOCKET"); v && *v) {
@@ -631,6 +642,7 @@ int main(int argc, char** argv) {
   const std::string title = saved.title;
   if (resuming) agent->resume(std::move(log), std::move(saved), what.fork);
   ax::Repl repl(term, mcp, fe, std::move(agent));
+  repl.set_message(first);
   auto attach_all = [&] {
     for (const auto& ref : references)
       if (!repl.attach(ref, error)) term.styled(ax::ansi::yellow, error + "\n");

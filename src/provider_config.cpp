@@ -8,11 +8,13 @@
 #include <fstream>
 #include <set>
 
+#include "relay.hpp"
 #include "tools.hpp"
 
 namespace ax {
 namespace {
 
+using json::Object;
 using json::Value;
 
 bool fields(const Value& v, std::initializer_list<std::string_view> allowed, const std::string& where, std::string& error) {
@@ -218,6 +220,29 @@ bool merge_provider_config(std::vector<Provider>& list, const Value& config, std
   }
   list = std::move(merged);  // malformed configuration never leaves a partially updated registry
   return true;
+}
+
+Value describe_provider(const Provider& p) {
+  json::Array models;
+  for (const ProviderModel& m : p.models) {
+    Object entry{{"id", m.id}, {"reasoning", m.reasoning}, {"images", m.images}};
+    if (m.context_window) entry.emplace_back("contextWindow", static_cast<double>(m.context_window));
+    if (m.max_tokens) entry.emplace_back("maxTokens", m.max_tokens);
+    models.emplace_back(std::move(entry));
+  }
+  Object entry{{"name", p.label}, {"api", std::string(api_name(p.api))}, {"baseUrl", std::string(kRelayOrigin)},
+               {"requiresKey", false}, {"models", Value(std::move(models))}};
+  if (p.api == Api::OpenAICompletions) {
+    const CompletionsOptions& c = p.completions;
+    entry.emplace_back("compat", Value(Object{{"maxTokensField", c.max_tokens_field}, {"systemRole", c.system_role},
+                                              {"streamUsage", c.stream_usage}, {"reasoningEffort", c.reasoning_effort},
+                                              {"reasoningReplay", c.reasoning_replay}}));
+  } else if (p.api == Api::AnthropicMessages) {
+    const MessagesOptions& m = p.messages;
+    entry.emplace_back("compat", Value(Object{{"cacheControl", m.cache_control}, {"thinking", m.thinking},
+                                              {"effort", m.effort}, {"fallbacks", m.fallbacks}}));
+  }
+  return Value(Object{{"providers", Value(Object{{p.id, Value(std::move(entry))}})}});
 }
 
 bool load_provider_config(std::vector<Provider>& list, std::string& error) {

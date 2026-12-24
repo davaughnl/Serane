@@ -70,6 +70,8 @@ class Repl {
   bool attach(const Reference& ref, std::string& error);
   // A message that came with a command, to run as the next prompt ("" if none). Takes it.
   std::string take_message() { return std::exchange(message_, {}); }
+  // Before the session starts: its first prompt.
+  void set_message(std::string message) { message_ = std::move(message); }
   // The command that has to come before the first message because no model is chosen: /login, /model, or "" if one is.
   std::string setup_command() const;
   // The models of every connected provider, or null if the user stopped it. Kept for a few minutes.

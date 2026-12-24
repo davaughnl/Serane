@@ -418,7 +418,9 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
     }
     std::string input;
     ReadResult r = ReadResult::Line;
-    if (composer.next(input) || composer.finish_draft(input, r)) {
+    if (input = repl.setup_command().empty() ? repl.take_message() : ""; !input.empty()) {
+      term.prompt(input);
+    } else if (composer.next(input) || composer.finish_draft(input, r)) {
       if (!input.empty() && r == ReadResult::Line) term.prompt(input);
     } else {
       term.styled(ansi::bold, "›");
