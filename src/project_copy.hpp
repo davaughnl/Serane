@@ -1,0 +1,55 @@
+// A private copy of the project for an agent whose own tools serane can't limit (see agent_task.hpp).
+// It works in the copy, and only changes to the files its task was given are taken back.
+//
+// The copy is a git clone that shares the project's objects, has no remote, and holds the files as they are
+// now, uncommitted changes included. Ignored files, such as .env and node_modules, aren't copied. This keeps
+// changes apart; it isn't a sandbox: a program that names a path outside the copy can still reach it.
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace ax {
+
+class ProjectCopy {
+ public:
+  ProjectCopy() = default;
+  ~ProjectCopy();  // deletes the copy
+  ProjectCopy(const ProjectCopy&) = delete;
+  ProjectCopy& operator=(const ProjectCopy&) = delete;
+
+  // Copies the git repository that `cwd` is in.
+  bool create(const std::string& cwd, const std::atomic<bool>& cancel, std::string& error);
+  const std::string& cwd() const { return cwd_; }  // the folder in the copy that stands for the project's cwd
+  const std::string& root() const { return copy_; }
+
+  struct Change {
+    std::string path;            // absolute, in the project
+    std::string content;         // what the file holds now, unless it was deleted
+    bool deleted = false, executable = false;
+    std::string problem;         // why it can't be taken back, or ""
+  };
+  // What changed in the copy: in `files` (canonical absolute project paths; a folder covers what is in it), and the
+  // paths of what changed elsewhere, relative to the repository.
+  bool changes(const std::vector<std::string>& files, std::vector<Change>& in, std::vector<std::string>& outside,
+               std::string& error) const;
+  // Makes one change in the project, unless the file there has changed since it was copied.
+  bool take_back(const Change& change, std::string& error) const;
+
+ private:
+  struct Entry {
+    std::string digest;  // of a regular file's bytes; "" for a symlink
+    uintmax_t size = 0;  // and as it was right after copying, to see cheaply what changed
+    std::filesystem::file_time_type time;
+  };
+  bool same_as_copied(const std::string& rel, const std::filesystem::path& now) const;
+
+  std::string root_, copy_, cwd_, temp_;
+  std::map<std::string, Entry> entries_;  // by path in the repository
+};
+
+}  // namespace ax

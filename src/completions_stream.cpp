@@ -1,0 +1,149 @@
+#include "stream.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+namespace ax {
+
+using json::Object;
+using json::Value;
+
+size_t StreamAccumulator::completion_block(const char* kind) {
+  const size_t index = blocks.size();
+  if (index && blocks.back()["type"].as_str() != "tool_use" && completion_closed_.insert(index - 1).second)
+    if (cb_.on_block_stop) cb_.on_block_stop(blocks.back());
+  blocks.push_back(Value(Object{{"type", kind}}));
+  partial_json_.resize(blocks.size());
+  got_content = true;
+  if (cb_.on_block_start) cb_.on_block_start(blocks.back());
+  return index;
+}
+
+void StreamAccumulator::completion_text(const char* kind, const std::string& text) {
+  if (text.empty()) return;
+  auto found = completion_text_blocks_.find(kind);
+  const size_t index = found == completion_text_blocks_.end() || completion_closed_.count(found->second)
+      ? completion_block(kind) : found->second;
+  completion_text_blocks_[kind] = index;
+  const char* field = std::string_view(kind) == "thinking" ? "thinking" : "text";
+  Value* content = blocks[index].find(field);
+  if (!content) content = &blocks[index].set(field, "");
+  content->str_mut().append(text);
+  if (cb_.on_delta) cb_.on_delta(kind, text);
+}
+
+void StreamAccumulator::handle_completions(const Value& event) {
+  const double seconds = event["time_info"]["completion_time"].as_num();
+  if (std::isfinite(seconds) && seconds > 0) completion_seconds = seconds;
+  if (event["error"].is_object()) {
+    const Value& e = event["error"];
+    error_type = e["code"].as_str();
+    if (error_type.empty()) error_type = e["type"].as_str();
+    if (error_type.empty()) error_type = "api_error";
+    error_message = e["message"].as_str();
+    return;
+  }
+  const Value& u = event["usage"].is_object() ? event["usage"] : event["x_groq"]["usage"];
+  if (u.is_object()) {
+    auto number = [](const Value& v) {
+      const double n = v.as_num();
+      return std::isfinite(n) && n >= 0 && n < 1e15 ? static_cast<int64_t>(n) : int64_t{0};
+    };
+    usage.cache_read = number(u["prompt_tokens_details"]["cached_tokens"]);
+    if (u.find("prompt_cache_hit_tokens")) usage.cache_read = number(u["prompt_cache_hit_tokens"]);
+    const int64_t prompt = number(u["prompt_tokens"]);
+    usage.cache_read = std::min(usage.cache_read, prompt);
+    usage.input = prompt - usage.cache_read;
+    usage.output = number(u["completion_tokens"]);
+    usage.reasoning = number(u["completion_tokens_details"]["reasoning_tokens"]);
+  }
+  if (done) return;
+  for (const Value& choice : event["choices"].items()) {
+    if (choice["index"].as_num() != 0) continue;  // serane requests one choice
+    if (completion_terminal_) continue;
+    const Value& delta = choice["delta"].is_object() ? choice["delta"] : choice["message"];
+    completion_text("thinking", delta["reasoning_content"].as_str() + delta["reasoning"].as_str());
+    completion_text("text", delta["content"].as_str());
+    if (!delta["refusal"].as_str().empty()) {
+      completion_text("text", delta["refusal"].as_str());
+      stop_reason = "refusal";
+    }
+    if (delta.find("tool_calls") && !delta["tool_calls"].is_null() && !delta["tool_calls"].is_array())
+      return invalid("Expected an array of tool calls");
+    for (const Value& call : delta["tool_calls"].items()) {
+      const auto& function = call["function"];
+      if (!function.is_object() || (function.find("arguments") && !function["arguments"].is_string()))
+        return invalid("Malformed function delta");
+      const double n = call["index"].as_num(-1);
+      if (!std::isfinite(n) || n < 0 || n > 4095 || std::floor(n) != n) {
+        error_type = "invalid_tool_call";
+        error_message = "tool call has an invalid index";
+        continue;
+      }
+      const size_t key = static_cast<size_t>(n);
+      auto found = completion_calls_.find(key);
+      const size_t index = found == completion_calls_.end() ? completion_block("tool_use") : found->second;
+      completion_calls_[key] = index;
+      Value& block = blocks[index];
+      if (const auto& id = call["id"].as_str(); !id.empty() && id != block["id"].as_str())
+        block.set("id", block["id"].as_str() + id);
+      if (const auto& name = call["function"]["name"].as_str(); !name.empty() && name != block["name"].as_str())
+        block.set("name", block["name"].as_str() + name);
+      partial_json_[index] += call["function"]["arguments"].as_str();
+      tool_input(index, block["name"].as_str(), false, call["function"]["arguments"].as_str());
+    }
+    const std::string& finish = choice["finish_reason"].as_str();
+    if (!finish.empty()) {
+      completion_terminal_ = true;
+      if (stop_reason == "refusal" || finish == "content_filter") stop_reason = "refusal";
+      else if (finish == "length") stop_reason = "max_tokens";
+      else if (finish == "tool_calls") stop_reason = "tool_use";
+      else if (finish == "stop") stop_reason = completion_calls_.empty() ? "end_turn" : "tool_use";
+      else stop_reason = "incomplete";
+    }
+  }
+}
+
+void StreamAccumulator::finish_completions() {
+  if (done || !completion_terminal_ || !error_type.empty()) return;
+  std::set<std::string> ids;
+  for (const auto& [call, index] : completion_calls_) {
+    Value& block = blocks[index];
+    if (block["id"].as_str().empty() || block["name"].as_str().empty() || !ids.insert(block["id"].as_str()).second) {
+      error_type = "invalid_tool_call";
+      error_message = "tool calls must have unique ids and nonempty function names";
+      return;
+    }
+    Value input(Object{});
+    std::string error;
+    const std::string& raw = partial_json_[index];
+    if (!json::try_parse(raw, input, &error) || !input.is_object()) {
+      input_errors[index] = "invalid tool arguments: " + (error.empty() ? "expected a JSON object" : error);
+      input = Value(Object{});
+    }
+    if (stop_reason != "tool_use") input_errors[index] = "tool call did not finish normally";
+    block.set("input", std::move(input));
+  }
+  // Parallel call fragments can arrive out of order; execution follows the API's call indices.
+  auto ordered = blocks;
+  std::map<size_t, std::string> ordered_errors;
+  size_t slot = 0;
+  for (const auto& [call, index] : completion_calls_) {
+    while (slot < blocks.size() && blocks[slot]["type"].as_str() != "tool_use") ++slot;
+    ordered[slot] = blocks[index];
+    if (auto error = input_errors.find(index); error != input_errors.end()) ordered_errors[slot] = error->second;
+    ++slot;
+  }
+  blocks = std::move(ordered);
+  input_errors = std::move(ordered_errors);
+  for (size_t i = 0; i < blocks.size(); ++i)
+    if (completion_closed_.insert(i).second && cb_.on_block_stop) cb_.on_block_stop(blocks[i]);
+  done = true;
+}
+
+void StreamAccumulator::finish() {
+  if (api_ == Api::OpenAICompletions) finish_completions();
+}
+
+}  // namespace ax

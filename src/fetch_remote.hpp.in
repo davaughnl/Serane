@@ -1,0 +1,6 @@
+// Generated from packaging/fetch-remote.sh by CMake.
+#pragma once
+
+namespace ax {
+inline constexpr char kFetchRemote[] = R"FETCH(@SERANE_FETCH_REMOTE@)FETCH";
+}

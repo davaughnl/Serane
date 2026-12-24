@@ -1,0 +1,692 @@
+#include "defaults.hpp"
+#include <curl/curl.h>
+#include <signal.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <charconv>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "chatgpt.hpp"
+#include "provider.hpp"
+#include <sys/stat.h>
+
+#include "acp.hpp"
+#include "agent.hpp"
+#include "calls.hpp"
+#include "composer.hpp"
+#include "history.hpp"
+#include "login_env.hpp"
+#include "mcp.hpp"
+#include "plugin_cli.hpp"
+#include "plugins.hpp"
+#include "process.hpp"
+#include "relay.hpp"
+#include "relay_tunnel.hpp"
+#include "repl.hpp"
+#include "session.hpp"
+#include "ssh.hpp"
+#include "team_cli.hpp"
+#include "term_ui.hpp"
+#include "undo.hpp"
+#ifdef SERANE_PIXEL_UI
+#include "ui/pixel.hpp"
+#endif
+
+namespace {
+
+void on_sigint(int) { ax::g_cancel.store(true); }
+
+void usage() {
+  std::puts(
+      "serane " SERANE_VERSION " - a fast, minimal coding agent\n\n"
+      "usage:\n"
+      "  serane [options] [prompt]      run a prompt once, or start an interactive session\n"
+      "  serane -a <agent> [prompt]     drive another ACP agent (claude, codex, gemini, fx, grok, opencode)\n"
+      "  serane ssh [user@]host [prompt]   work on a Linux server, with your keys staying here (see serane ssh --help)\n"
+      "  serane login | serane logout       sign in with ChatGPT, to use your ChatGPT plan, or sign out\n"
+      "  serane models [-s <provider>]  list a provider's models\n"
+      "  serane undo | serane redo          undo the file changes of the last turn, or take that back\n"
+      "  serane restore [<id>]          list the saved states of this project's files, or go back to one (-y: don't ask)\n"
+      "  serane acp                     run as an ACP agent on stdio (for Zed, the gx app, ...)\n"
+      "  serane sessions [--all]        list the conversations saved in this folder, or in all of them\n"
+      "  serane sessions <chat>         show one\n"
+      "  serane agents                  list ACP agents serane can drive\n"
+      "  serane plugin add <folder or git URL[#tag]> | list | remove <name>\n"
+      "                                  plugins: skills, commands and MCP servers (-y: don't ask)\n"
+      "  serane team                    list team-mode roles and the model that fills each\n"
+      "  serane mcp                     connect to configured MCP servers and list their tools\n\n"
+      "options:\n"
+      "  -c, --continue        continue the last conversation in this folder\n"
+      "  -r, --resume          choose a conversation from this folder to continue\n"
+      "      --session <id>    continue this one\n"
+      "      --fork            with one of those: continue a copy, and leave the original as it is\n"
+      "      --at <n>          with --fork: keep only its first n turns\n"
+      "      --attach <chat>   give the model a past conversation as background (can be repeated)\n"
+      "                        <chat> is an id, or some of its turns: <id>:3 or <id>:2-5\n"
+      "      --no-undo         do not save the project's files, so changes can't be undone\n"
+      "      --no-save         do not save the conversation in ~/.serane/sessions\n"
+      "  -s, --provider <id>   anthropic | chatgpt (or codex) | openai | vercel | xai (or grok) | opencode |\n"
+      "                        opencode-go | deepseek | groq | configured id (or $SERANE_PROVIDER)\n"
+      "  -a, --agent <id>      use an ACP agent instead\n"
+      "  -m, --model <id>      model (or $SERANE_MODEL; the default depends on the provider)\n"
+      "  -e, --effort <level>  low | medium | high | xhigh | max (default high), or default to let the\n"
+      "                        model choose (for models without reasoning; not for Claude)\n"
+      "      --approvals <m>   ask | read (only reads run unasked) | auto (default: so do edits, builds and\n"
+      "                        tests) | yolo\n"
+      "  -y, --yolo            run tools without asking for approval (--approvals yolo)\n"
+      "      --team, --no-team team mode: the model can run tasks in parallel child agents, in roles\n"
+      "                        set in team.json (or $SERANE_TEAM=on|off; default off)\n"
+      "      --websocket, --no-websocket\n"
+      "                        send requests over a WebSocket where the provider has one (OpenAI,\n"
+      "                        ChatGPT) instead of HTTP (or $SERANE_WEBSOCKET=on|off; default off)\n"
+      "  -i, --interactive     keep the session open after the prompt\n"
+      "      --max-turns <n>   stop after n model requests per prompt\n"
+      "      --no-thinking     do not show the model's thinking summaries\n"
+      "      --no-fallback     disable server-side refusal fallbacks\n"
+      "      --no-mcp          skip configured MCP servers\n"
+      "      --no-compact      disable automatic context compaction\n"
+      "      --compact-at <n>  compact at this share of the context window, such as 60%, or this many\n"
+      "                        tokens, such as 200000 (or $SERANE_COMPACT_AT; default 50%)\n"
+      "      --no-feedback     no syntax checks, change reports or stale-file notes\n"
+      "      --no-watch        find changed files with full workspace listings, not a file watcher\n"
+      "      --no-web          don't offer web_search and web_fetch, which use Exa (or $SERANE_WEB=off)\n"
+      "      --browser         enable isolated Chrome automation (Node 20+ and Chrome)\n"
+      "      --computer-use    enable macOS app automation (macOS 14+)\n"
+      "      --no-wake         don't let the model be woken by processes, files or timers while you're idle\n"
+      "      --max-wakes <n>   woken turns in a row without a message from you (default 5)\n"
+      "      --no-instructions do not load AGENTS.md or CLAUDE.md files\n"
+      "      --no-plugins      do not load plugins\n"
+      "      --no-color        plain output\n"
+      "      --plain           the text interface, in terminals that can show the pixel one (or SERANE_UI=plain)\n"
+      "  -h, --help            show this help\n"
+      "  -v, --version         print the version\n\n"
+      "files:\n"
+      "  ~/.serane/models.json           custom providers, API formats, model limits and compatibility\n"
+      "  ~/.serane/mcp.json, ./.mcp.json  MCP servers ({\"mcpServers\": {...}}; project files need trust)\n"
+      "  ~/.serane/plugins/, ./.serane/plugins/\n"
+      "                                   plugins; a project's need your approval whenever they change\n"
+      "  AGENTS.md (or CLAUDE.md)         project instructions; ~/.serane/AGENTS.md applies to all projects\n"
+      "  ~/.serane/team.json, ./.serane/team.json\n"
+      "                                   team-mode roles ({\"enabled\", \"roles\": {name: {provider or agent,\n"
+      "                                   model, ...}}}; project files need trust)\n"
+      "  ~/.serane/agents.json            extra ACP agents ({\"agents\": {id: {command, args, env}}});\n"
+      "                                   ~/.gx/agents.json is read too\n\n"
+      "exit status for a single prompt: 0 finished, 130 interrupted, 1 anything else (an API\n"
+      "error, a refusal, a denied tool call, or a token or --max-turns limit)\n\n"
+      "environment:\n"
+      "  ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY, AI_GATEWAY_API_KEY (vercel),\n"
+      "  XAI_API_KEY, OPENCODE_API_KEY, DEEPSEEK_API_KEY, GROQ_API_KEY\n"
+      "                                   API keys. chatgpt uses `serane login` instead\n"
+      "  ANTHROPIC_BASE_URL, OPENAI_BASE_URL, AI_GATEWAY_BASE_URL, XAI_BASE_URL, OPENCODE_BASE_URL\n"
+      "                                   other addresses to send requests to\n"
+      "  DEEPSEEK_BASE_URL, GROQ_BASE_URL  other Chat Completions endpoints\n"
+      "  EXA_API_KEY                      for web search beyond Exa's limit without a key (or /login exa)\n"
+      "  SERANE_MODELS_FILE                   another path instead of ~/.serane/models.json\n"
+      "  SERANE_APPROVALS                     ask | read | auto | yolo: the default for --approvals\n"
+      "  SERANE_USAGE_LOG                     where token counts of each request go (default\n"
+      "                                   ~/.serane/usage.jsonl; off to turn it off)\n"
+      "  SERANE_TOOL_PREVIEWS                 off to disable compact build and MCP previews (default: on)\n"
+      "  SERANE_CACHE_RETENTION               short (default), long (Anthropic 1h, OpenAI 12h/24h, at a higher\n"
+      "                                   write price) or none\n"
+      "  SERANE_CACHE_WARMING                 idle (default): while serane waits for you, refresh Claude's prompt\n"
+      "                                   cache before it expires when that pays for itself; off\n"
+      "  SERANE_FOLD_RESULTS                  auto (default): older tool results shrink to their first, last and\n"
+      "                                   error lines when the prompt cache has expired or it pays; off\n"
+      "  SERANE_CONTEXT_WINDOW                the model's context window in tokens (default: from the catalog or\n"
+      "                                   models.json, else learned from errors)\n"
+      "  SERANE_COMPACT_AT                    when automatic compaction starts: a share of the context window,\n"
+      "                                   such as 60%, or a number of tokens (default 50%; 150000 if the\n"
+      "                                   window isn't known)\n"
+      "  SERANE_NOTIFY                        when serane finishes or needs you while you're elsewhere: on\n"
+      "                                   (default: a desktop notification, or a bell), bell or off\n"
+      "  SERANE_UI                            pixel: try the pixel interface in any terminal (it's tried in Rex,\n"
+      "                                   Ghostty, kitty and WezTerm); plain: never use it\n"
+      "  SERANE_STATUS                        on or off: tell the terminal what serane is doing (default: in Rex)\n"
+      "  SERANE_UPDATE_CHECK                  off: don't look for new versions when a session starts\n"
+      "  SERANE_FONT                          the pixel interface's monospaced font\n"
+      "  SERANE_PASS_KEYS                     the API keys above that commands and MCP servers may have, such\n"
+      "                                   as OPENAI_API_KEY,XAI_API_KEY (default: none)\n\n"
+      "while serane works: Enter queues a message, which the model gets after its current tool calls, or as\n"
+      "the next prompt. Ctrl-S sends it now: a reply is interrupted, and a command keeps running in the\n"
+      "background. Up takes queued messages back. Ctrl-C stops, and sends nothing.\n\n"
+      "interactive commands: /model [id or number]  /effort [level]  /compact  /clear  /usage  /mcp  /plugins  /ps  /stop <id>  /exit\n"
+      "  /team [on|off]    list team-mode roles, or turn team mode on or off for new conversations\n"
+      "  /history [all]    list saved conversations, numbered; <chat> below can be one of these numbers\n"
+      "  /show [<chat>]    show this conversation, or another one, with its turns numbered\n"
+      "  /resume [<chat>]  switch to another conversation from this folder\n"
+      "  /undo  /redo      undo the file changes of the last turn, or take that back\n"
+      "  /restore [<id>]   list the saved states of this project's files, or go back to one\n"
+      "  /fork [<n>]       switch to a copy of this conversation, or of its first n turns\n"
+      "  /handoff [<provider>[:<model>]] [<message>]\n"
+      "                    carry on with another provider or model, which gets an account of this conversation\n"
+      "  /model            switch models, of any connected provider\n"
+      "  /login  /logout   connect a provider (sign in, or add its API key), or disconnect one\n"
+      "  /team             set up your team of agents: what each one is for and runs on\n"
+      "  /attach <chat>    give the model a past conversation with your next message; /detach undoes it\n"
+      "  /update           install the latest version of serane");
+}
+
+const char* env(const char* k) {
+  const char* v = std::getenv(k);
+  return (v && *v) ? v : nullptr;
+}
+
+// MCP servers from the user's config, the project's if the user trusts it, and plugins'.
+std::vector<ax::McpServerConfig> mcp_servers(const std::string& cwd, ax::Term& term, bool may_ask, const ax::PluginSet* plugins) {
+  std::vector<std::string> warnings;
+  std::vector<ax::McpServerConfig> out;
+  for (auto& f : ax::load_mcp_config(cwd, warnings)) {
+    if (f.project && !f.servers.empty() && !ax::project_trusted(cwd)) {
+      std::string names;
+      for (const auto& s : f.servers) names += (names.empty() ? "" : ", ") + s.name;
+      if (!may_ask) {
+        term.styled(ax::ansi::yellow, "skipping " + f.path + " (" + names + "): folder not trusted yet\n");
+        continue;
+      }
+      term.styled(ax::ansi::yellow, f.path + " wants to start MCP servers: " + names + "\n");
+      ax::discard_pending_input();
+      term.styled(ax::ansi::dim, "  they run commands on this machine. Trust this folder? [y/N] ");
+      std::string ans;
+      ax::ReadResult r = ax::read_line(ans);
+      term.mark_line_start();
+      if (r != ax::ReadResult::Line || (ans != "y" && ans != "Y" && ans != "yes")) continue;
+      ax::trust_project(cwd);
+    }
+    for (auto& s : f.servers) out.push_back(std::move(s));
+  }
+  if (plugins)
+    for (const ax::Plugin& p : plugins->plugins()) out.insert(out.end(), p.servers.begin(), p.servers.end());
+  for (const auto& w : warnings) term.styled(ax::ansi::yellow, "warning: " + w + "\n");
+  return out;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  // Run by commands, so it's kept apart from everything else serane does.
+  if (argc > 2 && std::string(argv[1]) == "mcp" && std::string(argv[2]) == "call") return ax::run_mcp_call(argc - 3, argv + 3);
+
+  const std::string resume_token = ax::take_resume_token();
+  if (argc > 1 && std::string(argv[1]) == "--relay-protocol") return std::printf("%d\n", ax::kRelayProtocol), 0;
+  if (argc == 3 && std::string(argv[1]) == "--relay-bridge") return ax::run_relay_bridge(argv[2]);
+  if (argc > 1 && std::string(argv[1]) == "ssh") return ax::run_ssh({argv + 2, argv + argc});
+
+  ax::Config cfg;
+  cfg.color = isatty(STDOUT_FILENO) && !env("NO_COLOR");
+  std::string prompt, agent_id, command, provider, model;
+  ax::Open what;
+  std::vector<std::string> attach_args, plugin_args;
+  bool use_mcp = true, effort_set = false, all = false, at_set = false, compact_at_set = false, resume_last = false, resume_pick = false, resume_id = false, no_save = false;
+  bool stay = false, no_wake = false, no_web = false, plain = env("SERANE_UI") && std::string(env("SERANE_UI")) == "plain";
+  std::optional<bool> team_flag;
+  std::optional<bool> websocket_flag;
+
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    auto next = [&](const char* flag) -> std::string {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "serane: %s needs a value\n", flag);
+        std::exit(2);
+      }
+      return argv[++i];
+    };
+    if (a == "-h" || a == "--help") { usage(); return 0; }
+    if (a == "-v" || a == "--version") { std::puts("serane " SERANE_VERSION); return 0; }
+    if (a == "-a" || a == "--agent") agent_id = next("--agent");
+    else if (a == "-s" || a == "--provider") provider = next("--provider");
+    else if (a == "-m" || a == "--model") model = next("--model");
+    else if (a == "-e" || a == "--effort") {
+      cfg.effort = next("--effort");
+      effort_set = true;
+    }
+    else if (a == "-c" || a == "--continue") resume_last = true;
+    else if (a == "-r" || a == "--resume") resume_pick = true;
+    else if (a == "--session") {
+      what.id = next("--session");
+      resume_id = true;
+    }
+    else if (a == "--fork") what.fork = true;
+    else if (a == "--at") {
+      const std::string v = next("--at");
+      auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), what.turns);
+      if (err != std::errc() || end != v.data() + v.size() || what.turns < 1) {
+        std::fprintf(stderr, "serane: --at needs a positive number\n");
+        return 2;
+      }
+      at_set = true;
+    }
+    else if (a == "--attach") attach_args.push_back(next("--attach"));
+    else if (a == "--all") all = true;
+    else if (a == "--no-save") no_save = true;
+    else if (a == "--no-undo") cfg.undo = false;
+    else if (a == "-y" || a == "--yolo") cfg.approvals = ax::ApprovalMode::Yolo;
+    else if (a == "--approvals") {
+      const std::string v = next("--approvals");
+      if (!ax::parse_approval_mode(v, cfg.approvals)) {
+        std::fprintf(stderr, "serane: --approvals needs ask, read, auto or yolo\n");
+        return 2;
+      }
+    }
+    else if (a == "--no-web") no_web = true;
+    else if (a == "--browser") cfg.browser = true;
+    else if (a == "--computer-use") cfg.computer_use = true;
+    else if (a == "--no-wake") no_wake = true;
+    else if (a == "-i" || a == "--interactive") stay = true;
+    else if (a == "--team" || a == "--no-team") team_flag = a == "--team";
+    else if (a == "--websocket" || a == "--no-websocket") websocket_flag = a == "--websocket";
+    else if (a == "--max-wakes") {
+      const std::string v = next("--max-wakes");
+      auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.max_wakes);
+      if (err != std::errc() || end != v.data() + v.size() || cfg.max_wakes < 1) {
+        std::fprintf(stderr, "serane: --max-wakes needs a positive number\n");
+        return 2;
+      }
+    }
+    else if (a == "--max-turns") {
+      const std::string v = next("--max-turns");
+      auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.max_turns);
+      if (err != std::errc() || end != v.data() + v.size() || cfg.max_turns < 1) {
+        std::fprintf(stderr, "serane: --max-turns needs a positive number\n");
+        return 2;
+      }
+    }
+    else if (a == "--no-thinking") cfg.show_thinking = false;
+    else if (a == "--no-fallback") cfg.fallbacks = false;
+    else if (a == "--no-mcp") use_mcp = false;
+    else if (a == "--no-plugins") cfg.use_plugins = false;
+    else if (a == "--no-compact") cfg.auto_compact = false;
+    else if (a == "--compact-at") {
+      if (!cfg.compact_at.parse(next("--compact-at"))) {
+        std::fprintf(stderr, "serane: --compact-at needs a share such as 60%% (1-95%%) or a number of tokens such as 200000\n");
+        return 2;
+      }
+      compact_at_set = true;
+    }
+    else if (a == "--no-feedback") cfg.feedback = false;
+    else if (a == "--no-watch") cfg.watch = false;
+    else if (a == "--no-instructions") cfg.instructions = false;
+    else if (a == "--no-color") cfg.color = false;
+    else if (a == "--plain") plain = true;
+    else if (a == "--") {
+      for (++i; i < argc; ++i) prompt += (prompt.empty() ? "" : " ") + std::string(argv[i]);
+    } else if (!a.empty() && a[0] == '-') {
+      std::fprintf(stderr, "serane: unknown option %s (try --help)\n", a.c_str());
+      return 2;
+    } else if (prompt.empty() && command.empty() && (a == "acp" || a == "agents" || a == "mcp" || a == "login" || a == "logout" || a == "models" ||
+               a == "undo" || a == "redo" || a == "restore" || a == "undo-cleanup" || a == "team" || a == "plugin" ||
+                                                        a == "sessions")) {
+      command = a;
+    } else if (command == "plugin") {
+      plugin_args.push_back(a);
+    } else {
+      prompt += (prompt.empty() ? "" : " ") + a;
+    }
+  }
+
+  if (!agent_id.empty() && cfg.max_turns > 0) {
+    std::fprintf(stderr, "serane: --max-turns can't be used with --agent\n");
+    return 2;
+  }
+  std::string first;  // the prompt that a session starts with
+  if (stay && agent_id.empty() && command.empty() && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) first.swap(prompt);
+  if (websocket_flag) {
+    cfg.websocket_wanted = *websocket_flag;
+  } else if (const char* v = env("SERANE_WEBSOCKET"); v && *v) {
+    const std::string value = v;
+    if (value != "on" && value != "off") {
+      std::fprintf(stderr, "serane: SERANE_WEBSOCKET must be on or off\n");
+      return 2;
+    }
+    cfg.websocket_wanted = value == "on";
+  }
+
+  if (const char* v = env("SERANE_WEB"); v && *v) {
+    const std::string value = v;
+    if (value != "on" && value != "off") {
+      std::fprintf(stderr, "serane: SERANE_WEB must be on or off\n");
+      return 2;
+    }
+    cfg.web = value == "on";
+  }
+  if (no_web) cfg.web = false;
+
+  const bool resuming = resume_last || resume_pick || resume_id;
+  if (resume_last + resume_pick + resume_id + no_save > 1) {
+    std::fprintf(stderr, "serane: use only one of --continue, --resume, --session and --no-save\n");
+    return 2;
+  }
+  if (what.fork && !resuming) {
+    std::fprintf(stderr, "serane: --fork needs one of --continue, --resume and --session\n");
+    return 2;
+  }
+  if (at_set && !what.fork) {
+    std::fprintf(stderr, "serane: --at needs --fork\n");
+    return 2;
+  }
+  if (all && command != "sessions") {
+    std::fprintf(stderr, "serane: --all is only for serane sessions\n");
+    return 2;
+  }
+  if ((resuming || !attach_args.empty()) && (!agent_id.empty() || !command.empty())) {
+    std::fprintf(stderr, "serane: --continue, --resume, --session and --attach can't be used with %s\n",
+                 agent_id.empty() ? command.c_str() : "--agent");
+    return 2;
+  }
+
+  if (command == "acp" && prompt == "login") {  // how ACP clients start the sign-in that `serane acp` offers
+    command = "login";
+    prompt.clear();
+  }
+
+  // Before reading any settings, and before any thread starts.
+  if (command == "acp") {
+    if (!ax::load_login_env())
+      std::fputs("serane: couldn't load your login shell's environment, so some commands may not be found\n", stderr);
+    ax::reload_providers();
+  }
+
+  cfg.cwd = std::filesystem::current_path().string();
+  if (const char* v = std::getenv("SERANE_TOOL_PREVIEWS"); v && *v) {
+    const std::string mode = v;
+    if (mode != "on" && mode != "off") {
+      std::fprintf(stderr, "serane: SERANE_TOOL_PREVIEWS must be on or off\n");
+      return 2;
+    }
+    cfg.tool_previews = mode == "on";
+  }
+  // Token counts of every request, for working out where usage went. SERANE_USAGE_LOG=off turns it off.
+  if (const char* v = std::getenv("SERANE_USAGE_LOG"); v && *v) {
+    if (std::string(v) != "off") cfg.usage_log = v;
+  } else if (const std::string home = ax::expand_home("~/.serane"); !home.empty() && home[0] == '/') {
+    mkdir(home.c_str(), 0700);
+    cfg.usage_log = home + "/usage.jsonl";
+  }
+  // The flag wins over the variable.
+  if (const char* v = std::getenv("SERANE_COMPACT_AT"); v && *v && !compact_at_set && !cfg.compact_at.parse(v)) {
+    std::fprintf(stderr, "serane: SERANE_COMPACT_AT must be a share such as 60%% (1-95%%) or a number of tokens such as 200000\n");
+    return 2;
+  }
+  // The model's context window, for providers that don't say.
+  if (const char* v = std::getenv("SERANE_CONTEXT_WINDOW"); v && *v) {
+    char* end = nullptr;
+    const long long n = std::strtoll(v, &end, 10);
+    if (*end || n < 1000) {
+      std::fprintf(stderr, "serane: SERANE_CONTEXT_WINDOW must be a number of tokens, such as 200000\n");
+      return 2;
+    }
+    cfg.context_window = n;
+  }
+  if (const char* v = std::getenv("SERANE_CACHE_RETENTION"); v && *v) {
+    const std::string r = v;
+    if (r != "short" && r != "long" && r != "none") {
+      std::fprintf(stderr, "serane: SERANE_CACHE_RETENTION must be short, long or none\n");
+      return 2;
+    }
+    cfg.cache_retention = r;
+  }
+  if (const char* v = std::getenv("SERANE_CACHE_WARMING"); v && *v) {
+    const std::string w = v;
+    if (w != "idle" && w != "off") {
+      std::fprintf(stderr, "serane: SERANE_CACHE_WARMING must be idle or off\n");
+      return 2;
+    }
+    cfg.cache_warming = w == "idle";
+  }
+  if (const char* v = std::getenv("SERANE_FOLD_RESULTS"); v && *v) {
+    const std::string f = v;
+    if (f != "auto" && f != "off") {
+      std::fprintf(stderr, "serane: SERANE_FOLD_RESULTS must be auto or off\n");
+      return 2;
+    }
+    cfg.fold_results = f == "auto";
+  }
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGCHLD, SIG_DFL);  // if our parent ignored it, we would never see exit codes
+  curl_global_init(CURL_GLOBAL_DEFAULT);
+
+  if (command == "acp") ax::stop_processes_on({SIGTERM, SIGHUP, SIGINT});
+  if (command == "acp") return ax::run_acp_agent(cfg, provider, model);  // stdout is the protocol from here on
+
+  // No SA_RESTART: a Ctrl-C must interrupt a blocking read at the prompt.
+  struct sigaction sa {};
+  sa.sa_handler = on_sigint;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGINT, &sa, nullptr);
+
+  ax::Term term(cfg.color);
+  bool tty_in = isatty(STDIN_FILENO);
+
+  auto fail = [&](const std::string& why) {
+    std::fflush(stdout);
+    std::fprintf(stderr, "serane: %s\n", ax::visible(why).c_str());
+    return 1;
+  };
+  if (command == "sessions") {
+    std::string error;
+    if (!prompt.empty()) {
+      ax::ChatRef ref;
+      if (all || prompt.find(' ') != std::string::npos) {
+        std::fprintf(stderr, "serane: use: serane sessions [--all], or serane sessions <chat>. To send a prompt that starts with it, "
+                             "use: serane -- sessions ...\n");
+        return 2;
+      }
+      if (!ax::parse_chat_ref(prompt, ax::list_sessions(cfg.cwd), ref, error) || !ax::print_chat(term, ref, error))
+        return fail(error);
+      return 0;
+    }
+    const auto sessions = ax::list_sessions(all ? "" : cfg.cwd);
+    if (sessions.empty()) term.out(all ? "no saved conversations\n" : "no saved conversations from this folder (try --all)\n");
+    ax::print_sessions(term, sessions, 0, all);
+    return 0;
+  }
+
+  if (command == "plugin") return ax::plugin_cli(plugin_args, cfg.cwd, cfg.approvals == ax::ApprovalMode::Yolo, term);
+  if (command == "undo-cleanup") {  // started by Undo::tidy()
+    std::string error;
+    if (ax::Undo(cfg.cwd).clean_up(error)) return 0;
+    std::fprintf(stderr, "serane: %s\n", ax::visible(error).c_str());
+    return 1;
+  }
+
+  if (command == "undo" || command == "redo" || command == "restore") {
+    if (prompt.find(' ') != std::string::npos || (command != "restore" && !prompt.empty())) {
+      std::fprintf(stderr, "serane: %s doesn't take that. To send a prompt that starts with it, use: serane -- %s ...\n", command.c_str(),
+                   command.c_str());
+      return 2;
+    }
+    ax::Undo undo(cfg.cwd);
+    std::string note;
+    return ax::undo_command(term, undo, command, prompt, cfg.approvals != ax::ApprovalMode::Yolo, note) ? 0 : 1;
+  }
+
+  if (command == "login" || command == "logout" || command == "models") {
+    if (!prompt.empty()) {
+      std::fprintf(stderr, "serane: %s doesn't take anything else. To send a prompt that starts with it, use: serane -- %s ...\n",
+                   command.c_str(), command.c_str());
+      return 2;
+    }
+    if (command != "models") return command == "login" ? ax::chatgpt_login() : ax::chatgpt_logout();
+  }
+
+  if (command == "models") {
+    std::string error;
+    std::vector<std::string> models;
+    if (!ax::set_provider(cfg, provider, model, error, false) || !ax::list_models(cfg, models, error)) {
+      std::fprintf(stderr, "serane: %s\n", ax::visible(error).c_str());
+      return 1;
+    }
+    for (const auto& name : models) term.out(ax::visible(name) + "\n");
+    return 0;
+  }
+
+  if (command == "agents") {
+    for (const auto& a : ax::acp_agents()) {
+      std::string found;
+      for (const auto& l : a.launches)
+        if (found.empty() && !ax::which(l[0]).empty()) found = ax::which(l[0]);
+      term.out(a.id + "  ");
+      term.styled(ax::ansi::dim, a.label + "  ");
+      if (found.empty()) term.styled(ax::ansi::yellow, "not found — " + a.install_hint + "\n");
+      else term.styled(ax::ansi::green, found + "\n");
+    }
+    return 0;
+  }
+
+  auto load_plugins = [&] {
+    if (cfg.use_plugins) cfg.plugins = ax::load_session_plugins(cfg.cwd, term, tty_in);
+  };
+  if (command == "mcp") {
+    load_plugins();
+    auto servers = mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get());
+    if (servers.empty()) {
+      term.out("no MCP servers configured (~/.serane/mcp.json or ./.mcp.json)\n");
+      return 0;
+    }
+    ax::McpManager mcp;
+    mcp.start(std::move(servers), cfg.cwd);
+    if (!mcp.wait_ready(&ax::g_cancel)) {
+      std::fflush(stdout);
+      std::_Exit(130);
+    }
+    for (const auto& l : mcp.status_lines()) term.out(l + "\n");
+    for (const auto& d : mcp.tool_definitions()) term.styled(ax::ansi::dim, "  " + d["name"].as_str() + "\n");
+    std::fflush(stdout);
+    std::_Exit(0);  // skip orderly MCP shutdown; children see EOF
+  }
+
+  if (!agent_id.empty()) {
+    ax::stop_processes_on({SIGTERM, SIGHUP});  // and put the terminal back
+    load_plugins();  // that agent can use their MCP servers, but nothing else of them
+    if (!ax::hook_servers(cfg.plugins.get()).empty())
+      term.styled(ax::ansi::yellow, "warning: plugins' hooks don't check what other agents do\n");
+    auto servers = use_mcp ? mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get()) : std::vector<ax::McpServerConfig>{};
+    int rc = ax::run_acp_client(agent_id, cfg, prompt, servers);
+    std::fflush(stdout);
+    std::_Exit(rc);
+  }
+
+  std::vector<ax::Reference> references;
+  for (const auto& arg : attach_args) {
+    ax::ChatRef ref;
+    std::string error;
+    references.emplace_back();
+    if (!ax::parse_chat_ref(arg, {}, ref, error) || !ax::make_reference(ref, references.back(), error)) return fail(error);
+  }
+  size_t total = 0;
+  for (const auto& ref : references) total += ref.text.size();
+  if (total > ax::kMaxReferences)
+    return fail("that's too much to attach to one message; choose fewer turns, such as <id>:2-5");
+
+  // Team mode: the files are only read when the flag or SERANE_TEAM hasn't turned it off.
+  ax::TeamConfig team = ax::builtin_team();
+  const char* team_env = env("SERANE_TEAM");
+  const bool team_off = team_flag ? !*team_flag : team_env && std::string(team_env) == "off";
+  if ((!team_off || command == "team") && !ax::load_team_files(cfg.cwd, term, tty_in, team)) return 1;
+  bool team_on = false;
+  if (std::string why; !ax::team_enabled(team_flag, team, team_on, why)) return fail(why);
+  if (team_on && !resuming) ax::orchestrator_choice(team, provider, model, cfg.effort, effort_set);
+  if (command == "team") {
+    if (!prompt.empty()) return fail("serane team doesn't take anything else");
+    if (std::string why; !ax::set_provider(cfg, provider, model, why, false)) term.styled(ax::ansi::yellow, ax::visible(why) + "\n");
+    ax::print_team(term, team, cfg, team_on);
+    return 0;
+  }
+
+  const bool interactive = prompt.empty() && tty_in && isatty(STDOUT_FILENO);
+  std::unique_ptr<ax::SessionLog> log;
+  ax::SavedSession saved;
+  std::string error;
+  cfg.save = !no_save;
+  if (resuming) {
+    if (!resume_id) {
+      const auto sessions = ax::list_sessions(cfg.cwd);
+      if (sessions.empty()) return fail("there are no saved conversations from this folder");
+      what.id = resume_last ? sessions[0].id : ax::choose_session(sessions, term);
+      if (what.id.empty()) return 1;
+    }
+    what.provider = provider;
+    what.model = model;
+    if (effort_set) what.effort = cfg.effort;
+    if (!ax::open_session(what, cfg, log, saved, error)) return fail(error);
+  } else if (!ax::set_provider(cfg, provider, model, error)) {
+    // A session can start without a provider: the user connects one, or chooses between several, in it.
+    const char* named = env("SERANE_PROVIDER");
+    const std::string wanted = !provider.empty() ? provider : named ? named : "";
+    const ax::Provider* p = ax::find_provider(wanted);
+    if (!interactive || !ax::provider_config_error().empty() || (!wanted.empty() && (!p || ax::connection(*p) != ax::Connection::None)))
+      return fail(error);
+    if (!wanted.empty()) term.styled(ax::ansi::yellow, ax::visible(p->label) + " isn't connected yet\n");
+    cfg.provider.clear();
+    cfg.model.clear();
+  }
+  if (!resuming) ax::apply_defaults(cfg, !model.empty() || (env("SERANE_MODEL") && *env("SERANE_MODEL")), effort_set);
+  if (!ax::apply_team(cfg, team, team_flag, term, interactive)) return 1;
+
+  ax::stop_processes_on({SIGTERM, SIGHUP});
+  load_plugins();
+  if (cfg.plugins) {
+    std::string rest;
+    if (!interactive && cfg.plugins->answered(prompt, rest)) return fail("a command that a plugin answers needs an interactive session");
+    if (std::string text = cfg.plugins->expand(prompt); !text.empty()) prompt = std::move(text);
+  }
+  ax::McpManager mcp;
+  mcp.start(use_mcp ? mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get()) : ax::hook_servers(cfg.plugins.get()), cfg.cwd);  // connects while you type
+  cfg.hooks = ax::connect_hooks(cfg.plugins.get(), mcp);
+  ax::TerminalFrontend fe(term, cfg.show_thinking);
+  cfg.wakes = prompt.empty() && !no_wake;  // interactive sessions only: someone sees and approves woken turns
+  cfg.leave_running = !prompt.empty();
+  cfg.reasoning_summaries = prompt.empty() || isatty(STDOUT_FILENO);  // a script has no use for them
+  auto agent = std::make_unique<ax::Agent>(cfg, &fe, &mcp, &ax::g_cancel);
+  const std::string title = saved.title;
+  if (resuming) agent->resume(std::move(log), std::move(saved), what.fork);
+  ax::Repl repl(term, mcp, fe, std::move(agent));
+  if (isatty(STDOUT_FILENO))
+    repl.status().set_host(ax::make_terminal_host(env, resume_token, [&](const std::string& s) { term.report(s); }));
+  fe.set_status(&repl.status());
+  repl.set_message(first);
+  auto attach_all = [&] {
+    for (const auto& ref : references)
+      if (!repl.attach(ref, error)) term.styled(ax::ansi::yellow, error + "\n");
+  };
+
+  int rc = 0;
+  if (!prompt.empty()) {
+    attach_all();
+    rc = ax::exit_code(repl.run_user_turn(prompt));
+    auto& processes = repl.agent().processes();
+    if (rc != 130)  // the task may be a server to leave running, but Ctrl-C stops everything
+      for (const auto& line : processes.leave_running()) term.styled(ax::ansi::yellow, "left running: " + ax::visible(line) + "\n");
+    if (!processes.list().empty()) term.styled(ax::ansi::yellow, "stopping these processes, because serane is exiting\n");
+  } else {
+    repl.allow_resume(ax::program_to_resume(argv[0], cfg.cwd));
+    auto start = [&](bool banner) {
+      if (banner) repl.print_start();
+      if (resuming) repl.print_continuing(title, what.fork ? what.id : "");
+      attach_all();
+    };
+    bool shown = false;
+#ifdef SERANE_PIXEL_UI
+    if (!plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) shown = ax::ui::run_pixel(repl, [&] { start(false); });
+#else
+    (void)plain;
+#endif
+    if (!shown) {
+      start(true);
+      term.styled(ax::ansi::dim, "Ctrl-C interrupts · /history lists saved chats · /mcp lists MCP servers · /exit or Ctrl-D quits\n\n");
+      ax::run_text(repl, fe);
+    }
+  }
+  repl.agent().stop_automation();
+  ax::stop_all_processes();
+  std::fflush(stdout);
+  std::_Exit(rc);  // MCP children get EOF on stdin and exit
+}

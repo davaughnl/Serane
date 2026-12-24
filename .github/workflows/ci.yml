@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUNBUFFERED: "1"  # the e2e tests' output reaches the log as it happens, so a timeout shows where it stopped
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pixel interface included: AXTUI is fetched at the commit pinned in cmake/axtui.cmake.
+          - name: macOS
+            os: macos-15
+          # Text interface only.
+          - name: Linux
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev ninja-build
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 400 -j 3
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: serane-${{ runner.os }}
+          path: build/serane
+          if-no-files-found: error
+
+  # The self-contained Linux binary (static musl, libcurl and mbedTLS built in), tested on the machine it targets
+  # and in containers that have nothing else installed.
+  static-linux:
+    name: Static Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Build
+        run: scripts/build-static-linux.sh ${{ matrix.arch }}
+
+      - name: Test
+        run: |
+          cmake --build build-linux-${{ matrix.arch }} --parallel
+          ctest --test-dir build-linux-${{ matrix.arch }} --output-on-failure --timeout 400 -j 3
+
+      - name: Smoke test in bare containers
+        run: tests/static/smoke.sh build-linux-${{ matrix.arch }}/serane
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: serane-linux-${{ matrix.arch }}
+          path: dist/serane-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error

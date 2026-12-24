@@ -1,0 +1,50 @@
+# Optional runtime helpers. Never fetch packages or launch a UI at configure time.
+set(automation_dir "${CMAKE_CURRENT_BINARY_DIR}/automation")
+file(MAKE_DIRECTORY "${automation_dir}")
+file(REAL_PATH "${CMAKE_CURRENT_BINARY_DIR}" serane_build_root)
+target_compile_definitions(axcore PRIVATE SERANE_BUILD_DIR="${serane_build_root}")
+configure_file(automation/browser.mjs "${automation_dir}/browser.mjs" COPYONLY)
+install(FILES automation/browser.mjs DESTINATION libexec/serane)
+# Playwright is most of a download that few need: it's a release file of its own, which serane gets when browser
+# control is first used, with this script. A build folder uses npm's copy.
+file(READ automation/package.json automation_package)
+string(JSON playwright_version GET "${automation_package}" dependencies playwright-core)
+target_compile_definitions(axcore PRIVATE SERANE_PLAYWRIGHT_VERSION="${playwright_version}")
+file(READ packaging/fetch-playwright.sh SERANE_FETCH_PLAYWRIGHT)
+configure_file(src/fetch_playwright.hpp.in generated/fetch_playwright.hpp @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS automation/package.json packaging/fetch-playwright.sh)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/automation/node_modules/playwright-core/package.json")
+  file(CREATE_LINK "${CMAKE_CURRENT_SOURCE_DIR}/automation/node_modules" "${automation_dir}/node_modules" SYMBOLIC)
+endif()
+if(APPLE)
+  find_program(SERANE_SWIFTC swiftc)
+  if(SERANE_SWIFTC)
+    set(computer_helper "${automation_dir}/serane-computer")
+    # Build the helper for the same architecture and oldest macOS as serane, so release builds (such as x86_64
+    # made on an Apple silicon runner) run where serane runs. Without either setting, swiftc's defaults apply.
+    set(swift_target_args)
+    if(CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_DEPLOYMENT_TARGET)
+      list(LENGTH CMAKE_OSX_ARCHITECTURES arch_count)
+      if(arch_count GREATER 1)
+        message(FATAL_ERROR "serane-computer builds for one architecture at a time; got ${CMAKE_OSX_ARCHITECTURES}")
+      endif()
+      set(swift_arch "${CMAKE_OSX_ARCHITECTURES}")
+      if(NOT swift_arch)
+        set(swift_arch "${CMAKE_HOST_SYSTEM_PROCESSOR}")
+      endif()
+      set(swift_macos "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+      if(NOT swift_macos)
+        execute_process(COMMAND sw_vers -productVersion OUTPUT_VARIABLE swift_macos OUTPUT_STRIP_TRAILING_WHITESPACE)
+      endif()
+      set(swift_target_args -target "${swift_arch}-apple-macos${swift_macos}")
+    endif()
+    add_custom_command(OUTPUT "${computer_helper}"
+      COMMAND "${SERANE_SWIFTC}" -O -parse-as-library ${swift_target_args}
+        -module-cache-path "${CMAKE_CURRENT_BINARY_DIR}/swift-modules"
+        "${CMAKE_CURRENT_SOURCE_DIR}/automation/Computer.swift" -o "${computer_helper}"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/automation/Computer.swift" VERBATIM)
+    add_custom_target(serane_computer DEPENDS "${computer_helper}")
+    add_dependencies(serane serane_computer)
+    install(PROGRAMS "${computer_helper}" DESTINATION libexec/serane)
+  endif()
+endif()
