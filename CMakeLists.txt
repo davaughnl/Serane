@@ -113,6 +113,7 @@ add_library(axcore STATIC
   src/repl.cpp
   src/repl_settings.cpp
   src/repl_models.cpp
+  src/repl_plugins.cpp
   src/repl_handoff.cpp
   src/handoff.cpp
   src/choices.cpp
@@ -324,6 +325,9 @@ if(Python3_FOUND)
   set_tests_properties(update_integration PROPERTIES TIMEOUT 120)
   add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
+  add_test(NAME rex_plugin COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/rex_plugin_test.py $<TARGET_FILE:pikachu>
+    $<$<BOOL:${PIKACHU_HAS_PIXEL_UI}>:--pixel>)
+  set_tests_properties(rex_plugin PROPERTIES TIMEOUT 120)
   add_test(NAME plugins_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/plugin_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(plugins_integration PROPERTIES TIMEOUT 120)
   add_test(NAME hooks_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/hook_test.py $<TARGET_FILE:pikachu>)

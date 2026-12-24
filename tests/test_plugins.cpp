@@ -94,6 +94,19 @@ static void contents() {
             !l.set->in_skill((home / "secret").string()), "a link or .. out of it isn't");
 }
 
+static void answered_commands() {
+  reset();
+  make_plugin(home, "panes", R"(, "mcpServers": {"panes": {"command": "./run"}, "web": {"url": "http://x/"}}, "commands": [
+    {"name": "diff", "description": "Shows it", "server": "panes"}, {"name": "undo", "server": "panes"}, {"name": "far", "server": "web"}, {"name": "a b", "server": "panes"}, {"name": "which"}])");
+  const Load l;
+  std::string args;
+  const PluginCommand* c = l.set->answered("/diff  a b ", args);
+  check(c && c->own_name == "diff" && c->server == "panes" && args == "a b" && l.set->expand("/diff").empty(), "a command that a server answers");
+  c = l.set->answered("/panes:undo", args);
+  check(c && c->own_name == "undo" && args.empty() && !l.set->answered("/undo", args), "a name that is taken; the server gets its own");
+  check(l.set->plugins()[0].commands.size() == 2 && has(l.warned(), "/far") && has(l.warned(), "/which") && has(l.warned(), "its name"), "ones that can't work: " + l.warned());
+}
+
 static void hooks() {
   McpServerConfig s;
   s.name = "guard", s.source = "f", s.command = "x";
@@ -177,6 +190,7 @@ int main() {
     front_matter();
     arguments();
     contents();
+    answered_commands();
     hooks();
     bad_manifests();
     approval();

@@ -1,5 +1,5 @@
 // Plugins: folders that add to pikachu without being built into it. Each has a plugin.json, and may bring
-// skills (skills/<name>/SKILL.md), commands (commands/<name>.md), MCP servers ("mcpServers" in plugin.json) and
+// skills (skills/<name>/SKILL.md), commands (commands/<name>.md, or "commands" in plugin.json), MCP servers ("mcpServers") and
 // hooks that those servers answer ("hooks", see hooks.hpp).
 // Code runs only in those servers' own processes, never in this one. See docs/plugins.md.
 //
@@ -22,10 +22,11 @@ struct Skill {
   std::string path;  // of its SKILL.md, links resolved
 };
 
-// A prompt the user sends by typing its name.
-struct PromptCommand {
+// Something the user types: it sends a prompt (`body`), or one of the plugin's servers answers it, without the model.
+struct PluginCommand {
   std::string name;  // with the slash
   std::string about, body;
+  std::string own_name, server, source;  // for one that a server answers: its name in plugin.json, and which server
 };
 
 struct Plugin {
@@ -33,7 +34,7 @@ struct Plugin {
   std::string dir;       // links resolved
   bool project = false;  // from the project, so the user must have approved exactly what is in it
   std::vector<Skill> skills;
-  std::vector<PromptCommand> commands;
+  std::vector<PluginCommand> commands;
   std::vector<McpServerConfig> servers;
   std::vector<Hook> hooks;  // answered by one of the servers
 };
@@ -45,6 +46,8 @@ class PluginSet {
   const std::vector<Plugin>& plugins() const { return plugins_; }
   // What typing `text` sends, if it starts with one of the commands; "" if it doesn't.
   std::string expand(const std::string& text) const;
+  // The command in `text` that a server answers, with what was typed after it; null if it is none.
+  const PluginCommand* answered(const std::string& text, std::string& arguments) const;
   // What the model is told about the skills, or "" if there are none.
   std::string skill_catalog() const;
   // Whether `path` is in a skill's folder once links are followed, so reading it needs no approval.

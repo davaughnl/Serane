@@ -214,7 +214,7 @@ struct Processes::Proc {
   bool background = false;   // the model knows it by number
   bool told_exit = false;    // the model knows the exit code
   bool stopped = false;      // by us
-  bool watched = false;      // the user has its log open
+  bool watched = false;      // someone was told of its log; see views()
   size_t total = 0, seen = 0;  // bytes read; of those, how many were reported
   size_t added = 0;            // bytes of text made from them
   Clock::time_point last_output;

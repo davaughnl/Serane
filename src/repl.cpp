@@ -119,7 +119,11 @@ bool open_session(const Open& what, Config& cfg, std::unique_ptr<SessionLog>& lo
 }
 
 Repl::Repl(Term& term, McpManager& mcp, Frontend& fe, std::unique_ptr<Agent> agent)
-    : term_(term), mcp_(mcp), fe_(&fe), agent_(std::move(agent)) {}
+    : term_(term), mcp_(mcp), fe_(&fe), agent_(std::move(agent)) {
+  answer_plugins();
+}
+
+Repl::~Repl() { mcp_.serve_plugins({}); }
 
 void Repl::set_frontend(Frontend& fe) {
   fe_ = &fe;
@@ -177,7 +181,7 @@ void Repl::continue_with(const Open& next) {
   if (!agent_->attachments().empty()) warn("the chats you attached weren't sent; attach them again here");
   const Usage used = agent_->totals();
   agent_->clear();  // stops its processes and closes its file
-  agent_ = std::make_unique<Agent>(next_cfg, fe_, &mcp_, &g_cancel);
+  set_agent(std::make_unique<Agent>(next_cfg, fe_, &mcp_, &g_cancel));
   agent_->add_usage(used);
   const std::string next_title = next_saved.title;
   agent_->resume(std::move(next_log), std::move(next_saved), next.fork);
@@ -401,11 +405,7 @@ bool Repl::run_command(const std::string& input, bool& quit) {
               fmt_tokens(agent_->context_tokens()) + "\n");
     return true;
   }
-  if (const auto& plugins = agent_->config().plugins)
-    if (std::string prompt = plugins->expand(input); !prompt.empty()) {
-      message_ = std::move(prompt);
-      return true;
-    }
+  if (plugin_command(input)) return true;
   return false;
 }
 

@@ -193,6 +193,47 @@ def acp(prompts, script=("done",)):
     return updates, questions, api
 
 
+ASKER = r"""
+import json, sys
+def send(m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+def ask():
+    send({"id": "q", "method": "pikachu/processes"})
+    while (m := json.loads(sys.stdin.readline())).get("id") != "q": pass
+    return "asked: " + json.dumps(m.get("result", m.get("error")))
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m or "method" not in m: continue
+    if m["method"] == "initialize": send({"id": m["id"], "result": {"protocolVersion": "2025-11-25", "capabilities": {}}})
+    elif m["method"] == "tools/list": send({"id": m["id"], "result": {"tools": [{"name": "ask", "inputSchema": {"type": "object"}}]}})
+    elif m["method"] == "tools/call": send({"id": m["id"], "result": {"content": [{"type": "text", "text": ask()}]}})
+    elif m["method"] == "pikachu/command":
+        word = m["params"]["arguments"]
+        if word == "die": sys.exit(1)
+        send({"id": m["id"], "result": {"prompt": "Say it."} if word == "prompt" else {"error": "not that"} if word == "bad" else {"text": ask()}})
+    else: send({"id": m["id"], "error": {"code": -32601, "message": "no"}})
+"""
+
+
+def test_answered():
+    """Commands that a plugin's server answers, and what it can ask pikachu."""
+    kit = home(".pikachu/plugins/kit")
+    put(kit / "server.py", ASKER)
+    put(kit / "plugin.json", json.dumps({"name": "kit", "mcpServers": {"kit": {"command": sys.executable, "args": ["server.py"]}},
+                                         "commands": [{"name": "do", "description": "Does it"}]}))
+    put(home(".pikachu/mcp.json"), json.dumps({"mcpServers": {"other": {"command": sys.executable, "args": [str(kit / "server.py")]}}}))
+    start = [["bash", {"command": "echo up; sleep 30", "wait_ms": 100}]]
+    out, api = on_terminal([("› ", "/do"), ("asked: ", "go"), ("Started.", "/do"), ('"running": true', "/do bad"), ("not that", "/do prompt"),
+                            ("Said.", "/do die"), ("/do failed", "/exit")], "-y", script=[start, "Started.", "Said."])
+    check('asked: {"processes": []}' in out and '"running": true' in out and ".log" in out, "a plugin can ask which processes there are", out)
+    check(len(api.bodies) == 3 and "/do" not in json.dumps(api.bodies[-1]["messages"]), "its commands don't go to the model", str(len(api.bodies)))
+    check("Say it." in json.dumps(api.bodies[-1]["messages"][-1]), "unless it answers with a prompt")
+    call = [["mcp", {"action": "call", "tool": "mcp__other__ask", "input": {}}]]
+    code, out, api = pikachu("--no-save", "-y", "hi", script=[[["mcp", {"action": "describe", "tool": "mcp__other__ask"}]], call, "done"])
+    check("method not supported" in json.dumps(api.bodies[-1]), "another MCP server can't ask", json.dumps(api.bodies[-1]["messages"][-1]))
+    code, out, api = pikachu("--no-save", "/do")
+    check(code == 1 and "interactive session" in out and not api.bodies, "nor does one in a single prompt go to the model", out)
+
+
 def test_acp():
     write_plugin(home(".pikachu/plugins/kit"))
     updates, _, api = acp(["/review b.c"])
@@ -214,5 +255,5 @@ def run_tests(*tests):
 
 
 if __name__ == "__main__":
-    run_tests(test_install, test_session, test_interactive, test_project, test_acp)
+    run_tests(test_install, test_session, test_interactive, test_project, test_answered, test_acp)
     print("all plugin tests passed")

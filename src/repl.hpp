@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <functional>
 #include <optional>
 #include <string>
@@ -51,6 +52,7 @@ void add_session_command(CommandInfo command);
 class Repl {
  public:
   Repl(Term& term, McpManager& mcp, Frontend& fe, std::unique_ptr<Agent> agent);
+  ~Repl();
 
   // Replaced by /resume, /fork and /handoff, so don't keep it.
   Agent& agent() { return *agent_; }
@@ -100,6 +102,9 @@ class Repl {
   bool history_command(const std::string& input);
   bool settings_command(const std::string& input);
   bool model_command(const std::string& input);
+  bool plugin_command(const std::string& input);
+  void answer_plugins();
+  void set_agent(std::unique_ptr<Agent> next);
   void switch_model(const std::string& provider, const std::string& model);
   // Carries what the user has set up over to a new agent, and the conversation too if it is handed off.
   void replace_agent(const Config& next, const Handoff* handoff = nullptr);
@@ -113,6 +118,7 @@ class Repl {
   Term& term_;
   McpManager& mcp_;
   Frontend* fe_;
+  std::mutex agent_mu_;  // held to change agent_, and by other threads to use it
   std::unique_ptr<Agent> agent_;
   std::vector<SessionInfo> shown_;  // the last list, for its numbers
   std::optional<ModelList> listed_;  // the last one, for /model's numbers

@@ -52,7 +52,7 @@ void describe(Term& term, const Plugin& p) {
     for (const std::string& t : h.tools) tools += (tools.empty() ? " on " : ", ") + t;
     term.out(std::string("  hook ") + hook_event_name(h.event) + visible(tools) + "\n");
   }
-  for (const PromptCommand& c : p.commands) term.out("  command " + visible(c.name) + (c.about.empty() ? "" : ": " + visible(c.about)) + "\n");
+  for (const PluginCommand& c : p.commands) term.out("  command " + visible(c.name) + (c.about.empty() ? "" : ": " + visible(c.about)) + "\n");
   for (const Skill& s : p.skills) term.out("  skill " + visible(s.name) + ": " + visible(clip_text(s.description, 200)) + "\n");
 }
 
@@ -160,7 +160,7 @@ std::shared_ptr<const PluginSet> load_session_plugins(const std::string& cwd, Te
   warn(term, warnings);
   if (plugins)
     for (const Plugin& p : plugins->plugins())
-      for (const PromptCommand& c : p.commands) add_session_command({c.name, c.about.empty() ? "from the plugin " + p.name : c.about});
+      for (const PluginCommand& c : p.commands) add_session_command({c.name, c.about.empty() ? "from the plugin " + p.name : c.about});
   return plugins;
 }
 

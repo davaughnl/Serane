@@ -79,6 +79,42 @@ Review $1 for bugs. Extra instructions: $ARGUMENTS
 typed is added at the end. If the name is already taken, the command is `/<plugin>:<name>`. Commands also work in single
 prompts (`pikachu "/review main.c"`) and for ACP clients.
 
+### Commands that the plugin answers
+
+A command can also go to one of the plugin's servers instead of the model. It costs no tokens. `plugin.json` lists them:
+
+```json
+"commands": [{ "name": "diff", "description": "Show the changes", "server": "my-plugin" }]
+```
+
+`server` is only needed if there are several, and must be one with a `command`. The server gets a `pikachu/command` request on
+the connection it already has, and has 30 seconds to answer:
+
+```json
+{"jsonrpc": "2.0", "id": 8, "method": "pikachu/command", "params": {"command": "diff", "arguments": "src", "cwd": "/work/app"}}
+{"jsonrpc": "2.0", "id": 8, "result": {"text": "opened"}}
+```
+
+`text` is shown to you, and so is `error`, as a warning. `prompt` is sent as your message. `{}` shows nothing. These commands
+work in interactive sessions, not in single prompts or for ACP clients, and need MCP servers to be on (no `--no-mcp`).
+
+## Asking about processes
+
+In a session in the terminal, a plugin's server can ask which background processes the model has started, with a
+`pikachu/processes` request of its own, at any time:
+
+```json
+{"jsonrpc": "2.0", "id": "a", "method": "pikachu/processes", "params": {}}
+{"jsonrpc": "2.0", "id": "a", "result": {"processes": [
+  {"id": 1, "command": "npm run dev", "running": true, "status": "still running", "log": "/tmp/ax-x/1.log"}]}}
+```
+
+`log` is a file with the output so far, as plain text, which grows while the process runs. Once it ends, `<log>.end` says how.
+The logs are deleted when the conversation ends. The last 20 processes that ended are listed too. Other MCP servers can't ask.
+
+When pikachu exits, a server's input ends, also after a crash: that is the time to clean up.
+[plugins/rex](../plugins/rex) uses all of this.
+
 ## Hooks
 
 With hooks, a plugin's server is asked about things as they happen, and can stop some of them. `plugin.json` says which:

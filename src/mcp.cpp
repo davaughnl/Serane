@@ -249,7 +249,7 @@ struct McpClient::Impl {
   int64_t next_id = 1;
 };
 
-McpClient::McpClient(McpServerConfig cfg) : cfg_(std::move(cfg)), impl_(std::make_unique<Impl>()) {}
+McpClient::McpClient(McpServerConfig cfg, PluginRequests requests) : cfg_(std::move(cfg)), impl_(std::make_unique<Impl>()), requests_(std::move(requests)) {}
 
 McpClient::~McpClient() {
   if (impl_->proc.pid > 0) terminate_process(impl_->proc);
@@ -402,13 +402,14 @@ bool McpClient::connect(const std::string& cwd, std::string& error, const std::a
     RpcPeer* peer = impl_->peer.get();
     std::string root = "file://" + cwd;
     // Legacy servers may send requests; answer the cheap ones.
-    peer->start([peer, root](const Value& msg) {
+    peer->start([this, peer, root](const Value& msg) {
       const Value* id = msg.find("id");
       if (!id) return;  // notifications (logging, list_changed) are ignored for now
       const std::string& m = msg["method"].as_str();
       if (m == "ping") peer->respond(*id, Value(Object{}));
       else if (m == "roots/list")
         peer->respond(*id, Value(Object{{"roots", Value(Array{Value(Object{{"uri", root}, {"name", "workspace"}})})}}));
+      else if (Value result; requests_ && requests_(m, result)) peer->respond(*id, std::move(result));
       else peer->respond_error(*id, -32601, "method not supported by pikachu: " + m);
     });
   }
@@ -523,7 +524,13 @@ void McpManager::start(std::vector<McpServerConfig> servers, const std::string& 
     if (ids.count(cfg.id)) cfg.id = cfg.id.substr(0, 31) + "-" + short_hash(cfg.name);
     if (!ids.insert(cfg.id).second) continue;
     auto e = std::make_unique<Entry>();
-    e->client = std::make_unique<McpClient>(std::move(cfg));
+    PluginRequests requests;
+    if (cfg.plugin)
+      requests = [this](const std::string& method, Value& result) {
+        std::lock_guard<std::mutex> g(requests_mu_);
+        return requests_ && requests_(method, result);
+      };
+    e->client = std::make_unique<McpClient>(std::move(cfg), std::move(requests));
     Entry* raw = e.get();
     servers_.push_back(std::move(e));
     threads_.emplace_back([this, raw, cwd] {
@@ -628,6 +635,11 @@ ToolResult McpManager::call(const std::string& api_name, const json::Value& inpu
       if (t.api_name == api_name) return e->client->call(t.name, input, cancel, raw);
   }
   return {"unknown MCP tool: " + api_name, true, Value()};
+}
+
+void McpManager::serve_plugins(PluginRequests requests) {
+  std::lock_guard<std::mutex> g(requests_mu_);
+  requests_ = std::move(requests);
 }
 
 RpcPeer::Reply McpManager::ask(const std::string& server, const std::string& source, const std::string& method,

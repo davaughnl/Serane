@@ -341,6 +341,8 @@ configuration. A conversation started with `--yolo` comes back in `auto` mode.
 
 Neither works inside tmux or screen.
 
+The [Rex plugin](plugins/rex/README.md) adds split panes: `/pane` shows a process's output as it grows, and `/diff` what changed.
+
 ### Messages while pikachu works
 
 While pikachu works, there is a message box at the bottom of the terminal, also with `pikachu -a`:

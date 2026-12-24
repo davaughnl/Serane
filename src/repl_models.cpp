@@ -99,7 +99,7 @@ void Repl::replace_agent(const Config& next, const Handoff* handoff) {
   const std::string notes = agent_->pending_notes();  // such as what the user has undone since
   const std::vector<Agent::Attachment> attached = agent_->attachments();
   agent_->clear();  // stops its processes and closes its file
-  agent_ = std::make_unique<Agent>(next, fe_, &mcp_, &g_cancel);
+  set_agent(std::make_unique<Agent>(next, fe_, &mcp_, &g_cancel));
   agent_->add_usage(used);
   if (handoff) agent_->take_over(*handoff);
   if (!notes.empty()) agent_->add_note(notes);

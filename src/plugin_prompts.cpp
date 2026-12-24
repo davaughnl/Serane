@@ -86,14 +86,30 @@ std::string fill_arguments(const std::string& body, const std::string& args) {
   return used || args.empty() ? out : out + "\n\n" + args;
 }
 
-std::string PluginSet::expand(const std::string& text) const {
-  if (text.empty() || text[0] != '/') return "";
+namespace {
+// The command that `text` starts with, if `server` says who does it: a server, or the model.
+const PluginCommand* typed(const std::vector<Plugin>& plugins, const std::string& text, bool server, std::string& arguments) {
+  if (text.empty() || text[0] != '/') return nullptr;
   const size_t end = text.find_first_of(" \t\n");
   const std::string name = text.substr(0, end);
-  for (const Plugin& p : plugins_)
-    for (const PromptCommand& c : p.commands)
-      if (c.name == name) return fill_arguments(c.body, end == text.npos ? "" : trimmed(text.substr(end)));
-  return "";
+  for (const Plugin& p : plugins)
+    for (const PluginCommand& c : p.commands)
+      if (c.name == name && c.server.empty() != server) {
+        arguments = end == text.npos ? "" : trimmed(text.substr(end));
+        return &c;
+      }
+  return nullptr;
+}
+}  // namespace
+
+std::string PluginSet::expand(const std::string& text) const {
+  std::string arguments;
+  const PluginCommand* c = typed(plugins_, text, false, arguments);
+  return c ? fill_arguments(c->body, arguments) : "";
+}
+
+const PluginCommand* PluginSet::answered(const std::string& text, std::string& arguments) const {
+  return typed(plugins_, text, true, arguments);
 }
 
 std::string PluginSet::skill_catalog() const {

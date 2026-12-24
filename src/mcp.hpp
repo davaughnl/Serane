@@ -26,6 +26,7 @@ struct McpServerConfig {
   std::string url;
   EnvList headers;
   std::string source;  // file it came from
+  bool plugin = false;  // a plugin brought it
 };
 
 struct McpConfigFile {
@@ -56,9 +57,12 @@ struct McpTool {
   bool read_only = false;
 };
 
+// Answers a request of a plugin's server that isn't part of MCP. False if there is no such method.
+using PluginRequests = std::function<bool(const std::string& method, json::Value& result)>;
+
 class McpClient {
  public:
-  explicit McpClient(McpServerConfig cfg);
+  explicit McpClient(McpServerConfig cfg, PluginRequests requests = {});
   ~McpClient();
 
   // cancel must outlive the client.
@@ -86,6 +90,7 @@ class McpClient {
   bool modern_ = false;
   std::vector<McpTool> tools_;
   std::string cwd_;
+  PluginRequests requests_;
 };
 
 struct McpServerView {
@@ -118,6 +123,8 @@ class McpManager {
   // defined it, so another server with the same name can't answer. Any thread.
   RpcPeer::Reply ask(const std::string& server, const std::string& source, const std::string& method, json::Value params,
                      int timeout_ms, const std::atomic<bool>* cancel);
+  // Answers what plugins' servers ask, on their connections' threads; {} stops that. Other servers can't ask.
+  void serve_plugins(PluginRequests requests);
   std::vector<std::string> status_lines() const;
   bool empty() const { return servers_.empty(); }
 
@@ -129,6 +136,8 @@ class McpManager {
   };
   void join_finished();  // without waiting for servers that are still connecting
 
+  std::mutex requests_mu_;
+  PluginRequests requests_;
   std::vector<std::unique_ptr<Entry>> servers_;
   std::vector<std::thread> threads_;  // one for each server, in the same order, until wait_ready()
   bool ready_ = false;

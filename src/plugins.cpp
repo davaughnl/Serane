@@ -70,6 +70,7 @@ void load_servers(const Source& from, Plugin& p) {
   if (!error.empty()) from.warnings.push_back("plugin " + p.name + ": " + error);
   for (McpServerConfig& s : p.servers) {
     if (s.name != p.name) s.name = p.name + "-" + s.name;
+    s.plugin = true;
     if (s.type != "stdio") continue;
     // It starts in the plugin's folder, so its files can be named from there.
     s.cwd = (fs::path(p.dir) / s.cwd).lexically_normal().string();
@@ -106,9 +107,28 @@ void load_commands(const Source& from, Plugin& p) {
     else if (read_all(path, text, error)) {
       FrontMatter head = parse_front_matter(text);
       if (head.body.find_first_not_of(" \t\r\n") == std::string::npos) error = "skipped " + path + ": it is empty";
-      else p.commands.push_back({"/" + name, head.get("description"), std::move(head.body)});
+      else p.commands.push_back({"/" + name, head.get("description"), std::move(head.body), "", "", ""});
     }
     if (!error.empty()) from.warnings.push_back("plugin " + p.name + ": " + error);
+  }
+}
+
+// "commands": [{"name", "description", "server"}], which a server answers.
+void load_answered_commands(const Source& from, Plugin& p) {  // after its servers
+  const Value* list = from.manifest.find("commands");
+  if (!list) return;
+  if (!list->is_array()) from.warnings.push_back("plugin " + p.name + ": \"commands\" must be an array");
+  for (const Value& v : list->items()) {
+    const std::string &name = v["name"].as_str(), &wanted = v["server"].as_str();
+    const McpServerConfig* server = nullptr;
+    for (const McpServerConfig& s : p.servers)
+      if (s.type == "stdio" && (wanted.empty() ? p.servers.size() == 1 : s.name == (wanted == p.name ? wanted : p.name + "-" + wanted))) server = &s;
+    if (!word_name(name))
+      from.warnings.push_back("plugin " + p.name + ": skipped a command: its name can have letters, digits, - and _");
+    else if (!server)
+      from.warnings.push_back("plugin " + p.name + ": skipped /" + name + ": \"server\" must name one of its MCP servers that has a command");
+    else
+      p.commands.push_back({"/" + name, v["description"].as_str(), "", name, server->name, server->source});
   }
 }
 
@@ -117,7 +137,7 @@ void load_hooks(const Source& from, Plugin& p) {  // after its servers
     from.error = p.dir + "/plugin.json: " + from.error;
 }
 
-constexpr void (*kLoaders[])(const Source&, Plugin&) = {load_servers, load_skills, load_commands, load_hooks};
+constexpr void (*kLoaders[])(const Source&, Plugin&) = {load_servers, load_skills, load_commands, load_answered_commands, load_hooks};
 
 // ---- the user's approvals of project plugins
 
@@ -254,7 +274,7 @@ std::shared_ptr<const PluginSet> load_plugins(const std::string& cwd, const Plug
           std::ofstream(approvals_file(), std::ios::app) << line << "\n";
         }
       warnings.insert(warnings.end(), about.begin(), about.end());
-      for (PromptCommand& c : p.commands) {
+      for (PluginCommand& c : p.commands) {
         if ((options.taken && options.taken(c.name)) || std::count(commands.begin(), commands.end(), c.name))
           c.name = "/" + p.name + ":" + c.name.substr(1);
         commands.push_back(c.name);

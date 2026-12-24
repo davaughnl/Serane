@@ -1,0 +1,12 @@
+{
+  "name": "rex",
+  "version": "1.0.0",
+  "description": "Shows process output and changes in split panes, in the Rex terminal",
+  "mcpServers": {
+    "rex": { "command": "python3", "args": ["server.py"] }
+  },
+  "commands": [
+    { "name": "pane", "description": "show a process's output in a pane: /pane [id], /pane close [id]" },
+    { "name": "diff", "description": "show what changed since the last commit in a pane" }
+  ]
+}

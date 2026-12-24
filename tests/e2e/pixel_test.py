@@ -69,7 +69,7 @@ class Api:
 class Terminal:
     """Answers the checks a kitty-graphics terminal answers, and keeps what is sent."""
 
-    def __init__(self, api, ws, home, args=(), plain=False, env=None):
+    def __init__(self, api, ws, home, args=(), plain=False, env=None, mcp=False):
         self.raw, self.alt, self.images = b"", False, 0
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -83,7 +83,7 @@ class Terminal:
             if plain: os.environ["PIKACHU_UI"] = "plain"
             os.chdir(ws)
             time.sleep(0.1)  # until the size is set
-            os.execv(PIKACHU, [PIKACHU, "--no-mcp", *args])
+            os.execv(PIKACHU, [PIKACHU, *([] if mcp else ["--no-mcp"]), *args])
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, COLS * CW, ROWS * CH))
         self.before = termios.tcgetattr(self.fd)
 

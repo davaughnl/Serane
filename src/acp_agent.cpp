@@ -448,7 +448,8 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
       Array commands{Value(Object{{"name", "compact"}, {"description", "Summarize the conversation to free up context"}})};
       if (cfg.plugins)
         for (const Plugin& p : cfg.plugins->plugins())
-          for (const PromptCommand& c : p.commands)
+          for (const PluginCommand& c : p.commands)
+            if (c.server.empty())  // the others are for sessions in a terminal
             commands.push_back(Value(Object{{"name", c.name.substr(1)}, {"description", c.about.empty() ? "From the plugin " + p.name : c.about}}));
       peer.notify("session/update", Value(Object{{"sessionId", sid},
                                                  {"update", Value(Object{{"sessionUpdate", "available_commands_update"},

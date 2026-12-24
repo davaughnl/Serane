@@ -141,24 +141,25 @@ std::shared_ptr<Processes::Proc> Processes::find(int id) const {
   return nullptr;
 }
 
-Processes::Log Processes::watch(int id) {
-  std::shared_ptr<Proc> p;
+std::vector<Processes::View> Processes::views() {
+  std::vector<std::shared_ptr<Proc>> found;
   {
     std::lock_guard<std::mutex> g(mu_);
-    const auto matches = [&](const std::shared_ptr<Proc>& q) { return q->background && (id ? q->id == id : !p || q->id > p->id); };
-    for (const auto& q : procs_)
-      if (matches(q)) p = q;
-    if (!p)  // it has ended
-      for (const Ended& e : ended_)
-        if (matches(e.proc)) p = e.proc;
+    for (const Ended& e : ended_) found.push_back(e.proc);
+    found.insert(found.end(), procs_.begin(), procs_.end());
   }
-  if (!p) return {};
-  std::lock_guard<std::mutex> g(p->mu);
-  const std::string path = p->log_path(".log");
-  if (!p->log_started || path.empty() || access(path.c_str(), R_OK) != 0) return {};
-  if (p->ended && !p->watched) p->write_end();
-  p->watched = true;
-  return {p->id, path, short_command(p->command)};
+  std::vector<View> out;
+  for (const auto& p : found) {
+    std::lock_guard<std::mutex> g(p->mu);
+    if (!p->background) continue;
+    std::string log = p->log_path(".log");
+    if (!log.empty() && access(log.c_str(), R_OK) != 0) log.clear();
+    if (p->ended && !p->watched && !log.empty()) p->write_end();
+    p->watched = true;
+    out.push_back({p->id, !p->ended, short_command(p->command), p->status(), log});
+  }
+  std::sort(out.begin(), out.end(), [](const View& a, const View& b) { return a.id < b.id; });
+  return out;
 }
 
 void Processes::retire(const std::shared_ptr<Proc>& p) {

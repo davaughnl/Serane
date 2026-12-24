@@ -1,7 +1,6 @@
 # pikachu in Rex
 
-pikachu reports two things to [Rex](https://www.superlogical.com/rex) with escape sequences, and opens panes when you ask for them.
-Nothing needs to be installed.
+pikachu reports two things to [Rex](https://www.superlogical.com/rex) with escape sequences. Nothing needs to be installed.
 
 ## Status
 
@@ -58,14 +57,5 @@ use it to have Rex start something later.
 
 ## Panes
 
-| Command | Pane |
-|---|---|
-| `/ps open [id]` | a process's output, below pikachu, without taking the keyboard; the newest process if there is no id. More of them share the row |
-| `/ps close [id]` | closes it, or all of them; the processes go on |
-| `/diff` | what changed since the last commit, new files included, on the right in `less`; `q` closes it |
-
-- pikachu still owns the process, so `/stop`, wakes and the model work as before. The pane says how the process ended and stays
-  open; `q` closes it. One that ended can still be opened, while its log is kept (the last 20).
-- The pane shows whole lines without colors, as the log has them. A log keeps the first 16 MB.
-- pikachu closes only panes that it opened. They close when it exits; a process's pane also does if pikachu crashes, and after `/clear`.
-- It runs Rex's own `rex` command (from `REX_BIN_DIR`, else `PATH`) for this.
+Split panes for process output and changes are a plugin: `pikachu plugin add ./plugins/rex`. See
+[its README](../plugins/rex/README.md).

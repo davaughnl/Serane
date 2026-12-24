@@ -631,8 +631,11 @@ int main(int argc, char** argv) {
 
   ax::stop_processes_on({SIGTERM, SIGHUP});
   load_plugins();
-  if (cfg.plugins)
+  if (cfg.plugins) {
+    std::string rest;
+    if (!interactive && cfg.plugins->answered(prompt, rest)) return fail("a command that a plugin answers needs an interactive session");
     if (std::string text = cfg.plugins->expand(prompt); !text.empty()) prompt = std::move(text);
+  }
   ax::McpManager mcp;
   mcp.start(use_mcp ? mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get()) : ax::hook_servers(cfg.plugins.get()), cfg.cwd);  // connects while you type
   cfg.hooks = ax::connect_hooks(cfg.plugins.get(), mcp);
