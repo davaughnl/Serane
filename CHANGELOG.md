@@ -2,7 +2,7 @@
 
 All notable changes to Serane are recorded here.
 
-## Unreleased
+## 1.0.0 (2026-12-25)
 
 - Version 1.0.0. Approval modes are `ask`, `read`, `auto` and `sudo`
   (`--sudo`, `-y`, `--approvals sudo`, `$SERANE_APPROVALS`, `/approvals`).
