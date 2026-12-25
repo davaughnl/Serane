@@ -12,8 +12,6 @@ Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
 ![SERANE pixel interface with conversations, the horizon splash, a file mention menu, and a changes panel](docs/assets/serane-window.png)
 
-![SERANE demo: splash, file mention menu, working, approval, done, and changes panel](docs/assets/serane-demo.gif)
-
 ```sh
 brew install davaughnl/tap/serane
 ```
@@ -71,6 +69,9 @@ cmake --build build --parallel
 
 SERANE runs on macOS 13 or later and on Linux. There is no native Windows build; on Windows, run the Linux
 version inside WSL2. See [Build](#build) for prerequisites and installing a build on your `PATH`.
+
+Check the install, providers, config and terminal any time with `serane doctor` (offline and read-only;
+`--json` for scripts, `--online` to also check for a new version).
 
 Start a session, and connect a provider in it: sign in with ChatGPT or paste an API key.
 
