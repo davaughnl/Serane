@@ -26,7 +26,7 @@ or plan; you pay that provider for model use, not Serane.
 | Download, Linux x86-64 release (static, .tar.zst) | **2.37 MB** |
 | Binary on disk, the same release build, stripped | **5.72 MB** |
 | Fixed token prefix | **~1,893 tokens** core, **~1,460** with `--tools exec` |
-| Repeat file search | **0.99 ms** |
+| Repeat file search | **0.78 ms** |
 
 <sub>Release sizes are the static, text-only Linux x86-64 build (libcurl and mbedTLS built in, runs on any distribution), built with Zig 0.17.1 as the release workflow does; the download is the whole release archive packed with `zstd -19` (2.76 MB as .tar.gz). Built from source and linked against system libraries, the binary is smaller: see [Numbers](#numbers-release-build). Token prefix is system prompt plus default tool definitions captured through a mock provider endpoint, estimated at four characters per token. Repeat search is the median files-mode search in this repository (about 510 files) after the workspace snapshot is cached. Token and search figures were measured on the same release build with the [proof package](benchmarks/proof/README.md) scripts.</sub>
 
@@ -741,7 +741,7 @@ Linux x86-64, version 1.0.0:
 
 System libraries such as libcurl and libstdc++ are not counted in the last two rows. Sizes vary with compiler and library versions.
 
-On the release build, the fixed token prefix is **~1,893 tokens** in core mode and **~1,460** with `--tools exec` (mock-endpoint capture, four characters per token; the working directory path is part of the prompt, so it moves by a few tokens), and the median repeat files-mode search in this repository (about 510 files) is **0.99 ms**. Run the [proof package](benchmarks/proof/README.md) with `--serane <binary>` to reproduce them. Its recorded [results](benchmarks/proof/RESULTS.md) are from an earlier run on a dynamically linked build.
+On the release build, the fixed token prefix is **~1,893 tokens** in core mode and **~1,460** with `--tools exec` (mock-endpoint capture, four characters per token; the working directory path is part of the prompt, so it moves by a few tokens), and the median repeat files-mode search in this repository (about 510 files) is **0.78 ms**. Run the [proof package](benchmarks/proof/README.md) with `--serane <binary>` to reproduce them. The recorded [results](benchmarks/proof/RESULTS.md) are from this release build.
 
 Earlier macOS figures, kept separate because the platform and build differ: a build from December 24, 2026 (with plugins and `serane ssh`) was 2.4 MB on disk (1.43 MB download), used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch.
 
