@@ -29,7 +29,7 @@ small edit and `/undo`.
 | Run Serane as an editor agent | `serane acp` |
 | Undo the last turn's file changes | `/undo` in a session, or `serane undo` |
 | Browse or resume conversations | `/history`, `/resume` |
-| Change approvals | `/approvals`, or `--approvals ask\|read\|auto` |
+| Change approvals | `/approvals`, or `--approvals ask\|read\|auto\|sudo` |
 
 Provider selection is **`-s`, not `-p`**. Serane rejects `-p` as an unknown
 option; do not carry over a `-p` provider habit from another CLI. The long
