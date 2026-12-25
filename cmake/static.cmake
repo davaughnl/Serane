@@ -2,6 +2,11 @@
 # everything statically, so the binary runs on any Linux (a bare container included) with nothing installed.
 # Meant for musl targets, such as the Zig toolchain in cmake/toolchains/zig-linux-musl.cmake; glibc can't link
 # getaddrinfo statically. Without it, the system's libcurl is used.
+# DOWNLOAD_EXTRACT_TIMESTAMP is only understood from CMake 3.24; older versions read it as part of URL_HASH.
+set(SERANE_EXTRACT_TIMESTAMP "")
+if(NOT CMAKE_VERSION VERSION_LESS 3.24)
+  set(SERANE_EXTRACT_TIMESTAMP DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+endif()
 option(SERANE_STATIC "Link statically, with libcurl and mbedTLS built from source" OFF)
 
 if(NOT SERANE_STATIC)
@@ -19,7 +24,7 @@ set(DISABLE_PACKAGE_CONFIG_AND_INSTALL ON CACHE BOOL "" FORCE)
 FetchContent_Declare(mbedtls
   URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
   URL_HASH SHA256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  ${SERANE_EXTRACT_TIMESTAMP}
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(mbedtls)
 
@@ -31,7 +36,7 @@ set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(zlib
   URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
   URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  ${SERANE_EXTRACT_TIMESTAMP}
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(zlib)
 if(NOT TARGET ZLIB::ZLIB)
@@ -44,7 +49,7 @@ set(BROTLI_DISABLE_TESTS ON CACHE BOOL "" FORCE)
 FetchContent_Declare(brotli
   URL https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz
   URL_HASH SHA256=e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  ${SERANE_EXTRACT_TIMESTAMP}
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(brotli)
 set(BROTLI_INCLUDE_DIR "${brotli_SOURCE_DIR}/c/include" CACHE PATH "" FORCE)
@@ -57,7 +62,7 @@ set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
 FetchContent_Declare(nghttp2
   URL https://github.com/nghttp2/nghttp2/releases/download/v1.65.0/nghttp2-1.65.0.tar.gz
   URL_HASH SHA256=8ca4f2a77ba7aac20aca3e3517a2c96cfcf7c6b064ab7d4a0809e7e4e9eb9914
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  ${SERANE_EXTRACT_TIMESTAMP}
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(nghttp2)
 set(NGHTTP2_INCLUDE_DIR "${nghttp2_SOURCE_DIR}/lib/includes" CACHE PATH "" FORCE)
@@ -89,7 +94,7 @@ set(CURL_CA_PATH none CACHE STRING "" FORCE)
 FetchContent_Declare(curl
   URL https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz
   URL_HASH SHA256=fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  ${SERANE_EXTRACT_TIMESTAMP}
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(curl)
 if(NOT TARGET CURL::libcurl)
@@ -111,7 +116,7 @@ endforeach()
 FetchContent_Declare(mimalloc
   URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz
   URL_HASH SHA256=17dc88504eeb6afd06608fb3ee9ded73e1b482a8a606fbccf195a0fd3200b7eb
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  ${SERANE_EXTRACT_TIMESTAMP}
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(mimalloc)
 

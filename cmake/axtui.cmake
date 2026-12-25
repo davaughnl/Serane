@@ -4,6 +4,11 @@
 # FreeType/HarfBuzz/Fontconfig + stb backend, when those libraries are present.
 # SERANE_PIXEL_UI: AUTO (default; build it when the platform deps are there, text interface otherwise),
 # ON (require it; configure fails without the deps), OFF (text interface alone).
+# DOWNLOAD_EXTRACT_TIMESTAMP is only understood from CMake 3.24; older versions read it as part of URL_HASH.
+set(SERANE_EXTRACT_TIMESTAMP "")
+if(NOT CMAKE_VERSION VERSION_LESS 3.24)
+  set(SERANE_EXTRACT_TIMESTAMP DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+endif()
 set(SERANE_AXTUI_DIR "${CMAKE_SOURCE_DIR}/../AXTUI" CACHE PATH "AXTUI's source folder")
 set(SERANE_PIXEL_UI "AUTO" CACHE STRING "Pixel interface: AUTO, ON or OFF")
 set_property(CACHE SERANE_PIXEL_UI PROPERTY STRINGS AUTO ON OFF)
@@ -29,7 +34,7 @@ if(NOT SERANE_PIXEL_UI_MODE STREQUAL "OFF" AND SERANE_PIXEL_PLATFORM AND SERANE_
   FetchContent_Declare(axtui_src
     URL https://github.com/govijr/TUITron/archive/1d67ba2df050782b764a03c723d4c0208a74b612.tar.gz
     URL_HASH SHA256=9f805f537060b298b8fe723b83dbe1920c14e863490c677cac155f735f192165
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    ${SERANE_EXTRACT_TIMESTAMP}
     SOURCE_SUBDIR do-not-add)  # only the sources are needed: its own CMake project isn't added
   FetchContent_MakeAvailable(axtui_src)
   set(SERANE_AXTUI_DIR "${axtui_src_SOURCE_DIR}")
