@@ -189,7 +189,7 @@ def test_edit_diagnostics():
           "an edit reports where it landed and that the file still parses")
     check("p1.json (1 line)" in patched and "p2.json (3 lines)" in patched and
           "Syntax checks passed: p1.json p2.json" in patched, "a patch confirms each file")
-    check("chain them with exec" in json.dumps(api.bodies[0]), "the prompt says to chain known steps with exec")
+    check("Chain known steps with exec" in json.dumps(api.bodies[0]), "the prompt says to chain known steps with exec")
 
 
 def test_compaction_and_resume():

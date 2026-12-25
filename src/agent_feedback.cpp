@@ -73,6 +73,15 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
     shorten(res);
     return res;
   }
+  if (name == "tools") {  // describe; calls were unwrapped to the real tool before this
+    const std::string& tool = input["tool"].as_str();
+    const Value lazy = lazy_tool_definitions();
+    for (const Value& t : lazy.items())
+      if (t["name"].as_str() == tool) return {t.dump(), false, Value()};
+    for (const Value& t : web_tool_definitions())
+      if (t["name"].as_str() == tool) return {t.dump(), false, Value()};
+    return {"There is no on-demand tool " + tool + ".", true, Value()};
+  }
   if (name == "mcp") {
     ToolResult res = find_mcp(input);
     hide_code(res.text);

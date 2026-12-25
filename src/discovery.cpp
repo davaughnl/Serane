@@ -8,6 +8,11 @@
 #include <cctype>
 #include <filesystem>
 #include <fnmatch.h>
+#include <chrono>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <sys/stat.h>
 
 namespace ax {
@@ -144,6 +149,120 @@ ToolResult select_symbol(const Value& in, View data, long& offset, long& limit) 
   return {};
 }
 
+namespace {
+
+// Repeat searches reuse the last snapshot instead of spawning `git ls-files` and lstat-ing every
+// file again. The cached file list is trusted only while every guard stamp is unchanged: each
+// directory (creating, deleting or renaming anything in it moves its stamp, so new files in
+// existing empty folders are caught too), the git index and ignore files (what git lists can
+// change without any directory moving). Content edits don't move guards, but search reads file
+// contents live and refreshes candidate stamps, so results are never stale. One entry: searches
+// in another folder simply replace it.
+struct SearchCache {
+  std::string cwd;
+  std::shared_ptr<const Snapshot> snap;
+  std::map<std::string, FileStamp> guards;  // relative path -> lstat stamp; "." is the root
+};
+
+FileStamp lstat_stamp(const std::filesystem::path& path) {
+  struct stat st {};
+  if (lstat(path.c_str(), &st) != 0) return {};
+  FileStamp s;
+  s.mode = static_cast<uint32_t>(st.st_mode);
+#if defined(__APPLE__)
+  s.mtime_ns = static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
+  s.ctime_ns = static_cast<int64_t>(st.st_ctimespec.tv_sec) * 1000000000 + st.st_ctimespec.tv_nsec;
+#else
+  s.mtime_ns = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
+  s.ctime_ns = static_cast<int64_t>(st.st_ctim.tv_sec) * 1000000000 + st.st_ctim.tv_nsec;
+#endif
+  s.size = static_cast<int64_t>(st.st_size);
+  s.inode = static_cast<uint64_t>(st.st_ino);
+  s.device = static_cast<uint64_t>(st.st_dev);
+  return s;
+}
+
+bool heavy_dir(const std::string& name) {
+  if (name.empty() || name[0] == '.') return true;
+  static const std::set<std::string> heavy = {"node_modules", "target", "dist", "out", "__pycache__",
+                                              "venv", "vendor", "Pods", "DerivedData"};
+  return heavy.count(name) || name.rfind("build", 0) == 0 || name.rfind("cmake-build-", 0) == 0;
+}
+
+// Empty when there is too much to guard cheaply: then searches take a fresh snapshot, as before.
+std::map<std::string, FileStamp> guards_for(const std::string& cwd, const Snapshot& snap, int64_t snapshot_start_ns) {
+  namespace fs = std::filesystem;
+  constexpr size_t kMaxGuards = 20000;
+  std::map<std::string, FileStamp> guards;
+  auto guard = [&](const std::string& rel) {
+    if (!guards.count(rel)) guards.emplace(rel, lstat_stamp(fs::path(cwd) / rel));
+  };
+  guard(".");
+  std::error_code ec;
+  fs::recursive_directory_iterator it(cwd, fs::directory_options::skip_permission_denied, ec), end;
+  for (; !ec && it != end; it.increment(ec)) {
+    if (guards.size() > kMaxGuards) return {};
+    const fs::directory_entry& e = *it;
+    std::error_code ec2;
+    const std::string name = e.path().filename().string();
+    if (e.symlink_status(ec2).type() == fs::file_type::directory) {
+      if (heavy_dir(name)) { it.disable_recursion_pending(); continue; }
+      guard(e.path().lexically_relative(cwd).string());
+    } else if (name == ".gitignore") {
+      guard(e.path().lexically_relative(cwd).string());
+    }
+  }
+  // Tracked files can live in folders the walk skips (.github/workflows): guard their folders too.
+  for (const auto& [path, stamp] : snap.files) {
+    (void)stamp;
+    if (guards.size() > kMaxGuards) return {};
+    for (fs::path dir = fs::path(path).parent_path(); !dir.empty(); dir = dir.parent_path())
+      guard(dir.string());
+    if (fs::path(path).filename() == ".gitignore") guard(path);
+  }
+  // What git lists also depends on its index and ignore rules, which move no directory stamp.
+  for (const char* meta : {".git", ".git/index", ".git/info/exclude", ".git/config"}) guard(meta);
+  // Anything that moved while the snapshot was taken may not be in it: don't cache then.
+  for (const auto& [rel, stamp] : guards)
+    if (stamp.mtime_ns > snapshot_start_ns) return {};
+  std::ifstream dotgit(fs::path(cwd) / ".git");  // a worktree: ".git" is a file naming the real folder
+  std::string line;
+  if (std::getline(dotgit, line) && line.rfind("gitdir: ", 0) == 0) {
+    fs::path gitdir = line.substr(8);
+    if (gitdir.is_relative()) gitdir = fs::path(cwd) / gitdir;
+    guards.emplace(".git/index", lstat_stamp(gitdir / "index"));
+  }
+  return guards;
+}
+
+Snapshot cached_snapshot(const std::string& cwd, const std::atomic<bool>* cancel) {
+  static std::mutex mu;
+  static SearchCache cache;
+  std::lock_guard<std::mutex> lock(mu);
+  if (cache.snap && cache.cwd == cwd) {
+    bool fresh = true;
+    for (const auto& [rel, stamp] : cache.guards)
+      if (lstat_stamp(std::filesystem::path(cwd) / rel) != stamp) { fresh = false; break; }
+    if (fresh) return *cache.snap;
+  }
+  const int64_t start_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
+  Snapshot snap = take_snapshot(cwd, cancel);
+  cache = {};
+  if (snap.ok) {
+    std::map<std::string, FileStamp> guards = guards_for(cwd, snap, start_ns);
+    if (!guards.empty()) {
+      cache.cwd = cwd;
+      cache.snap = std::make_shared<const Snapshot>(snap);
+      cache.guards = std::move(guards);
+    }
+  }
+  return snap;
+}
+
+}  // namespace
+
 ToolResult search_workspace(const Value& in, const ToolContext& ctx) {
   const auto& mode = in["mode"].as_str();
   const bool files = mode == "files", symbols = mode == "symbols", regex = mode == "regex";
@@ -155,15 +274,29 @@ ToolResult search_workspace(const Value& in, const ToolContext& ctx) {
   if (!symbols && !files && query.empty()) return fail("A nonempty query is required for text or regex search");
   if (glob.size() > 256 || query.size() > 1024) return fail("Narrow the search pattern");
   const size_t offset = static_cast<size_t>(std::clamp(in["offset"].as_num(), 0., 1e9));
-  const auto snapshot = take_snapshot(ctx.cwd, ctx.cancel);
+  Snapshot snapshot = cached_snapshot(ctx.cwd, ctx.cancel);
   if (!snapshot.ok) return fail(snapshot.problem);
+  // The cached list is current (a replaced file moves its folder's guard stamp) and contents are
+  // read live. Refresh stamps only where staleness could hide a file: regex hits are checked
+  // against the stamp, and a file that shrank under the size cap must not stay skipped.
+  for (auto& [path, stamp] : snapshot.files) {
+    if (!regex && stamp.size <= (4 << 20)) continue;
+    if (!glob.empty() && fnmatch(glob.c_str(), path.c_str(), 0)) continue;
+    stamp = lstat_stamp(std::filesystem::path(ctx.cwd) / path);
+  }
   Array groups;
   size_t found = regex ? offset : 0, used = 0, scanned = 0, skipped = 0;
   Array changed;  // regex mode: files that changed after ripgrep read them
   bool more = false, bounded = false;
+  std::map<std::string, bool> folder_sensitive;  // per folder, not per file
   auto eligible = [&](const auto& path, const auto& stamp) {
     if (!S_ISREG(stamp.mode) || (!glob.empty() && fnmatch(glob.c_str(), path.c_str(), 0))) return false;
-    if (sensitive_path(std::filesystem::path(ctx.cwd) / path, ctx.cwd, false, "", false)) return false;
+    const std::filesystem::path rel(path);
+    const std::string parent = rel.parent_path().string();
+    auto it = folder_sensitive.find(parent);
+    if (it == folder_sensitive.end())
+      it = folder_sensitive.emplace(parent, sensitive_folder(std::filesystem::path(ctx.cwd) / parent, ctx.cwd)).first;
+    if (it->second || secret_file_name(rel.parent_path().filename().string(), rel.filename().string())) return false;
     if (files) return true;
     if (stamp.size > (4 << 20)) { ++skipped; return false; }
     if ((scanned += stamp.size) > (128 << 20)) { bounded = true; return false; }

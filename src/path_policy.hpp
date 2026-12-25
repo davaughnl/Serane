@@ -11,6 +11,10 @@ namespace ax {
 // the home folder. With must_exist, a path that isn't there never asks. Files directly in log_dir never ask.
 bool sensitive_path(const std::filesystem::path& p, const std::string& cwd, bool must_exist, const std::string& log_dir = "",
                     bool dependencies = true, bool outside = false);
+// Search checks every file: the folder half of sensitive_path (secret folder names, or the folder
+// resolves outside cwd), memoized by the caller per folder, plus the file-name half.
+bool sensitive_folder(const std::filesystem::path& abs_dir, const std::string& cwd);
+bool secret_file_name(const std::string& parent_name, const std::string& name);
 // Whether "always" may cover writing to `path`: an ordinary, unhidden, non-secret file in cwd once links are followed.
 bool ordinary_write(const std::string& path, const std::string& cwd);
 // Whether a command may delete, rename or replace `path` without asking, leaving the rest to undo: an unhidden,

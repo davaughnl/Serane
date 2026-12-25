@@ -124,13 +124,20 @@ bool Agent::prepare_tools() {
     if (!prepare_automation(tools_.items_mut())) return false;
   } else {
     Array defs = tool_definitions().items();
-    if (cfg_.web)
-      for (Value& t : web_tool_definitions()) defs.push_back(std::move(t));
     if (cfg_.policy)  // a child agent: only what its role allows
       defs.erase(std::remove_if(defs.begin(), defs.end(), [&](const Value& t) { return !cfg_.policy->tools.count(t["name"].as_str()); }),
                  defs.end());
     if (!prepare_automation(defs)) return false;
     if (offers_exec(cfg_)) defs.push_back(exec_tool_definition());
+    // On-demand tools ride the `tools` loader instead of every request (see tools.hpp).
+    std::vector<std::string> lazy;
+    for (const char* name : {"write_file", "edit_file", "process", "web_search", "web_fetch"}) {
+      const bool web = is_web_tool(name);
+      if (web && !cfg_.web) continue;
+      if (cfg_.policy && !cfg_.policy->tools.count(name)) continue;
+      lazy.emplace_back(name);
+    }
+    if (!lazy.empty()) defs.push_back(loader_tool_definition(lazy));
     if (mcp_on_demand_) defs.push_back(mcp_tool_definition());
     if (wakes_) defs.push_back(WakeHub::tool_definition());
     if (cfg_.team && !cfg_.policy) defs.push_back(task_tool_definition(*cfg_.team));

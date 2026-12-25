@@ -110,8 +110,12 @@ def test_parallel_group():
     prompt = first_prompt(alpha)
     check("each file holds its own letter" in prompt and "a.txt" in prompt, "children get the contract and their files")
     check("build it" not in json.dumps(alpha["messages"]), "children don't see the orchestrator's conversation")
-    check(set(tool_names(alpha)) == {"read_file", "write_file", "edit_file", "apply_patch", "bash", "exec"}, "workers get the worker tools only",
+    check(set(tool_names(alpha)) == {"read_file", "apply_patch", "bash", "exec", "tools"}, "workers get the worker tools only",
           str(tool_names(alpha)))
+    loader = next(t for t in alpha["tools"] if t["name"] == "tools")
+    check("write_file{" in loader["description"] and "edit_file{" in loader["description"]
+          and "process{" not in loader["description"] and "web_search{" not in loader["description"],
+          "the loader offers only the worker's on-demand tools", loader["description"])
     gamma = script.child_bodies["gamma"][0]
     check(tool_names(gamma) == ["read_file"], "a custom role gets only its tools", str(tool_names(gamma)))
     check("Be strict about edge cases." in first_prompt(gamma), "and its instructions")

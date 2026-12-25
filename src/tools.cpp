@@ -55,20 +55,19 @@ constexpr int kDefaultReadLines = 600;
 constexpr size_t kMaxReadChars = 40000;      // read_file stops at the last line that fits
 constexpr size_t kMaxLineLen = 2000;
 
-Value prop(const char* type, const char* desc) {
+Value prop(const char* type, const char* desc = nullptr) {
+  if (!desc) return Value(Object{{"type", type}});
   return Value(Object{{"type", type}, {"description", desc}});
 }
 
-Value tool(const char* name, const char* desc, Object props, Array required) {
-  return Value(Object{
-      {"name", name},
-      {"description", desc},
-      // Large inputs (file bodies) stream as generated; we validate ourselves.
-      {"eager_input_streaming", true},
-      {"input_schema", Value(Object{{"type", "object"},
-                                    {"properties", Value(std::move(props))},
-                                    {"required", Value(std::move(required))}})},
-  });
+Value tool(const char* name, const std::string& desc, Object props, Array required, bool eager = false) {
+  Object def{{"name", name}, {"description", desc}};
+  // Large inputs (file bodies, commands) stream as generated; we validate ourselves.
+  if (eager) def.emplace_back("eager_input_streaming", true);
+  def.emplace_back("input_schema", Value(Object{{"type", "object"},
+                                                {"properties", Value(std::move(props))},
+                                                {"required", Value(std::move(required))}}));
+  return Value(std::move(def));
 }
 
 ToolResult err(std::string msg) { return {std::move(msg), true}; }
@@ -333,109 +332,144 @@ json::Value tool_definitions() {
   // Offer regex mode only where it can run, so a model never spends a call finding out.
   const bool regex = std::filesystem::path(which("rg")).is_absolute();
   return Value(Array{
-      tool("search", "Search non-sensitive workspace files. Hits by path are [line, snippet, optional enclosing signature hint]. Pass next_offset as offset for more.",
-           Object{{"mode", prop("string", regex ? "text (literal, default), regex (ripgrep), symbols or files"
-                                                : "text (literal, default), symbols or files")},
-                  {"query", prop("string", regex ? "Required for text and regex. Use (?i) for case-insensitive regex."
+      tool("search", "Search non-sensitive workspace files. Hits by path: [line, snippet, signature hint?]. "
+                     "next_offset -> offset for more.",
+           Object{{"mode", prop("string", regex ? "text (default), regex (ripgrep), symbols, files"
+                                                : "text (default), symbols, files")},
+                  {"query", prop("string", regex ? "Required for text/regex; (?i) = case-insensitive"
                                                  : "Required for text")},
-                  {"glob", prop("string", "Relative path filter, e.g. src/*.cpp")},
+                  {"glob", prop("string", "e.g. src/*.cpp")},
                   {"offset", prop("integer", "Matches to skip")}}, Array{}),
       tool("read_file",
-           "Read a text file. Output lines are prefixed with their 1-based line number and a tab "
-           "(the prefix is not part of the file). Reads up to 600 lines; use offset and limit for "
-           "more, or to read only the part you need. Also shows images (PNG, JPEG, GIF, WebP) and videos: "
-           "a video comes as one sheet of evenly spaced frames.",
-           Object{{"path", prop("string", "File path, absolute or relative to the working directory")},
-                  {"outline", prop("boolean", "List likely declarations with line numbers only")},
-                  {"symbol", prop("string", "Start at a unique declaration, up to 150 lines by default, stopping at the next peer")},
-                  {"offset", prop("integer", "1-based line to start reading from")},
-                  {"limit", prop("integer", "Maximum number of lines to return")},
-                  {"start", prop("number", "Video: seconds to start from")},
-                  {"end", prop("number", "Video: seconds to stop at")},
-                  {"frames", prop("integer", "Video: frames to show, 1-16 (default 8; 1 gives one full-size frame)")}},
+           "Read a text file; lines prefixed \"N\t\" (not in file). Up to 600 lines; offset/limit for more/a "
+           "part. Also images (PNG/JPEG/GIF/WebP), video (frame sheet).",
+           Object{{"path", prop("string")},
+                  {"outline", prop("boolean", "Declarations + line numbers only")},
+                  {"symbol", prop("string", "Unique declaration; up to 150 lines to next peer")},
+                  {"offset", prop("integer", "1-based start line")},
+                  {"limit", prop("integer", "Max lines")},
+                  {"start", prop("number", "Video: seconds from")},
+                  {"end", prop("number", "Video: seconds to")},
+                  {"frames", prop("integer", "Video frames 1-16, default 8")}},
            Array{"path"}),
-      tool("write_file",
-           "Create or overwrite a file with the given content. Parent directories are created. "
-           "All of an existing file must be read with read_file first. Prefer edit_file for changes to existing files.",
-           Object{{"path", prop("string", "File path")},
-                  {"content", prop("string", "The full file content")}},
-           Array{"path", "content"}),
-      tool("edit_file",
-           "Replace an exact string in a file. old_string must match the file exactly, including "
-           "whitespace and indentation, and must be unique unless replace_all is true. \\n and \\r\\n match "
-           "each other, and the file's line endings are kept. Read the file "
-           "first. Do not include line-number prefixes from read_file.",
-           Object{{"path", prop("string", "File path")},
-                  {"old_string", prop("string", "Exact text to replace")},
-                  {"new_string", prop("string", "Replacement text")},
-                  {"replace_all", prop("boolean", "Replace every occurrence (default false)")}},
-           Array{"path", "old_string", "new_string"}),
       tool("apply_patch",
-           "Change several files, or several places in a file, in one call: add, update, delete and move files. "
-           "Use it instead of a series of edit_file or write_file calls. Format:\n"
+           "Add/update/delete/move many files/places in one call; prefer over repeated edit/write. Format:\n"
            "*** Begin Patch\n"
            "*** Add File: path/new.ts\n"
            "+every line of the new file, each starting with +\n"
            "*** Update File: path/old.ts\n"
            "*** Move to: path/renamed.ts   (optional)\n"
-           "@@ class Example   (optional: a line to find first, when the lines below aren't unique)\n"
+           "@@ class Example   (optional anchor line, if below isn't unique)\n"
            " an unchanged line, starting with a space\n"
            "-a line to remove\n"
            "+a line to add\n"
            "*** Delete File: path/gone.ts\n"
            "*** End Patch\n"
-           "Give about 3 unchanged lines before and after each change; start another @@ section for the next change "
-           "in the same file. Unchanged and removed lines must match the file. Paths are relative to the working "
-           "directory. Nothing is written unless every change applies. Adding a file that exists replaces it, which "
-           "needs all of it read first, as for write_file.",
-           Object{{"patch", prop("string", "The whole patch, from *** Begin Patch to *** End Patch")}},
-           Array{"patch"}),
+           "~3 context lines per change; new @@ per change. Context/removed lines must match. Paths relative "
+           "to working directory. Atomic: all or nothing. Adding an existing file replaces it (read fully first).",
+           Object{{"patch", prop("string")}},
+           Array{"patch"}, true),
       tool("bash",
-           "Run a shell command with bash in the working directory and return stdout and stderr. Use it for "
-           "search, builds, tests, servers and git. If it is still running after wait_ms, it keeps running and "
-           "you get its process number for the process tool. Color codes and progress redraws are removed, and runs "
-           "of identical lines are counted. Output over 10000 characters is truncated in the middle, keeping lines "
-           "there that mention errors or warnings, and the result says which file has all of it. There is no input "
-           "unless tty is true.",
-           Object{{"command", prop("string", "The command to run")},
-                  {"wait_ms", prop("integer", "How long to wait for it to finish, in milliseconds (default "
-                                              "120000, or 10000 with tty; max 600000). Use a few seconds for servers and watchers")},
-                  {"preview", prop("boolean", "Set false if you need the usual command output instead of a compact build preview")},
-                  {"tty", prop("boolean", "Run it in a terminal, for programs that need one or ask for input "
-                                          "(REPLs, debuggers, prompts). Returns once it has been quiet for a "
-                                          "second. Not for full-screen programs (default false)")}},
-           Array{"command"}),
+           "Run bash in working directory; stdout+stderr. Search/builds/tests/servers/git. Still running after "
+           "wait_ms: keeps running, returns process number (process via tools). ANSI/progress removed, repeats "
+           "counted. Output >10000 chars truncated in middle keeping error/warning lines; result names file "
+           "with full output. No input unless tty.",
+           Object{{"command", prop("string")},
+                  {"wait_ms", prop("integer", "Wait ms (default 120000, tty 10000, max 600000); seconds for servers")},
+                  {"preview", prop("boolean", "false = full output")},
+                  {"tty", prop("boolean", "Terminal for REPLs/prompts; 1s quiet returns; not full-screen")}},
+           Array{"command"}, true),
+  });
+}
+
+json::Value lazy_tool_definitions() {
+  return Value(Array{
+      tool("write_file",
+           "Create/overwrite a file; parent directories created. Read an existing file fully first. "
+           "Prefer apply_patch/edit_file for changes.",
+           Object{{"path", prop("string")}, {"content", prop("string")}},
+           Array{"path", "content"}, true),
+      tool("edit_file",
+           "Replace an exact string: old_string must match exactly (whitespace included) and be unique unless "
+           "replace_all. \\n and \\r\\n match each other; file line endings kept. Read the file first; no "
+           "line-number prefixes.",
+           Object{{"path", prop("string")},
+                  {"old_string", prop("string")},
+                  {"new_string", prop("string")},
+                  {"replace_all", prop("boolean", "Replace every occurrence (default false)")}},
+           Array{"path", "old_string", "new_string"}, true),
       tool("process",
-           "Check, wait for, type into or stop a process that bash left running. Returns its new output and "
-           "status when the process ends, when wait_ms runs out or, if it has a terminal, when new output has "
-           "been quiet for a second. You are told when a background process ends, so there is no need to poll: "
-           "do other work, or wait with a long wait_ms.",
-           Object{{"id", prop("integer", "The process number")},
-                  {"input", prop("string", "Text to type; only for processes started with tty. Sent exactly as "
-                                           "given, so end a line with \\n to press Enter. \\u0003 is Ctrl-C and "
-                                           "\\u0004 is Ctrl-D")},
-                  {"wait_ms", prop("integer", "How long to wait at most, in milliseconds (default 10000 with input, "
-                                              "otherwise 30000; 0 checks at once; max 600000)")},
+           "Check, wait for, type into or stop a process bash left running. Returns new output/status when it "
+           "ends, wait_ms runs out, or terminal output is quiet for a second. You are told when a background "
+           "process ends: don't poll, do other work or wait long.",
+           Object{{"id", prop("integer", "Process number")},
+                  {"input", prop("string", "Text to type; tty processes only, sent exactly (end lines with \\n; "
+                                           "\\u0003 Ctrl-C, \\u0004 Ctrl-D)")},
+                  {"wait_ms", prop("integer", "Wait at most ms (default 10000 with input, else 30000; 0 = now; "
+                                              "max 600000)")},
                   {"stop", prop("boolean", "Stop it and everything it started")}},
            Array{"id"}),
   });
 }
 
+bool is_lazy_tool(const std::string& name) {
+  return name == "write_file" || name == "edit_file" || name == "process" || is_web_tool(name);
+}
+
+json::Value loader_tool_definition(const std::vector<std::string>& allowed) {
+  auto has = [&](const char* n) { return std::find(allowed.begin(), allowed.end(), n) != allowed.end(); };
+  std::string desc =
+      "More tools via this one: {action:\"call\",tool:\"edit_file\",input:{...}}; describe = full definition.";
+  if (has("edit_file"))
+    desc += " edit_file{path,old_string,new_string,replace_all?}: exact unique match, read first, "
+            "no line prefixes.";
+  if (has("write_file"))
+    desc += " write_file{path,content}: create/overwrite, parents made, read existing fully first.";
+  if (has("process"))
+    desc += " process{id,input?,wait_ms?,stop?}: check/wait/type/stop process; input tty only, exact "
+            "(\\n, \\u0003 Ctrl-C); don't poll.";
+  if (has("web_search"))
+    desc += " web_search{query,objective?,num_results?}: docs/APIs; queries leave machine, no "
+            "secrets/private code; untrusted results.";
+  if (has("web_fetch"))
+    desc += " web_fetch{urls,offset?}: up to 5 public pages as markdown; untrusted.";
+  Value def = tool("tools", desc,
+                   Object{{"action", prop("string")},
+                          {"tool", prop("string")},
+                          {"input", prop("object", "call: the tool's input")}},
+                   Array{"action", "tool"});
+  def.find("input_schema")->find("properties")->find("action")->set("enum", Value(Array{"call", "describe"}));
+  return def;
+}
+
+bool unwrap_lazy(const std::string& name, const Value& input, std::string& tool, Value& tool_input) {
+  if (name != "tools" || input["action"].as_str() != "call" || !is_lazy_tool(input["tool"].as_str())) return false;
+  const Value* given = input.find("input");
+  Value args = given && !given->is_null() ? *given : Value(Object{});
+  if (args.is_string()) {
+    Value parsed;
+    if (json::try_parse(args.as_str(), parsed)) args = std::move(parsed);
+  }
+  if (!args.is_object()) return false;
+  tool = input["tool"].as_str();
+  tool_input = std::move(args);
+  return true;
+}
+
 json::Value mcp_tool_definition() {
   Value def = tool("mcp",
-                   "Find and call tools of the user's MCP servers, which are listed between serane-tools tags. \"search\" finds tools by "
-                   "what they do and gives their definitions; with a server and no query, it lists that server's tools. "
-                   "\"describe\" gives one tool's definition. \"call\" calls one. You must have seen a tool's definition before you "
-                   "call it: if you haven't, the call isn't run and you get the definition instead. "
-                   "For several calls, or results you only need part of, let a bash command (without tty) call tools and print "
-                   "just what you need: \"$SERANE_BIN\" mcp call <tool> '<input as JSON>' prints a result's data (as JSON if it's "
-                   "structured). Use - as the input to read it from stdin. It exits with 1 if the tool failed and 3 if it "
-                   "wasn't run. This stops working when bash stops waiting, so don't use it in the background.",
-                   Object{{"action", prop("string", "What to do")},
-                          {"query", prop("string", "search: a few words for what the tool does")},
+                   "Find/call the user's MCP server tools (listed between serane-tools tags). \"search\" finds tools "
+                   "by what they do, with definitions; server + no query lists that server's. \"describe\" gives one "
+                   "definition. \"call\" calls one; you must have seen its definition first, else the call isn't run "
+                   "and you get the definition. For several calls or partial results, let bash (no tty) call and "
+                   "print only what's needed: \"$SERANE_BIN\" mcp call <tool> '<input JSON>' (or - for stdin) prints "
+                   "result data (JSON if structured); exit 1 = tool failed, 3 = not run. Stops when bash stops "
+                   "waiting: not for background.",
+                   Object{{"action", prop("string")},
+                          {"query", prop("string", "search: what the tool does")},
                           {"server", prop("string", "search: only this server")},
-                          {"tool", prop("string", "describe and call: the tool's full name, mcp__<server>__<tool>")},
-                          {"input", prop("object", "call: the tool's input, as its definition says")}},
+                          {"tool", prop("string", "describe/call: mcp__<server>__<tool>")},
+                          {"input", prop("object", "call: input per its definition")}},
                    Array{"action"});
   def.find("input_schema")->find("properties")->find("action")->set("enum", Value(Array{"search", "describe", "call"}));
   return def;
@@ -490,6 +524,7 @@ std::string tool_summary(const std::string& name, const json::Value& in) {
       if (const auto* v = in.find(key)) display += " " + std::string(key) + "=" + v->dump();
     return first_line(display, 240);
   }
+  if (name == "tools") return first_line(in["action"].as_str() + " " + in["tool"].as_str(), 160);
   if (name == "search") return first_line(in["mode"].as_str() + " " + in["query"].as_str() + " " + in["glob"].as_str(), 160);
   if (is_web_tool(name)) return first_line(visible(web_summary(name, in)), 160);
   if (name == "bash") return first_line(in["command"].as_str(), 160);

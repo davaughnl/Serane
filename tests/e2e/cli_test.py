@@ -184,9 +184,23 @@ def test_exit_codes():
 def test_search_hint():
     _, _, api = one_shot(["done"])
     system = api.bodies[0]["system"][0]["text"]
-    hint = system.split("search with bash (")[1].split(")")[0].split(", ")
+    hint = system.split("bash search (")[1].split(")")[0].split(", ")
     check(hint == [p for p in ("rg", "fd", "grep", "find", "ls") if shutil.which(p)], "only installed search tools are named",
           str(hint))
+
+
+def test_tools_loader():
+    # On-demand tools aren't sent every request; describe gives the definition, call runs the tool.
+    code, out, api = one_shot([[["tools", {"action": "describe", "tool": "edit_file"}]], "done"])
+    names = [t["name"] for t in api.bodies[0]["tools"]]
+    check("tools" in names and "edit_file" not in names and "web_search" not in names,
+          "on-demand tools ride the loader, not every request", str(names))
+    check("old_string" in str(api.results()[0]["content"]), "describe returns the full definition",
+          str(api.results())[:400])
+    code, out, api = one_shot(
+        [[["tools", {"action": "call", "tool": "write_file",
+                     "input": {"path": "via-loader.txt", "content": "hi\n"}}]], "done"], "-y")
+    check(code == 0 and open(f"{ws}/via-loader.txt").read() == "hi\n", "call through the loader writes", out)
 
 
 def test_guards():
@@ -1787,7 +1801,7 @@ if __name__ == "__main__":
         work = os.path.realpath(work)
         ws = os.path.join(work, "ws")
         os.makedirs(ws)
-        for test in (test_exit_codes, test_search_hint, test_guards, test_approval_screen, test_apply_patch, test_exec, test_snapshot_reuse,
+        for test in (test_exit_codes, test_search_hint, test_tools_loader, test_guards, test_approval_screen, test_apply_patch, test_exec, test_snapshot_reuse,
                      test_acp, test_acp_client, test_instructions, test_login_env, test_processes, test_acp_processes,
                      test_stop_reasons, test_retries, test_refusal, test_rejected_results, test_compaction, test_tags,
                      test_mcp_images, test_keys, test_sessions, test_session_crashes, test_session_cuts, test_session_full_disk,

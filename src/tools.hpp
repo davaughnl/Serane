@@ -51,7 +51,18 @@ struct ToolContext {
   std::function<void(std::string_view text)> on_output;  // what bash's command prints while it runs, from another thread
 };
 
+// The always-sent core tools. Less-used tools (write_file, edit_file, process, web_*) are not
+// sent every request: the model calls them through the `tools` loader, like MCP tools through
+// `mcp`, and can ask it for a full definition. That keeps the fixed prefix small.
 json::Value tool_definitions();
+json::Value lazy_tool_definitions();  // write_file, edit_file, process: full definitions, on demand
+// The loader for the on-demand tools allowed here (any of write_file, edit_file, process,
+// web_search, web_fetch).
+json::Value loader_tool_definition(const std::vector<std::string>& allowed);
+bool is_lazy_tool(const std::string& name);
+// If this is a call through the `tools` loader, gets that tool and its input, so approval, undo,
+// hooks and the user's view all see the real tool. Describe calls are not unwrapped.
+bool unwrap_lazy(const std::string& name, const json::Value& input, std::string& tool, json::Value& tool_input);
 // The one tool for finding and calling MCP tools; see mcp_catalog.hpp.
 json::Value mcp_tool_definition();
 // If this is a call to an MCP tool through `mcp`, gets that tool and its input. Everything to do with

@@ -68,7 +68,7 @@ ToolTraits Agent::classify(const std::string& name, const Value& input) const {
   if (is_automation(name)) return automation_traits(name, input, cfg_.approvals);
   ToolTraits traits;
   // exec itself changes nothing: each call its script makes is classified on its own.
-  if (name == "mcp" || name == "wake" || name == "exec" || gx_tool_only_reads(name, input)) return {false, false, false};
+  if (name == "mcp" || name == "tools" || name == "wake" || name == "exec" || gx_tool_only_reads(name, input)) return {false, false, false};
   if (name == "task") return {true, false, false};
   if (is_web_tool(name)) {
     // Nothing here changes, but the request leaves this computer. In auto mode, only an address that came from the
@@ -97,9 +97,19 @@ ToolTraits Agent::classify(const std::string& name, const Value& input) const {
 
 std::string Agent::refuse(const std::string& name, const json::Value& input) const {
   if (const auto it = broken_.find(name); it != broken_.end()) return it->second;
-  if (cfg_.policy)
+  if (name != "tools" && cfg_.policy)  // the loader is checked against its target tool below
     if (std::string no = cfg_.policy->refuse(name, input, cfg_.cwd); !no.empty()) return no;
   if (is_automation(name)) return check_automation(name, input);
+  if (name == "tools") {
+    const std::string& action = input["action"].as_str();
+    const std::string& tool = input["tool"].as_str();
+    if (action != "call" && action != "describe") return "Not run: \"action\" must be call or describe.";
+    if (!is_lazy_tool(tool)) return "Not run: there is no on-demand tool " + tool + ".";
+    if (cfg_.policy && !cfg_.policy->tools.count(tool)) return "Not run: this role can't use " + tool + ".";
+    if (is_web_tool(tool) && !cfg_.web) return "Not run: the web tools are turned off (--no-web or SERANE_WEB=off).";
+    if (action == "call") return "Not run: \"input\" must be an object with " + tool + "'s parameters.";
+    return "";
+  }
   if (is_web_tool(name)) {
     if (!cfg_.web) return "Not run: the web tools are turned off (--no-web or SERANE_WEB=off).";
     const std::string problem = web_problem(name, input);
@@ -484,7 +494,8 @@ std::string Agent::run_turn(json::Array user_content) {
       const std::string& id = b["id"].as_str();
       std::string mcp_name;
       Value mcp_input;
-      const bool unwrapped = unwrap_mcp(b["name"].as_str(), b["input"], mcp_name, mcp_input);
+      const bool unwrapped = unwrap_mcp(b["name"].as_str(), b["input"], mcp_name, mcp_input) ||
+                             unwrap_lazy(b["name"].as_str(), b["input"], mcp_name, mcp_input);
       const std::string& name = unwrapped ? mcp_name : b["name"].as_str();
       const Value& input = unwrapped ? mcp_input : b["input"];
       ToolResult res;

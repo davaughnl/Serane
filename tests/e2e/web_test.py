@@ -82,7 +82,9 @@ def fetch(*urls): return ["web_fetch", {"urls": list(urls)}]
 
 
 bodies, asked, out, code = run([[SEARCH], [fetch("https://docs.example.com/page")]])
-check(code == 0 and {"web_search", "web_fetch"} <= names(bodies[0]), "both tools are offered", out)
+loader = next(t for t in bodies[0]["tools"] if t["name"] == "tools")
+check(code == 0 and "web_search{" in loader["description"] and "web_fetch{" in loader["description"],
+      "both web tools are offered through the loader", out)
 check([p["name"] for _, p in asked] == ["web_search_exa", "web_fetch_exa"], "a search, then a page it found, run without asking", out)
 check(asked[0][1]["arguments"] == {"query": "docs", "objective": "docs", "numResults": 5}, "the search's input", str(asked[0]))
 check("x-api-key" not in asked[0][0], "without a key none is sent")

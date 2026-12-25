@@ -45,7 +45,7 @@ const EventInfo& info(HookEvent event) {
 // A name that no tool has would make a hook that never runs, so it is an error.
 bool names_a_tool(const std::string& pattern) {
   if (pattern.rfind("mcp__", 0) == 0) return true;
-  for (const char* tool : {"search", "read_file", "write_file", "edit_file", "apply_patch", "bash", "process", "exec", "mcp",
+  for (const char* tool : {"search", "read_file", "write_file", "edit_file", "apply_patch", "bash", "process", "exec", "mcp", "tools",
                            "wake", "task", "web_search", "web_fetch", "browser", "computer", "mcp__server__tool"})
     if (fnmatch(pattern.c_str(), tool, 0) == 0) return true;
   return false;

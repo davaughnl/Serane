@@ -52,20 +52,19 @@ Value exec_tool_definition() {
   return Value(Object{
       {"name", "exec"},
       {"description",
-       "Run a JavaScript script (an async function body; top-level await works) that calls your other tools in "
-       "order. Promise.all can overlap independent read_file and search calls. Each call is "
-       "approved and undoable as if you made it yourself.\n"
-       "- tools.<name>(input) returns {output, ok}; bash also gives exit_code, or process if it is still running. "
-       "bash, read_file, apply_patch and search also take a plain string: tools.bash(\"npm test\").\n"
-       "- text(...values) returns output alongside the call list. Edit diagnostics are included automatically "
-       "and available as result.diagnostics when present. Print only what you need.\n"
-       "- store(key, value) and load(key) keep JSON values for later exec calls. exit() ends the script early.\n"
-       "- There is no require, fs, network or process: the machine is reached only through tools.\n"
-       "Example: const r = await tools.bash(\"npm test\"); text(r.ok ? \"tests pass\" : r.output);"},
+       "Run JavaScript (async body; top-level await) calling other tools in order; Promise.all overlaps "
+       "independent read_file/search. Calls approved/undoable as your own.\n"
+       "- tools.<name>(input) returns {output, ok}; bash adds exit_code, or process if still running. "
+       "bash/read_file/apply_patch/search also take a plain string: tools.bash(\"npm test\").\n"
+       "- text(...values) prints output; edit diagnostics auto-included (result.diagnostics). Print only "
+       "what's needed.\n"
+       "- store(key, value)/load(key) keep JSON across exec calls. exit() ends early.\n"
+       "- No require/fs/network/process: machine only via tools.\n"
+       "E.g. const r=await tools.bash(\"npm test\"); text(r.ok?\"pass\":r.output);"},
       {"eager_input_streaming", true},
       {"input_schema",
        Value(Object{{"type", "object"},
-                    {"properties", Value(Object{{"code", Value(Object{{"type", "string"}, {"description", "The script"}})}})},
+                    {"properties", Value(Object{{"code", Value(Object{{"type", "string"}})}})},
                     {"required", Value(Array{"code"})}})},
   });
 }
@@ -81,9 +80,20 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   ScriptHost host;
   for (const Value& t : tools_.items()) {
     const std::string& name = t["name"].as_str();
-    if (name == "exec" || name == "task") continue;  // no scripts inside scripts; team tasks need the model's turn
+    if (name == "exec" || name == "task" || name == "tools") continue;  // no scripts inside scripts
     host.tools.push_back({name, t["description"].as_str().substr(0, 200), primary_parameter(name)});
   }
+  // On-demand tools aren't in tools_ (that keeps the prefix small), but scripts can call them.
+  const Value lazy = lazy_tool_definitions();
+  for (const Value& t : lazy.items()) {
+    const std::string& name = t["name"].as_str();
+    if (cfg_.policy && !cfg_.policy->tools.count(name)) continue;
+    host.tools.push_back({name, t["description"].as_str().substr(0, 200), primary_parameter(name)});
+  }
+  if (cfg_.web && (!cfg_.policy || cfg_.policy->tools.count("web_search")))
+    for (const Value& t : web_tool_definitions())
+      host.tools.push_back({t["name"].as_str(), t["description"].as_str().substr(0, 200),
+                            primary_parameter(t["name"].as_str())});
   host.aliases = {{"exec_command", "bash"}};  // the name some models know from other harnesses
   host.store = &script_store_;
   host.cancelled = [this] { return cancel_->load(); };

@@ -1733,7 +1733,48 @@ static void test_folding() {
   CHECK(!fold_pays(c));  // folded just now
 }
 
+// Repeat searches reuse a cached snapshot; it must never serve a stale file list or content.
+static void test_search_cache() {
+  namespace fs = std::filesystem;
+  char tmpl[] = "/tmp/ax_search_XXXXXX";
+  std::string dir = fs::canonical(mkdtemp(tmpl)).string();
+  sh(dir, "git init -q && mkdir empty && echo alpha > a.txt");
+  auto search = [&](const char* q) {
+    json::Value in(json::Object{{"mode", "text"}, {"query", q}});
+    ToolResult r = run_tool("search", in, ToolContext{dir, nullptr});
+    CHECK(!r.is_error);
+    return r.text;
+  };
+  auto has = [](const std::string& t, const char* s) { return t.find(s) != std::string::npos; };
+  CHECK(has(search("alpha"), "a.txt"));
+  CHECK(has(search("alpha"), "a.txt"));  // cached
+  write_text(dir + "/empty/new.txt", "beta\n");  // created in an existing empty folder
+  CHECK(has(search("beta"), "empty/new.txt"));
+  write_text(dir + "/a.txt", "gamma\n");  // edited: new text found, old text gone
+  CHECK(has(search("gamma"), "a.txt"));
+  CHECK(!has(search("alpha"), "a.txt"));
+  fs::remove(dir + "/empty/new.txt");  // deleted
+  CHECK(!has(search("beta"), "new.txt"));
+  write_text(dir + "/hidden.txt", "delta\n");
+  CHECK(has(search("delta"), "hidden.txt"));
+  write_text(dir + "/.gitignore", "hidden.txt\n");  // ignore rules changed
+  CHECK(!has(search("delta"), "hidden.txt"));
+  write_text(dir + "/.env", "epsilon\n");  // secret files stay out of search
+  CHECK(!has(search("epsilon"), ".env"));
+  fs::remove_all(dir);
+
+  // On-demand tools unwrap to the real tool; describe and junk do not.
+  std::string tool;
+  json::Value input;
+  CHECK(unwrap_lazy("tools", json::parse(R"({"action":"call","tool":"edit_file","input":{"path":"a"}})"), tool, input) &&
+        tool == "edit_file" && input["path"].as_str() == "a");
+  CHECK(!unwrap_lazy("tools", json::parse(R"({"action":"describe","tool":"edit_file"})"), tool, input));
+  CHECK(!unwrap_lazy("tools", json::parse(R"({"action":"call","tool":"bash","input":{}})"), tool, input));
+  CHECK(!unwrap_lazy("tools", json::parse(R"({"action":"call","tool":"process","input":5})"), tool, input));
+}
+
 int main() {
+  test_search_cache();
   test_folding();
   test_tty_cleaner();
   test_processes();

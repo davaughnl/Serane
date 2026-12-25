@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <random>
 #include <set>
 #include <vector>
@@ -101,16 +102,50 @@ bool private_home_file(const fs::path& real) {
 // paths outside cwd are fine too, except private files in the home folder. `p` is used as
 // given, because the OS follows a symlink before it applies "..". With must_exist, a path
 // that isn't there never asks.
+namespace {
+// weakly_canonical readlinks every path component; search checks every file in a folder, so cache
+// folder canonicalizations, validated by the folder's stamp (a retargeted link moves it).
+fs::path canonical_folder(const fs::path& dir, std::error_code& ec) {
+  struct Entry { int64_t mtime_ns, ctime_ns; uint64_t inode, device; fs::path real; };
+  static std::mutex mu;
+  static std::map<std::string, Entry> cache;
+  struct stat st {};
+  if (lstat(dir.c_str(), &st) != 0) return fs::weakly_canonical(dir, ec);
+#if defined(__APPLE__)
+  const int64_t mtime = static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
+  const int64_t ctime = static_cast<int64_t>(st.st_ctimespec.tv_sec) * 1000000000 + st.st_ctimespec.tv_nsec;
+#else
+  const int64_t mtime = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
+  const int64_t ctime = static_cast<int64_t>(st.st_ctim.tv_sec) * 1000000000 + st.st_ctim.tv_nsec;
+#endif
+  std::lock_guard<std::mutex> lock(mu);
+  const auto it = cache.find(dir.string());
+  if (it != cache.end() && it->second.mtime_ns == mtime && it->second.ctime_ns == ctime &&
+      it->second.inode == static_cast<uint64_t>(st.st_ino) && it->second.device == static_cast<uint64_t>(st.st_dev))
+    return it->second.real;
+  fs::path real = fs::weakly_canonical(dir, ec);
+  if (!ec) {
+    if (cache.size() >= 4096) cache.clear();
+    cache[dir.string()] = {mtime, ctime, static_cast<uint64_t>(st.st_ino), static_cast<uint64_t>(st.st_dev), real};
+  }
+  return real;
+}
+}  // namespace
+
 bool sensitive_path(const fs::path& p, const std::string& cwd, bool must_exist, const std::string& log_dir,
                     bool dependencies, bool outside) {
   std::error_code ec;
-  const fs::path root = fs::weakly_canonical(cwd.empty() ? fs::current_path() : fs::path(cwd), ec);
+  const fs::path root = canonical_folder(cwd.empty() ? fs::current_path() : fs::path(cwd), ec);
   if (ec) return true;
   const fs::path full = p.is_absolute() ? p : root / p;
   if (full == "/dev/null") return false;
-  const bool missing = fs::symlink_status(full, ec).type() == fs::file_type::not_found;
-  if (missing) return !must_exist && secret_name(p);
-  const fs::path real = fs::weakly_canonical(full, ec);
+  const fs::file_status status = fs::symlink_status(full, ec);
+  if (status.type() == fs::file_type::not_found) return !must_exist && secret_name(p);
+  // A regular file or folder resolves through its folder; a link must be followed itself.
+  const fs::path real = (status.type() == fs::file_type::regular || status.type() == fs::file_type::directory) &&
+                                full.filename() != "." && full.filename() != ".."
+                            ? canonical_folder(full.parent_path(), ec) / full.filename()
+                            : fs::weakly_canonical(full, ec);
   // Checked on the real path, so a link put in log_dir leads nowhere new.
   if (!ec && !log_dir.empty() && real.parent_path() == log_dir) return false;
   if (ec || secret_name(full) || secret_name(real)) return true;
@@ -118,6 +153,21 @@ bool sensitive_path(const fs::path& p, const std::string& cwd, bool must_exist, 
   const auto mismatch = std::mismatch(root.begin(), root.end(), real.begin(), real.end());
   if (mismatch.first == root.end()) return false;
   return !outside || private_home_file(real);
+}
+
+bool sensitive_folder(const fs::path& abs_dir, const std::string& cwd) {
+  std::error_code ec;
+  const fs::path root = canonical_folder(cwd.empty() ? fs::current_path() : fs::path(cwd), ec);
+  if (ec) return true;
+  const fs::path real = canonical_folder(abs_dir, ec);
+  if (ec || secret_name(abs_dir / "x") || secret_name(real / "x")) return true;
+  if (lower(abs_dir.filename().string()) == ".serane" || lower(real.filename().string()) == ".serane") return true;
+  const auto mismatch = std::mismatch(root.begin(), root.end(), real.begin(), real.end());
+  return mismatch.first != root.end();
+}
+
+bool secret_file_name(const std::string& parent_name, const std::string& name) {
+  return secret_name(fs::path(parent_name) / name);
 }
 
 // Whether "always" may cover writing to `path`: an ordinary file in cwd once symlinks are followed,
