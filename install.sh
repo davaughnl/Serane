@@ -39,15 +39,16 @@ esac
 # A shell running under Rosetta reports x86_64 on an Apple silicon Mac; take the native build there.
 if [ "$os" = macos ] && [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then arch=arm64; fi
 
+# GNU tar lists --zstd but needs the zstd program for it; bsdtar (macOS) can have zstd built in.
+has_zstd() { command -v zstd >/dev/null 2>&1 || tar --version 2>/dev/null | grep -q libzstd; }
+
 case ${SERANE_INSTALL_FORMAT:-} in
   zst) format=zst ;;
   gz) format=gz ;;
-  "")
-    if command -v zstd >/dev/null 2>&1 || tar --help 2>&1 | grep -q -- '--zstd'; then format=zst; else format=gz; fi
-    ;;
+  "") if has_zstd; then format=zst; else format=gz; fi ;;
   *) die "SERANE_INSTALL_FORMAT must be zst or gz" ;;
 esac
-if [ "$format" = zst ] && ! command -v zstd >/dev/null 2>&1 && ! tar --help 2>&1 | grep -q -- '--zstd'; then
+if [ "$format" = zst ] && ! has_zstd; then
   die "no zstd extractor on this machine; rerun with SERANE_INSTALL_FORMAT=gz"
 fi
 file=serane-$os-$arch.tar.$format
