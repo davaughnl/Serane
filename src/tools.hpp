@@ -58,7 +58,8 @@ json::Value tool_definitions();
 json::Value lazy_tool_definitions();  // write_file, edit_file, process: full definitions, on demand
 // The loader for the on-demand tools allowed here (any of write_file, edit_file, process,
 // web_search, web_fetch).
-json::Value loader_tool_definition(const std::vector<std::string>& allowed);
+// terse: exec-primary mode, where exec's description already carries the signatures.
+json::Value loader_tool_definition(const std::vector<std::string>& allowed, bool terse = false);
 bool is_lazy_tool(const std::string& name);
 // If this is a call through the `tools` loader, gets that tool and its input, so approval, undo,
 // hooks and the user's view all see the real tool. Describe calls are not unwrapped.

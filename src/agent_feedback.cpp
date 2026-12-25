@@ -78,6 +78,9 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
     const Value lazy = lazy_tool_definitions();
     for (const Value& t : lazy.items())
       if (t["name"].as_str() == tool) return {t.dump(), false, Value()};
+    const Value core = tool_definitions();  // exec-primary mode: search/read_file/bash aren't native
+    for (const Value& t : core.items())
+      if (t["name"].as_str() == tool) return {t.dump(), false, Value()};
     for (const Value& t : web_tool_definitions())
       if (t["name"].as_str() == tool) return {t.dump(), false, Value()};
     return {"There is no on-demand tool " + tool + ".", true, Value()};

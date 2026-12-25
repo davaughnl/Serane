@@ -80,9 +80,12 @@ std::string system_prompt(const Config& cfg, const std::string& code) {
                       "single changes. Small hunks of changed lines only, never delete-and-re-add a block or "
                       "repeat unchanged code: every line written is output and context.\n"
                     : "- Use edit_file/write_file via tools for changes.\n") +
-             (exec ? "- Chain known steps with exec instead of a call per response: patch, build, test, "
-                     "printing only failures with text(). Start, check and stop servers in one script.\n"
-                   : "") +
+             (exec && cfg.exec_tools
+                  ? "- Most tools run via exec (tools.search/read_file/bash/...); apply_patch is native. "
+                    "Chain known steps in one script, printing only failures with text().\n"
+                  : exec ? "- Chain known steps with exec instead of a call per response: patch, build, test, "
+                           "printing only failures with text(). Start, check and stop servers in one script.\n"
+                         : "") +
              "- Verify changes (build, test, or run) if you can.\n"
              "- Keep going until done; decide sensible details, say what you chose, do the obvious next "
              "step before replying. End with short summary + anything unverified.\n"

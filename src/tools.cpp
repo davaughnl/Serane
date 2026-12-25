@@ -413,13 +413,26 @@ json::Value lazy_tool_definitions() {
 }
 
 bool is_lazy_tool(const std::string& name) {
-  return name == "write_file" || name == "edit_file" || name == "process" || is_web_tool(name);
+  // search/read_file/bash are eager by default; in exec-primary mode they ride the loader too.
+  return name == "search" || name == "read_file" || name == "bash" || name == "write_file" ||
+         name == "edit_file" || name == "process" || is_web_tool(name);
 }
 
-json::Value loader_tool_definition(const std::vector<std::string>& allowed) {
+json::Value loader_tool_definition(const std::vector<std::string>& allowed, bool terse) {
   auto has = [&](const char* n) { return std::find(allowed.begin(), allowed.end(), n) != allowed.end(); };
-  std::string desc =
-      "More tools via this one: {action:\"call\",tool:\"edit_file\",input:{...}}; describe = full definition.";
+  std::string desc = terse ? "Full definition of a tool exec can call: {action:\"describe\",tool:\"bash\"}; "
+                             "call also works: {action:\"call\",tool,input}."
+                           : "More tools via this one: {action:\"call\",tool:\"edit_file\",input:{...}}; "
+                             "describe = full definition.";
+  if (terse) {
+    Value def = tool("tools", desc,
+                     Object{{"action", prop("string")},
+                            {"tool", prop("string")},
+                            {"input", prop("object", "call: the tool's input")}},
+                     Array{"action", "tool"});
+    def.find("input_schema")->find("properties")->find("action")->set("enum", Value(Array{"call", "describe"}));
+    return def;
+  }
   if (has("edit_file"))
     desc += " edit_file{path,old_string,new_string,replace_all?}: exact unique match, read first, "
             "no line prefixes.";

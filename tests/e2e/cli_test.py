@@ -203,6 +203,28 @@ def test_tools_loader():
     check(code == 0 and open(f"{ws}/via-loader.txt").read() == "hi\n", "call through the loader writes", out)
 
 
+def test_tools_exec_mode():
+    # --tools exec: only exec, apply_patch and the loader are sent; search/read/bash run via exec.
+    open(f"{ws}/exec-mode.txt", "w").write("needle\n")
+    js = ("const s = await tools.search({query: 'needle'});"
+          "const r = await tools.read_file('exec-mode.txt');"
+          "const b = await tools.bash('echo via-bash');"
+          "text(s.ok, r.output.trim(), b.output.trim());")
+    code, out, api = one_shot([[["exec", {"code": js}]], "done"], "-y", "--tools", "exec")
+    names = [t["name"] for t in api.bodies[0]["tools"]]
+    check(names == ["apply_patch", "exec", "tools"], "exec mode sends only apply_patch, exec, tools", str(names))
+    result = json.dumps(api.results())
+    check(code == 0 and "true" in result and "needle" in result and "via-bash" in result,
+          "exec host calls search/read/bash in exec mode", out + result[-500:])
+    # describe still gives full definitions for non-native tools.
+    code, out, api = one_shot([[["tools", {"action": "describe", "tool": "bash"}]], "done"], "--tools=exec")
+    check("wait_ms" in str(api.results()[0]["content"]), "describe bash in exec mode",
+          str(api.results())[:400])
+    # Bad mode is rejected before any request.
+    code, out, api = one_shot(["done"], "--tools", "bogus")
+    check(code == 2 and not api.bodies and "--tools needs core or exec" in out, "--tools bogus rejected", out)
+
+
 def test_guards():
     open(f"{ws}/keep.txt", "w").write("user work\n")
     for flag in ([], ["--no-feedback"]):
@@ -1801,7 +1823,7 @@ if __name__ == "__main__":
         work = os.path.realpath(work)
         ws = os.path.join(work, "ws")
         os.makedirs(ws)
-        for test in (test_exit_codes, test_search_hint, test_tools_loader, test_guards, test_approval_screen, test_apply_patch, test_exec, test_snapshot_reuse,
+        for test in (test_exit_codes, test_search_hint, test_tools_loader, test_tools_exec_mode, test_guards, test_approval_screen, test_apply_patch, test_exec, test_snapshot_reuse,
                      test_acp, test_acp_client, test_instructions, test_login_env, test_processes, test_acp_processes,
                      test_stop_reasons, test_retries, test_refusal, test_rejected_results, test_compaction, test_tags,
                      test_mcp_images, test_keys, test_sessions, test_session_crashes, test_session_cuts, test_session_full_disk,

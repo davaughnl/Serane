@@ -21,7 +21,7 @@ inline bool is_automation(const std::string& name) { return name == "browser" ||
 ToolTraits automation_traits(const std::string& name, const json::Value& input, ApprovalMode mode);
 // The exec tool (agent_exec.cpp): whether this agent offers it, and its definition.
 bool offers_exec(const Config& cfg);
-json::Value exec_tool_definition();
+json::Value exec_tool_definition(const Config& cfg);
 
 namespace agent_detail {
 

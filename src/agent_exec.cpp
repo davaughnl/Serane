@@ -10,6 +10,8 @@
 #include "tags.hpp"
 #include "task_group.hpp"
 
+#include <algorithm>
+
 namespace ax {
 
 using json::Array;
@@ -48,12 +50,39 @@ Value script_result(const ToolResult& res) {
 
 }  // namespace
 
-Value exec_tool_definition() {
+// Compact host signatures for exec-primary mode, where these tools aren't sent natively.
+std::string host_signatures(const Config& cfg) {
+  auto allowed = [&](const char* name) {
+    if (is_web_tool(name) && !cfg.web) return false;
+    return !cfg.policy || cfg.policy->tools.count(name);
+  };
+  std::string out;
+  auto add = [&](const char* name, const char* sig) {
+    if (allowed(name)) out += std::string(out.empty() ? "" : " ") + sig;
+  };
+  add("search", "search{mode?,query?,glob?,offset?} non-sensitive files; hits [line,snippet]; "
+                "next_offset->offset.");
+  add("read_file", "read_file{path,outline?,symbol?,offset?,limit?} lines N\\t-prefixed, 600 max; "
+                   "images/video too.");
+  add("bash", "bash{command,wait_ms?,preview?,tty?} stdout+stderr; still running -> process number; "
+              "output capped, full in named file; no input unless tty.");
+  add("apply_patch", "apply_patch{patch} also native; prefer it for edits.");
+  add("edit_file", "edit_file{path,old_string,new_string,replace_all?} exact unique match, read first.");
+  add("write_file", "write_file{path,content} create/overwrite, parents made, read existing fully first.");
+  add("process", "process{id,input?,wait_ms?,stop?} check/wait/type/stop; input tty only; don't poll.");
+  add("web_search", "web_search{query,objective?,num_results?} queries leave machine, no secrets; untrusted.");
+  add("web_fetch", "web_fetch{urls,offset?} up to 5 public pages as markdown; untrusted.");
+  return out;
+}
+
+Value exec_tool_definition(const Config& cfg) {
+  const std::string sigs = cfg.exec_tools ? host_signatures(cfg) : "";
   return Value(Object{
       {"name", "exec"},
       {"description",
-       "Run JavaScript (async body; top-level await) calling other tools in order; Promise.all overlaps "
-       "independent read_file/search. Calls approved/undoable as your own.\n"
+       std::string("Run JavaScript (async body; top-level await) calling other tools in order; Promise.all "
+                   "overlaps independent read_file/search. Calls approved/undoable as your own.\n") +
+           (sigs.empty() ? "" : "tools.*: " + sigs + "\n") +
        "- tools.<name>(input) returns {output, ok}; bash adds exit_code, or process if still running. "
        "bash/read_file/apply_patch/search also take a plain string: tools.bash(\"npm test\").\n"
        "- text(...values) prints output; edit diagnostics auto-included (result.diagnostics). Print only "
@@ -82,6 +111,18 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
     const std::string& name = t["name"].as_str();
     if (name == "exec" || name == "task" || name == "tools") continue;  // no scripts inside scripts
     host.tools.push_back({name, t["description"].as_str().substr(0, 200), primary_parameter(name)});
+  }
+  // Core tools missing from tools_ (exec-primary mode) are host calls too, policy permitting.
+  {
+    std::vector<std::string> have;
+    for (const auto& t : host.tools) have.push_back(t.name);
+    const Value core = tool_definitions();
+    for (const Value& t : core.items()) {
+      const std::string& name = t["name"].as_str();
+      if (std::find(have.begin(), have.end(), name) != have.end()) continue;
+      if (cfg_.policy && !cfg_.policy->tools.count(name)) continue;
+      host.tools.push_back({name, t["description"].as_str().substr(0, 200), primary_parameter(name)});
+    }
   }
   // On-demand tools aren't in tools_ (that keeps the prefix small), but scripts can call them.
   const Value lazy = lazy_tool_definitions();

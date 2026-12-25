@@ -99,6 +99,9 @@ void usage() {
       "      --no-feedback     no syntax checks, change reports or stale-file notes\n"
       "      --no-watch        find changed files with full workspace listings, not a file watcher\n"
       "      --no-web          don't offer web_search and web_fetch, which use Exa (or $SERANE_WEB=off)\n"
+      "      --tools <mode>    core (default) or exec: only exec, apply_patch and the tools loader are\n"
+      "                        sent every request, the rest run as exec host calls; smaller prefix\n"
+      "                        (or $SERANE_TOOLS=core|exec)\n"
       "      --browser         enable isolated Chrome automation (Node 20+ and Chrome)\n"
       "      --computer-use    enable macOS app automation (macOS 14+)\n"
       "      --no-wake         don't let the model be woken by processes, files or timers while you're idle\n"
@@ -229,6 +232,7 @@ int main(int argc, char** argv) {
   bool stay = false, no_wake = false, no_web = false, plain = env("SERANE_UI") && std::string(env("SERANE_UI")) == "plain";
   std::optional<bool> team_flag;
   std::optional<bool> websocket_flag;
+  std::optional<bool> exec_tools_flag;
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -283,6 +287,14 @@ int main(int argc, char** argv) {
     else if (a == "-i" || a == "--interactive") stay = true;
     else if (a == "--team" || a == "--no-team") team_flag = a == "--team";
     else if (a == "--websocket" || a == "--no-websocket") websocket_flag = a == "--websocket";
+    else if (a == "--tools" || a.rfind("--tools=", 0) == 0) {
+      const std::string v = a == "--tools" ? next("--tools") : a.substr(8);
+      if (v != "core" && v != "exec") {
+        std::fprintf(stderr, "serane: --tools needs core or exec\n");
+        return 2;
+      }
+      exec_tools_flag = v == "exec";
+    }
     else if (a == "--max-wakes") {
       const std::string v = next("--max-wakes");
       auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.max_wakes);
@@ -358,6 +370,17 @@ int main(int argc, char** argv) {
     cfg.web = value == "on";
   }
   if (no_web) cfg.web = false;
+
+  if (exec_tools_flag) {
+    cfg.exec_tools = *exec_tools_flag;
+  } else if (const char* v = env("SERANE_TOOLS"); v && *v) {
+    const std::string value = v;
+    if (value != "core" && value != "exec") {
+      std::fprintf(stderr, "serane: SERANE_TOOLS must be core or exec\n");
+      return 2;
+    }
+    cfg.exec_tools = value == "exec";
+  }
 
   const bool resuming = resume_last || resume_pick || resume_id;
   if (resume_last + resume_pick + resume_id + no_save > 1) {

@@ -76,6 +76,9 @@ struct Config {
   bool auto_compact = true;    // summarize earlier messages when the context gets large
   CompactionPolicy compact_at;  // when: a share of the context window (50%), or a fixed number of tokens
   bool web = true;             // offer web_search and web_fetch (see web.hpp)
+  // Exec-primary tools (--tools exec, SERANE_TOOLS=exec): only exec, apply_patch and the `tools`
+  // loader are sent every request; the rest run as exec host calls. Smaller prefix, more JS.
+  bool exec_tools = false;
   bool browser = false, computer_use = false;  // session-scoped first-party automation helpers
   bool tool_previews = true;  // smaller previews for recognized large tool outputs
   bool feedback = true;        // syntax checks, change reports and stale-file notes on tool results
