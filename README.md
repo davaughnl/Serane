@@ -2,11 +2,11 @@
 
 # SERANE
 
-**The coding agent that fits in 2.5 MB.**
+**The coding agent that fits in 2.39 MB.**
 
 Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
-[GitHub](https://github.com/davaughnl/Serane) &nbsp;·&nbsp; [Quick start](#quick-start) &nbsp;·&nbsp; [Features](#what-it-does) &nbsp;·&nbsp; [Providers](#providers) &nbsp;·&nbsp; [Benchmarks](benchmarks/README.md)
+[GitHub](https://github.com/davaughnl/Serane) &nbsp;·&nbsp; [Quick start](#quick-start) &nbsp;·&nbsp; [Features](#what-it-does) &nbsp;·&nbsp; [Providers](#providers) &nbsp;·&nbsp; [Benchmarks](benchmarks/README.md) &nbsp;·&nbsp; [Migration](docs/migration.md) &nbsp;·&nbsp; [FAQ](docs/faq.md)
 
 </div>
 
@@ -19,13 +19,14 @@ Bring any model. Undo its file changes. Spend fewer tokens getting there.
 > SERANE is free and open source under the [Apache License, Version 2.0](LICENSE). Bring your own provider API key
 > or plan; you pay that provider for model use, not SERANE.
 
-| | Serane | Claude Code | Codex |
-|---|---|---|---|
-| Binary on disk | **2.5 MB** | 310 MB | 294 MB |
-| Memory at idle | **11 MB** | 149 MB | 77 MB |
-| First screen output | **8 ms** | 60 ms | 333 ms |
+| Verified measurement | Serane |
+|---|---|
+| Binary, stripped (Linux x86-64) | **2.39 MB** |
+| Download, gzip-9 (Linux x86-64) | **1.17 MB** |
+| Fixed token prefix | **~1,895 tokens** |
+| Repeat file search | **1.57 ms** |
 
-<sub>Serane's size is that of 1.0.1. Memory and first output were measured on a build from December 24, 2026 (after 0.2.5), with Claude Code 2.1.340 and Codex 0.178.0 on an Apple M4 Pro. [How it was measured](benchmarks/launch-numbers.md)</sub>
+<sub>Linux x86-64 release build, stripped; download is that binary compressed with gzip -9. Token prefix is system prompt plus default tool definitions captured through a mock provider endpoint, estimated at four characters per token. Repeat search is the median files-mode search in a 615-file repository after the workspace snapshot is cached. Earlier Apple Silicon measurements are labeled separately in [Numbers](#numbers-apple-silicon-release-build).</sub>
 
 Serane is a coding agent for your terminal, written in C++20. Use an API key, your ChatGPT plan or a local model, or have it drive Claude Code, Codex and other agents over ACP.
 
@@ -37,7 +38,7 @@ Serane is a coding agent for your terminal, written in C++20. Use an API key, yo
 - **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
 - **Fixes servers.** `serane ssh user@server "why is nginx down?"` works there for one session, then removes itself. Your keys stay on your computer.
 - **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Serane itself as an ACP agent.
-- **Stays small.** Packaged for Apple Silicon, it is 2.5 MB, including the pixel interface and QuickJS. See [numbers](#numbers-apple-silicon-release-build) for details.
+- **Stays small.** The stripped Linux x86-64 binary is 2.39 MB (1.17 MB gzipped), with a ~1,895-token fixed prefix. See [numbers](#numbers-apple-silicon-release-build) for methods and separately labeled Apple Silicon figures.
 
 ## Quick start
 
@@ -90,7 +91,7 @@ serane acp                      # run Serane as an ACP agent
 serane undo                     # undo the last turn's project file changes
 ```
 
-[Provider configuration](docs/providers.md) · [Node.js SDK](sdk/README.md) · [Automation](docs/automation.md) · [Subagents](docs/subagents.md) · [Benchmarks](benchmarks/README.md) · [Spec and roadmap](SPEC.md)
+[Provider configuration](docs/providers.md) · [Node.js SDK](sdk/README.md) · [Automation](docs/automation.md) · [Subagents](docs/subagents.md) · [Benchmarks](benchmarks/README.md) &nbsp;·&nbsp; [Migration](docs/migration.md) &nbsp;·&nbsp; [FAQ](docs/faq.md) · [Spec and roadmap](SPEC.md)
 
 ---
 
@@ -175,6 +176,12 @@ and `load(key)` keep JSON values between scripts, and `exit()` ends one early. T
 (`-DSERANE_EXEC=OFF` leaves it out). It has no file system, network or processes: a script only reaches the machine
 through tools. Each call is approved, snapshotted for undo, checked and shown like one the model made itself. If the
 user declines a call, the script stops. JavaScript may run for 30 seconds, not counting time in tools.
+
+With `--tools exec` (or `SERANE_TOOLS=exec`), only `exec`, `apply_patch` and the `tools` loader are sent
+every request; `search`, `read_file`, `bash` and the on-demand tools run as `exec` host calls, with compact
+signatures in the `exec` description and full definitions via the loader's `describe`. That shrinks the fixed
+prefix further, at the cost of more JavaScript per step. The default, `--tools core`, keeps the core tools
+native. Resumed conversations keep the tools they were saved with.
 
 ### Feedback on tool results
 
@@ -711,9 +718,17 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
   `~/.serane/agents.json` or `~/.gx/agents.json`. Handles sign-in, permission prompts, file reads/writes, plans,
   `/mode` and `/model`.
 
+## Migration, FAQ and editors
+
+- [Migrating from Claude Code or Codex](docs/migration.md) — commands, flags, config and concepts mapped to Serane. Provider selection is `-s`, not `-p`.
+- [FAQ and troubleshooting](docs/faq.md) — PATH, provider keys, pixel terminal, undo disk space, MCP trust, updates and Windows/WSL2.
+- [Serane in Zed over ACP](docs/acp-zed.md) — `agent_servers` settings, verification and fixes.
+
 ## Numbers (Apple Silicon, release build)
 
-The macOS arm64 binary of 1.0.1, with the pixel interface and QuickJS, is **2.5 MB** on disk and a 1.45 MB download. A build from December 24, 2026 (after 0.2.5, with plugins and `serane ssh`) used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
+Current verified Linux x86-64 figures: **2.39 MB** stripped on disk, **1.17 MB** with gzip -9, a **~1,895-token** fixed prefix (mock-endpoint capture, four characters per token), and **1.57 ms** median repeat files-mode search in a 615-file repository.
+
+Earlier macOS measurement, kept separate because the platform and build differ: the macOS arm64 binary of 1.0.1, with the pixel interface and QuickJS, was **2.5 MB** on disk and a 1.45 MB download. A build from December 24, 2026 (after 0.2.5, with plugins and `serane ssh`) used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
 
 The [launch benchmark](benchmarks/launch-numbers.md) has the method and the comparison with other agents. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
 
