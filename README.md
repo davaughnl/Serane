@@ -23,7 +23,7 @@ or plan; you pay that provider for model use, not Serane.
 
 | Verified measurement | Serane |
 |---|---|
-| Download, Linux x86-64 release (static, .tar.zst) | **2.37 MB** |
+| Download, Linux x86-64 release (static, .tar.zst) | **2.34 MB** |
 | Binary on disk, the same release build, stripped | **5.72 MB** |
 | Fixed token prefix | **~1,893 tokens** core, **~1,460** with `--tools exec` |
 | Repeat file search | **0.78 ms** |
@@ -40,7 +40,7 @@ Serane is a coding agent for your terminal, written in C++20. Use an API key, yo
 - **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
 - **Fixes servers.** `serane ssh user@server "why is nginx down?"` works there for one session, then removes itself. Your keys stay on your computer.
 - **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Serane itself as an ACP agent.
-- **Stays small.** The static Linux x86-64 release is a 2.37 MB download (.tar.zst) and 5.72 MB on disk, with a ~1,893-token fixed prefix (~1,460 in exec mode). See [numbers](#numbers-release-build) for every build and how it was measured.
+- **Stays small.** The static Linux x86-64 release is a 2.34 MB download (.tar.zst) and 5.72 MB on disk, with a ~1,893-token fixed prefix (~1,460 in exec mode). See [numbers](#numbers-release-build) for every build and how it was measured.
 
 ## Quick start
 
@@ -735,7 +735,7 @@ Linux x86-64, version 1.0.0:
 
 | Build | Binary, stripped | Compressed |
 |---|---|---|
-| Release: static, text-only (libcurl and mbedTLS built in) | 5.72 MB | 2.37 MB .tar.zst, 2.76 MB .tar.gz (whole release archive) |
+| Release: static, text-only (libcurl and mbedTLS built in) | 5.72 MB | 2.34 MB .tar.zst, 2.76 MB .tar.gz (whole release archive) |
 | From source: pixel interface, system libraries | 2.77 MB | not a download |
 | From source: text-only, system libraries | 2.37 MB | not a download |
 
