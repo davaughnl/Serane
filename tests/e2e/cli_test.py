@@ -189,7 +189,7 @@ def test_doctor():
                            capture_output=True, text=True, timeout=30)
         return p.returncode, p.stdout + p.stderr
     code, out = run()
-    check(code == 0 and "SERANE doctor" in out and "anthropic (environment)" in out and
+    check(code == 0 and "Serane doctor" in out and "anthropic (environment)" in out and
           "canary-secret-value" not in out, "doctor checks offline and never prints a key", out)
     check(not os.path.exists(f"{home}/.serane"), "doctor creates nothing", out)
     code, out = run("--json")

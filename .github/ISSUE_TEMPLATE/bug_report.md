@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Something in SERANE does not work as documented
+about: Something in Serane does not work as documented
 title: ""
 labels: bug
 assignees: ""
@@ -18,7 +18,7 @@ assignees: ""
 
 ## Environment
 
-- SERANE version (`serane --version`):
+- Serane version (`serane --version`):
 - OS and version (macOS / Linux / WSL2):
 - Provider and model (`-s` value), if relevant:
 - Terminal, if it is a display issue:

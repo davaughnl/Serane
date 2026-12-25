@@ -9,7 +9,7 @@ const groups = [...new Set(pages.map(p => p[0]))];
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K";
 
 export function Logo() {
-  return <a className="logo" href="#top" aria-label="SERANE home"><LogoBolt/><PixelMark className="nav-mark" color="currentColor"/></a>;
+  return <a className="logo" href="#top" aria-label="Serane home"><LogoBolt/><PixelMark className="nav-mark" color="currentColor"/></a>;
 }
 
 function Links() {

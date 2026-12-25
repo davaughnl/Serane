@@ -1,16 +1,16 @@
 # Privacy and data flow
 
-SERANE runs on your machine. It has no servers of its own, no account
+Serane runs on your machine. It has no servers of its own, no account
 system, and no telemetry or analytics. It is free and open source under
 the Apache License, Version 2.0; you bring your own provider API key or
-plan and pay that provider for model use, not SERANE.
+plan and pay that provider for model use, not Serane.
 
 The table below is the complete list of where data goes. Anything not
 listed does not leave your computer.
 
 | Data | Goes to | When | How to turn it off |
 | --- | --- | --- | --- |
-| Prompts, conversation history, tool results the model requests (file contents, command output, images) | The model provider you selected with `-s`, or your configured local endpoint | Every model request | Use a local model; there is no SERANE relay |
+| Prompts, conversation history, tool results the model requests (file contents, command output, images) | The model provider you selected with `-s`, or your configured local endpoint | Every model request | Use a local model; there is no Serane relay |
 | Provider API key or sign-in token | That provider only, as request credentials | Every model request | — |
 | Search queries and fetched page addresses | Exa | `web_search` / `web_fetch` calls | `--no-web` or `SERANE_WEB=off` |
 | Latest-version lookup (no code, prompts, or usage data) | GitHub releases | At most every 6 hours at session start | `SERANE_UPDATE_CHECK=off` |

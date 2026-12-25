@@ -48,7 +48,7 @@ void notifications() {
   s.view.turn_start();
   s.play(11);
   s.view.turn_end("");
-  CHECK(s.view.notified() == "SERANE has finished");
+  CHECK(s.view.notified() == "Serane has finished");
   Event focus;
   focus.type = Event::Type::Focus;
   focus.focused = true;
@@ -63,7 +63,7 @@ void notifications() {
   f.view.turn_start();
   f.view.tool_start({"1", "run", "make", {}});
   f.view.approve("1", "", {});
-  CHECK(f.view.notified() == "SERANE needs your approval");
+  CHECK(f.view.notified() == "Serane needs your approval");
 }
 }  // namespace
 

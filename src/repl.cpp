@@ -149,7 +149,7 @@ bool Repl::attach(const Reference& ref, std::string& error) {
 
 void Repl::print_start() {
   const Config& cfg = agent_->config();
-  term_.styled(ansi::bold, "SERANE");
+  term_.styled(ansi::bold, "Serane");
   term_.styled(ansi::dim, (cfg.provider.empty() ? "" : " · " + cfg.provider + " · " + cfg.model) + " · " + cfg.cwd + "\n");
   if (cfg.team) term_.styled(ansi::dim, "team mode: the model can delegate to roles in team.json (/team lists them)\n");
   if (cfg.provider == "chatgpt") term_.styled(ansi::dim, "Using ChatGPT plan · manage usage: https://chatgpt.com/settings/usage\n");

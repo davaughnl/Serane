@@ -216,7 +216,7 @@ void View::turn_end(const std::string& why) {
   running_ = false;
   thought_.clear();
   activity_.clear();
-  if (why != "stopped") notify("SERANE has finished");
+  if (why != "stopped") notify("Serane has finished");
   if (!approval_.empty()) {
     approval_.clear();
     editor_.set(draft_);

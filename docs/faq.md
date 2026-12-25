@@ -1,8 +1,8 @@
 # FAQ and troubleshooting
 
-Install SERANE with `brew install davaughnl/tap/serane`, the install script,
-or build it from source, then run `serane -s openai`. SERANE is free and open
-source under Apache-2.0; you pay your model provider, not SERANE.
+Install Serane with `brew install davaughnl/tap/serane`, the install script,
+or build it from source, then run `serane -s openai`. Serane is free and open
+source under Apache-2.0; you pay your model provider, not Serane.
 
 ## Why does `serane` run an old build, or not run at all?
 
@@ -50,11 +50,11 @@ folders such as `node_modules` and files over 50 MB are not saved.
 ## Why aren't my MCP servers running?
 
 Check the MCP configuration for parse errors and confirm the project folder is
-trusted where SERANE asks for trust. Project configuration can choose commands
+trusted where Serane asks for trust. Project configuration can choose commands
 and tools, so it is not run merely because a repository contains it. In a
 session, `/mcp` shows server status; `serane mcp` lists configured tools.
 
-## Does SERANE phone home?
+## Does Serane phone home?
 
 There is no telemetry. Network traffic goes to the model provider you choose,
 Exa when web search is used, configured MCP/ACP services, and the update
@@ -63,7 +63,7 @@ check. See [Privacy](privacy.md) for the data-flow table and opt-outs such as
 
 ## How do updates work?
 
-SERANE checks for a new release at session start, at most once every 6 hours.
+Serane checks for a new release at session start, at most once every 6 hours.
 `/update` installs it; Homebrew installs update with `brew upgrade`. If no
 update is offered, check that `SERANE_UPDATE_CHECK` is not set to `off` and
 that GitHub is reachable.
@@ -78,9 +78,9 @@ State lives under `~/.serane/`, including `keys.json`, `models.json`,
 sessions and undo saves. Set `SERANE_MODELS_FILE` to use a different models
 file. SERANE-specific environment variables use the `SERANE_` prefix.
 
-## How do I use SERANE in an editor?
+## How do I use Serane in an editor?
 
 Run `serane acp` through an ACP client. For Zed, follow
 [Serane in Zed over ACP](acp-zed.md). To drive another installed agent from
-SERANE instead, use `serane -a claude`, `serane -a codex`, or another
+Serane instead, use `serane -a claude`, `serane -a codex`, or another
 configured agent ID.

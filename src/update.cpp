@@ -129,10 +129,10 @@ std::string describe(const UpdateState& s) {
   switch (s.phase) {
     case Phase::None: return "";
     case Phase::Checking: return "looking for a new version…";
-    case Phase::Current: return "SERANE v" SERANE_VERSION " is the latest version";
-    case Phase::Available: return "SERANE v" + s.version + " is available";
-    case Phase::Installing: return "installing SERANE v" + s.version + "…";
-    case Phase::Installed: return "SERANE v" + s.version + " is installed: restart serane to use it";
+    case Phase::Current: return "Serane v" SERANE_VERSION " is the latest version";
+    case Phase::Available: return "Serane v" + s.version + " is available";
+    case Phase::Installing: return "installing Serane v" + s.version + "…";
+    case Phase::Installed: return "Serane v" + s.version + " is installed: restart serane to use it";
     case Phase::Failed: return "couldn't update: " + s.error;
   }
   return "";

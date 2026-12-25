@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Reproducible SERANE proof measurements. No model keys, no external network.
+"""Reproducible Serane proof measurements. No model keys, no external network.
 
 Measures, on this machine only:
-  * stripped binary size + gzip-9 size (SERANE and any installed harness found)
+  * stripped binary size + gzip-9 size (Serane and any installed harness found)
   * --version startup, interleaved, median/p95/min, raw timings kept
-  * SERANE fixed token prefix via a loopback mock Anthropic endpoint
+  * Serane fixed token prefix via a loopback mock Anthropic endpoint
     (core and --tools exec); chars/4 estimate, labeled as an estimate
-  * SERANE repeat files-mode search latency, driven through the mock endpoint
+  * Serane repeat files-mode search latency, driven through the mock endpoint
     as real tool calls in one session (first call reported separately)
 
 Competitors that are not installed are reported as not measured. Nothing here
@@ -317,13 +317,13 @@ def mb(n):
 
 def render(r):
     lines = [
-        "# SERANE proof — measured results",
+        "# Serane proof — measured results",
         "",
         f"Measured {r['measured_at_utc']} on {r['platform']['system']} "
         f"{r['platform']['machine']} (kernel {r['platform']['release']}), "
         f"repo commit `{r['repo_commit'][:12]}`, "
         f"{r['repo_tracked_files']} tracked files. "
-        f"SERANE build config: {r.get('serane_build_config', {})}. "
+        f"Serane build config: {r.get('serane_build_config', {})}. "
         "Regenerate with `python3 benchmarks/proof/proof.py`; "
         "raw timings in `results.json`.",
         "",
@@ -343,7 +343,7 @@ def render(r):
                   + ". Any numbers for them elsewhere are labeled claims, "
                   "not measurements from this run."]
     p = r["serane_token_prefix"]
-    lines += ["", "## SERANE fixed token prefix (mock Anthropic capture)",
+    lines += ["", "## Serane fixed token prefix (mock Anthropic capture)",
               "", "| Mode | System chars | Tools chars | Tools | "
               "Prefix est. tokens (chars/4) |", "|---|---:|---:|---|---:|"]
     for mode, v in p.items():
@@ -354,7 +354,7 @@ def render(r):
                          f"~{v['prefix_tokens_est_chars_div_4']:,} |")
     s = r["serane_search"]
     if s:
-        lines += ["", "## SERANE repeat search",
+        lines += ["", "## Serane repeat search",
                   "", f"Files-mode search (`glob: src/*.cpp`) in this repo, "
                   f"{s['searches']} searches in one session via mock tool "
                   f"calls: first {s['first_ms']:.2f} ms, repeat median "

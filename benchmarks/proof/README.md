@@ -1,4 +1,4 @@
-# SERANE proof package
+# Serane proof package
 
 Reproducible measurements that need **no model API keys and no external
 network**. Everything here is measured on the machine that ran the script;
@@ -22,7 +22,7 @@ Outputs, written next to the script:
 
 - **Binary size.** On-disk bytes of the binary as found; stripped size from
   `strip` on a copy (originals are never modified); gzip-9 of the stripped
-  copy, `mtime=0`. SERANE's build here is the Linux x86-64 Release build in
+  copy, `mtime=0`. Serane's build here is the Linux x86-64 Release build in
   `build/` — dynamically linked, text UI unless pixel deps were present at
   configure time. Packaged macOS/static figures are different builds and are
   labeled separately wherever they appear.
@@ -30,7 +30,7 @@ Outputs, written next to the script:
   order, one warm-up run discarded. Median and p95 reported; raw timings in
   `results.json`. This VM is noisy — medians are the useful figure, tails
   spike under contention. `--version` is process startup, not ready-to-type.
-- **Token prefix.** SERANE is pointed at a loopback mock Anthropic endpoint
+- **Token prefix.** Serane is pointed at a loopback mock Anthropic endpoint
   (`ANTHROPIC_BASE_URL`, placeholder key, zero external requests) and the
   real first request body is captured: system-prompt chars + tool-definition
   JSON chars, divided by 4. That is an **estimate**, not a tokenizer count.

@@ -29,7 +29,7 @@ function useStars() {
 export function StarButton() {
   const stars = useStars();
   return <a className="star-button" href={`https://github.com/${repo}`} target="_blank" rel="noreferrer"
-    aria-label={stars === null ? "Star SERANE on GitHub" : `Star SERANE on GitHub, ${stars} stars`}>
+    aria-label={stars === null ? "Star Serane on GitHub" : `Star Serane on GitHub, ${stars} stars`}>
     <Icon name="github"/><Icon name="star"/><span>{stars === null ? "Star" : compact.format(stars)}</span></a>;
 }
 

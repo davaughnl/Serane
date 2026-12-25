@@ -156,7 +156,7 @@ include(cmake/quickjs.cmake)
 
 include(cmake/axtui.cmake)
 if(SERANE_HAS_PIXEL_UI)
-  # The pixel interface: the view, the SERANE wordmark, and the bridge to a session.
+  # The pixel interface: the view, the Serane wordmark, and the bridge to a session.
   add_library(seraneui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/view_update.cpp src/ui/view_dialog.cpp src/ui/view_live.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
     src/ui/view_panels.cpp src/ui/panel.cpp src/ui/sidebar.cpp src/ui/changes.cpp src/ui/bridge_panels.cpp src/ui/tilde_screen.cpp)
   target_link_libraries(seraneui PUBLIC axcore axtui)

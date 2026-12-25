@@ -386,7 +386,7 @@ int run_acp_agent(Config base, const std::string& provider_id, const std::string
                                          {"promptCapabilities",
                                           Value(Object{{"image", false}, {"audio", false}, {"embeddedContext", true}})},
                                          {"mcpCapabilities", Value(Object{{"http", true}, {"sse", false}})}})},
-                           {"agentInfo", Value(Object{{"name", "serane"}, {"title", "SERANE"}, {"version", SERANE_VERSION}})},
+                           {"agentInfo", Value(Object{{"name", "serane"}, {"title", "Serane"}, {"version", SERANE_VERSION}})},
                            {"authMethods", Value(auth_methods(params, provider_id))},
                        }));
     } else if (method == "authenticate") {

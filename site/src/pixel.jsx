@@ -5,7 +5,7 @@ export const palette = {
   violet: "#8b6cff", cyan: "#2fb9ff", pearl: "#f2f5ff"
 };
 
-// SERANE, one block between letters (copied from src/ui/logo.cpp).
+// Serane, one block between letters (copied from src/ui/logo.cpp).
 const mark = [
   ".###.####.###...##..#..#.####",
   "#....#....#..#.#..#.##.#.#...",
@@ -20,7 +20,7 @@ function cells(draw) {
   return mark.flatMap((row, y) => [...row].flatMap((c, x) => c === "#" ? [draw(x, y)] : []));
 }
 
-export function PixelMark({ color = palette.pearl, className = "", label = "SERANE" }) {
+export function PixelMark({ color = palette.pearl, className = "", label = "Serane" }) {
   return <svg className={`pixel-mark ${className}`} viewBox={`0 0 ${mark[0].length} ${mark.length}`} role="img" aria-label={label} shapeRendering="crispEdges">
     <path fill={color} d={cells((x, y) => `M${x} ${y}h1v1h-1z`).join("")}/>
   </svg>;

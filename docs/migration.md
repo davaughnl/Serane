@@ -1,6 +1,6 @@
-# Migrating to SERANE
+# Migrating to Serane
 
-Install SERANE with `brew install davaughnl/tap/serane`, the install script,
+Install Serane with `brew install davaughnl/tap/serane`, the install script,
 or build it from source. It is free and open source under Apache-2.0, and you
 bring your own provider key or plan.
 
@@ -18,7 +18,7 @@ small edit and `/undo`.
 
 ## Command mapping
 
-| Habit from another agent | SERANE |
+| Habit from another agent | Serane |
 |---|---|
 | Start an interactive session | `serane` |
 | Run one task | `serane "Explain the tests"` |
@@ -26,12 +26,12 @@ small edit and `/undo`.
 | Choose provider and model | `serane -s openai -m <model>` |
 | List a provider's models | `serane models -s openai` |
 | Drive another installed agent | `serane -a claude` or `serane -a codex` |
-| Run SERANE as an editor agent | `serane acp` |
+| Run Serane as an editor agent | `serane acp` |
 | Undo the last turn's file changes | `/undo` in a session, or `serane undo` |
 | Browse or resume conversations | `/history`, `/resume` |
 | Change approvals | `/approvals`, or `--approvals ask\|read\|auto` |
 
-Provider selection is **`-s`, not `-p`**. SERANE rejects `-p` as an unknown
+Provider selection is **`-s`, not `-p`**. Serane rejects `-p` as an unknown
 option; do not carry over a `-p` provider habit from another CLI. The long
 form is `--provider`. The separate `-a` flag selects another ACP agent.
 
@@ -45,7 +45,7 @@ serane --approvals ask "How do I run the tests?"
 
 ## Config and environment
 
-| Purpose | SERANE location |
+| Purpose | Serane location |
 |---|---|
 | State and saved settings | `~/.serane/` |
 | Saved provider keys | `~/.serane/keys.json` |
@@ -69,7 +69,7 @@ are covered in the [FAQ](faq.md). For editors, see
 - **Approvals are not a sandbox.** Choose `ask` while learning a codebase.
   `-y`/`yolo` runs tools without approval prompts; use it only in an
   appropriately isolated environment.
-- **Undo is file-focused.** SERANE snapshots project files around changes,
+- **Undo is file-focused.** Serane snapshots project files around changes,
   but cannot undo pushes, deployments, or other outside effects.
 - **Tools load lazily by default.** Core tools are sent every request;
   less-used tools are described on demand, keeping the fixed prefix near

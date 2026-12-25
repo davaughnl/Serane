@@ -6,7 +6,7 @@
 namespace ax::ui::logo {
 
 namespace {
-// SERANE, one block between letters.
+// Serane, one block between letters.
 const char* const kMark[kRows] = {
     ".###.####.###...##..#..#.####",
     "#....#....#..#.#..#.##.#.#...",

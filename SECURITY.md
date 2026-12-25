@@ -1,6 +1,6 @@
 # Security policy
 
-SERANE is a coding agent that runs on your machine, sends requests to the
+Serane is a coding agent that runs on your machine, sends requests to the
 model provider you choose, and can run commands and edit files with your
 approval. This page says what to expect and how to report a problem.
 [docs/privacy.md](docs/privacy.md) has the full data-flow table.
@@ -14,7 +14,7 @@ Please report security issues privately, not in a public issue:
 - If that is not available, contact the repository owner through GitHub
   and ask for a private channel before sharing details.
 
-Include what you found, how to reproduce it, and the SERANE version
+Include what you found, how to reproduce it, and the Serane version
 (`serane --version`). Please do not include real API keys, tokens, or
 private code in a report. We will acknowledge reports and fix confirmed
 issues in a new release; there is no bug bounty at this time.
@@ -26,7 +26,7 @@ release; older releases are not patched.
 
 ## What leaves your machine
 
-SERANE has no servers of its own and sends no telemetry or analytics.
+Serane has no servers of its own and sends no telemetry or analytics.
 Network traffic goes only to services you configure or invoke:
 
 - **Your model provider.** Your prompts, the conversation history, and
@@ -37,7 +37,7 @@ Network traffic goes only to services you configure or invoke:
 - **Exa (web search).** `web_search` and `web_fetch` send the search
   queries and the addresses being read to Exa, not your files. Turn
   them off with `--no-web` or `SERANE_WEB=off`.
-- **Update check.** At most every 6 hours, SERANE asks GitHub for the
+- **Update check.** At most every 6 hours, Serane asks GitHub for the
   latest release version. No code, prompts, or usage data are sent.
   Turn it off with `SERANE_UPDATE_CHECK=off`.
 - **Downloads you trigger.** The SSH helper binary and the browser
@@ -64,7 +64,7 @@ Network traffic goes only to services you configure or invoke:
   including secrets. Use `--no-save` to keep a conversation off disk.
 - Undo snapshots live in `~/.serane/undo`. They include ignored files
   such as `.env`, so they hold another copy of any secrets in them.
-  They are not encrypted. Delete that folder while SERANE is not
+  They are not encrypted. Delete that folder while Serane is not
   running, or use `--no-undo` to save nothing.
 - Token counts per request are logged locally to
   `~/.serane/usage.jsonl`; `SERANE_USAGE_LOG=off` turns that off.

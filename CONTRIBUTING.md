@@ -1,6 +1,6 @@
-# Contributing to SERANE
+# Contributing to Serane
 
-SERANE is a tiny, fast, token-efficient coding agent for your terminal,
+Serane is a tiny, fast, token-efficient coding agent for your terminal,
 written in C++20. Contributions are welcome.
 
 ## Build and test
@@ -26,13 +26,13 @@ opening a pull request. Smoke-check the result:
 
 - Use extendable and scalable architecture.
 - Ask before keeping backward compatibility; it is mostly not needed.
-  SERANE prefers clean breaks over legacy aliases.
+  Serane prefers clean breaks over legacy aliases.
 - No new file should be larger than 700 lines. Files older than
   `AGENTS.md` are exceptions.
 - Stay small and fast: no new dependencies or bloat without a clear
   win, and no features removed to make a change easier.
-- Brand is **SERANE** in headings and UI, **Serane** in prose, and the
-  command is lowercase `serane`. Provider selection is `-s` (long form
+- Brand is **Serane** in headings, UI, and prose, and the command is
+  lowercase `serane`. Provider selection is `-s` (long form
   `--provider`). Configuration lives in `~/.serane` and environment
   variables use the `SERANE_` prefix.
 

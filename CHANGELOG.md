@@ -1,10 +1,10 @@
 # Changelog
 
-All notable changes to SERANE are recorded here.
+All notable changes to Serane are recorded here.
 
 ## Unreleased
 
-- SERANE identity: clean horizon/orbit pixel interface with the SERANE
+- Serane identity: clean horizon/orbit pixel interface with the Serane
   wordmark, matching site hero and README screenshot.
 - Command is `serane`; provider selection is `-s` / `--provider`
   (for example `serane -s openai`). The old `-p` provider flag is gone.

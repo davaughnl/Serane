@@ -16,8 +16,8 @@ export function Hero() {
       </div>
     </div>
     <figure className="hero-shot">
-      <img src="/serane-window.png" alt="SERANE pixel interface with conversations, the horizon splash, a file mention menu, and a changes panel" width="2420" height="1442" loading="eager"/>
-      <figcaption>Real SERANE interface, rendered from the shipped UI code.</figcaption>
+      <img src="/serane-window.png" alt="Serane pixel interface with conversations, the horizon splash, a file mention menu, and a changes panel" width="2420" height="1442" loading="eager"/>
+      <figcaption>Real Serane interface, rendered from the shipped UI code.</figcaption>
     </figure>
   </section>;
 }

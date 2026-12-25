@@ -1,4 +1,4 @@
-// SERANE's still-horizon look: deep indigo ink, lots of negative space, a thin aurora gradient
+// Serane's still-horizon look: deep indigo ink, lots of negative space, a thin aurora gradient
 // (teal, cyan, violet, coral), dotted orbits and pearl. The splash, the working indicator and the
 // meter are drawn from here, so the look can change in one place.
 #pragma once
@@ -22,7 +22,7 @@ axtui::Color brand(const axtui::Theme& t);
 // One square block with its corner on a whole pixel, and a hairline gap to its neighbours when there's room.
 void block(axtui::Canvas& c, float x, float y, float size, axtui::Color color);
 
-// The empty screen, SERANE's still horizon: the wordmark rises in over a thin aurora line, ringed by
+// The empty screen, Serane's still horizon: the wordmark rises in over a thin aurora line, ringed by
 // dotted orbits and sparse stars, with lots of negative space. `age` is seconds since it first showed.
 // Returns whether it's still settling.
 bool splash(axtui::Canvas& c, axtui::Rect r, const axtui::Theme& t, float age, float mouse_x, float mouse_y);

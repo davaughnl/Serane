@@ -85,8 +85,8 @@ DoctorCheck update_check(bool online) {
     if (latest.empty())
       return {"update", "info", "couldn't check for a new version" + (error.empty() ? "" : ": " + visible(error)), ""};
     if (newer(latest, SERANE_VERSION))
-      return {"update", "warn", "SERANE v" + latest + " is available", "run /update in a session, or brew upgrade serane"};
-    return {"update", "ok", "SERANE v" SERANE_VERSION " is the latest version", ""};
+      return {"update", "warn", "Serane v" + latest + " is available", "run /update in a session, or brew upgrade serane"};
+    return {"update", "ok", "Serane v" SERANE_VERSION " is the latest version", ""};
   }
   // Offline: only what the last check remembered. Never claim "latest" from a cache or a failure.
   std::ifstream in(expand_home("~/.serane/update.json"));
@@ -95,7 +95,7 @@ DoctorCheck update_check(bool online) {
   json::Value v;
   const std::string latest = json::try_parse(ss.str(), v) ? release_version(v["latest"].as_str()) : "";
   if (newer(latest, SERANE_VERSION))
-    return {"update", "warn", "SERANE v" + latest + " is available (from the last check)",
+    return {"update", "warn", "Serane v" + latest + " is available (from the last check)",
             "run /update in a session, or brew upgrade serane"};
   if (!latest.empty())
     return {"update", "info", "the last check found v" + latest + "; run serane doctor --online to check again", ""};
@@ -232,7 +232,7 @@ std::vector<DoctorCheck> doctor_checks(const DoctorOptions& options) {
   std::error_code ec;
   const std::string cwd = fs::current_path(ec).string();
   return {install_check(),
-          {"version", "info", "SERANE " SERANE_VERSION, ""},
+          {"version", "info", "Serane " SERANE_VERSION, ""},
           update_check(options.online),
           providers_check(),
           models_check(),
@@ -293,7 +293,7 @@ int run_doctor(const std::vector<std::string>& args) {
   auto paint = [&](const char* code, const std::string& s) {
     return color ? std::string(code) + s + "\x1b[0m" : s;
   };
-  std::printf("%s\n", paint("\x1b[1m", "SERANE doctor · " SERANE_VERSION).c_str());
+  std::printf("%s\n", paint("\x1b[1m", "Serane doctor · " SERANE_VERSION).c_str());
   if (color) std::printf("%s\n", paint("\x1b[36m", "────────────────────────────────────────").c_str());
   size_t widest = 0;
   for (const auto& c : checks) widest = std::max(widest, c.id.size());

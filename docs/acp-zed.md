@@ -1,7 +1,7 @@
 # Serane in Zed over ACP
 
-SERANE can run as an Agent Client Protocol (ACP) agent with `serane acp`.
-Zed can launch it as a custom external agent. Install SERANE first
+Serane can run as an Agent Client Protocol (ACP) agent with `serane acp`.
+Zed can launch it as a custom external agent. Install Serane first
 (`brew install davaughnl/tap/serane`), then connect a provider.
 
 ## 1. Verify the binary and provider
@@ -16,7 +16,7 @@ serane
 
 In the terminal session, run `/login` and `/model` so a provider is ready.
 Do not copy provider secrets into Zed settings merely to make ACP start;
-SERANE reads its saved configuration from `~/.serane/` and supported
+Serane reads its saved configuration from `~/.serane/` and supported
 environment variables.
 
 ## 2. Add the Zed agent server
@@ -29,7 +29,7 @@ the PATH Zed inherits:
 ```json
 {
   "agent_servers": {
-    "SERANE": {
+    "Serane": {
       "command": "/absolute/path/to/serane",
       "args": ["acp"],
       "env": {}
@@ -38,8 +38,8 @@ the PATH Zed inherits:
 }
 ```
 
-Save the file, open Zed's Agent Panel, and choose **SERANE** for a new
-thread. SERANE exposes approval modes `ask`, `auto`, and `yolo`, with model
+Save the file, open Zed's Agent Panel, and choose **Serane** for a new
+thread. Serane exposes approval modes `ask`, `auto`, and `yolo`, with model
 and effort as ACP config options.
 
 At startup, `serane acp` loads your login shell environment so tools such as
@@ -49,7 +49,7 @@ settings are not taken from the shell.
 
 ## Troubleshooting
 
-- **Zed cannot start SERANE:** replace `command` with the absolute path from
+- **Zed cannot start Serane:** replace `command` with the absolute path from
   `command -v serane`. Desktop-launched editors often inherit a smaller PATH
   than an interactive shell.
 - **No model is available:** run `serane` in a terminal, complete `/login`,

@@ -16,7 +16,7 @@ function gradient(ctx, x0, x1) {
   return g;
 }
 
-// SERANE's still horizon: sparse stars, dotted orbit rings and a thin aurora line,
+// Serane's still horizon: sparse stars, dotted orbit rings and a thin aurora line,
 // with lots of negative space around the headline.
 export function draw(ctx, { width, height }, time) {
   ctx.clearRect(0, 0, width, height);

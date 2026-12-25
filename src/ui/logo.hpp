@@ -1,4 +1,4 @@
-// The SERANE wordmark, as a grid of square blocks.
+// The Serane wordmark, as a grid of square blocks.
 #pragma once
 #include "axtui/canvas.hpp"
 

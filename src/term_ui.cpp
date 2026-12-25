@@ -341,7 +341,7 @@ Frontend::Approval TerminalFrontend::approve(const std::string&, const std::stri
   std::string scope = always_label(name, input, "");
   if (!about.empty()) t_.styled(ansi::dim, "  " + visible(about) + "\n");
   t_.diff(approval_details(name, input, ""));
-  notify("SERANE needs your approval");
+  notify("Serane needs your approval");
   discard_pending_input();
   Choices choices{"  allow " + name + "?"};
   choices.items.push_back({"Yes", "", "y", 'y'});
@@ -400,7 +400,7 @@ void TerminalFrontend::turn_end(const TurnStats& s) {
   else if (s.stop_reason == "model_context_window_exceeded")
     t_.styled(ansi::yellow, "[response cut off: the context window is full]\n");
   t_.styled(ansi::dim, "  " + turn_summary(s) + "\n");
-  if (s.stop_reason != "cancelled") notify("SERANE has finished");
+  if (s.stop_reason != "cancelled") notify("Serane has finished");
   if (s.generation_requests) {
     char line[96];
     std::snprintf(line, sizeof line, "  %.1f tok/s mean · %d measured\n",

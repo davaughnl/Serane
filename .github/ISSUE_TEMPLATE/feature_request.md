@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an improvement for SERANE
+about: Suggest an improvement for Serane
 title: ""
 labels: enhancement
 assignees: ""
@@ -8,11 +8,11 @@ assignees: ""
 
 ## Problem
 
-<!-- What are you trying to do, and where does SERANE fall short today? -->
+<!-- What are you trying to do, and where does Serane fall short today? -->
 
 ## Proposed solution
 
-<!-- What should SERANE do instead? Include example commands if relevant,
+<!-- What should Serane do instead? Include example commands if relevant,
      for example `serane -s openai`. -->
 
 ## Alternatives considered
@@ -21,6 +21,6 @@ assignees: ""
 
 ## Size and speed
 
-<!-- SERANE stays tiny and fast. If your idea adds dependencies, binary
+<!-- Serane stays tiny and fast. If your idea adds dependencies, binary
      size, startup time, or token overhead, say how much and why it is
      worth it. -->

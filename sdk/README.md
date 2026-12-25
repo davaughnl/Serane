@@ -1,4 +1,4 @@
-# SERANE for Node.js
+# Serane for Node.js
 
 A Node.js SDK for the [Serane coding agent](https://github.com/davaughnl/Serane). It drives a separately installed `serane` executable over ACP v1 (JSON-RPC over stdio). The SDK is ESM, requires Node.js 20 or later, and has no runtime dependencies or native addon.
 
@@ -10,8 +10,8 @@ the SDK as shown under [Development](#development) and depend on the local
 
 Build and configure the [Serane CLI](https://github.com/davaughnl/Serane#quick-start) separately and make sure `serane` is on your `PATH`. The SDK does not include the executable. Configure a [model provider](https://github.com/davaughnl/Serane/blob/master/docs/providers.md) before starting a session. TypeScript consumers also need `@types/node`.
 
-SERANE is free and open source under the Apache License, Version 2.0. Bring your own provider API key or plan; you
-pay that provider for model use, not SERANE.
+Serane is free and open source under the Apache License, Version 2.0. Bring your own provider API key or plan; you
+pay that provider for model use, not Serane.
 
 ## Use
 
@@ -84,4 +84,4 @@ See [typed API](https://github.com/davaughnl/Serane/blob/master/sdk/src/index.ts
 
 ## License
 
-Copyright 2026 Govijr and Pikachu contributors; SERANE modifications copyright 2026 davaughnl. Licensed under the Apache License, Version 2.0.
+Copyright 2026 Govijr and Pikachu contributors; Serane modifications copyright 2026 davaughnl. Licensed under the Apache License, Version 2.0.
