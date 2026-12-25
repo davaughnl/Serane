@@ -14,7 +14,7 @@ def pid(i):
     except OSError: return 0
 def alive(i):
     if not pid(i): return False
-    return bool(subprocess.run(["/bin/ps", "-o", "stat=", "-s", str(pid(i))], capture_output=True, text=True).stdout.strip(" \nZ+"))
+    return bool(subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid(i))], capture_output=True, text=True).stdout.strip(" \nZ+"))
 if args[0] == "split":
     if os.path.exists(d + "/broken"): sys.exit("no such block")
     i = "pane-%d" % (1 + len([f for f in os.listdir(d) if f.endswith(".pid")]))
@@ -54,7 +54,7 @@ class Rex:
 
     def alive(self, n):
         pid = (self.dir / f"pane-{n}.pid").read_text()
-        return bool(subprocess.run(["/bin/ps", "-o", "stat=", "-s", pid], capture_output=True, text=True).stdout.strip(" \nZ+"))
+        return bool(subprocess.run(["/bin/ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip(" \nZ+"))
 
 
 def session(tmp, plain):
