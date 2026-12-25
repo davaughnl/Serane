@@ -2,7 +2,7 @@
 
 <img src="docs/assets/logo-readme.png" alt="serane" width="300">
 
-**A 1.08 MB coding agent for your terminal.**
+**A small native coding agent for your terminal.**
 
 Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
