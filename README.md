@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.png">
-  <img src="docs/assets/logo.png" alt="serane" width="260" height="44">
-</picture>
+<img src="docs/assets/logo-readme.png" alt="serane" width="300">
 
 **A 1.08 MB coding agent for your terminal.**
 
@@ -13,7 +10,9 @@ Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
 </div>
 
-![Serane pixel interface with conversations, the horizon splash, a file mention menu, and a changes panel](docs/assets/serane-window.png)
+![Serane pixel interface with conversations, the splash, a file mention menu, and a changes panel](docs/assets/serane-window.png)
+
+<sub>The actual Serane interface, rendered from the shipped UI code with scripted session data.</sub>
 
 ```sh
 brew install davaughnl/tap/serane

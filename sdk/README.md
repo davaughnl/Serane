@@ -1,7 +1,4 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/logo-dark.png">
-  <img src="../docs/assets/logo.png" alt="serane" width="180" height="30">
-</picture>
+<img src="../docs/assets/logo-readme.png" alt="serane" width="220">
 
 # Serane for Node.js
 
