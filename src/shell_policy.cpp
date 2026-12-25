@@ -375,7 +375,12 @@ bool git_repo_is_harmless(const std::string& cwd) {
   if (!in_repo) return true;
   // Submodules have their own config, which status and diff would use.
   r = run_process({"git", "ls-files", "--format=%(objectmode)", "--", ":/"}, cwd, 5000, nullptr, env);
-  return r.spawn_error.empty() && r.code == 0 && !r.dropped && r.output.find("160000") == std::string::npos;
+  if (r.spawn_error.empty() && r.code == 0) return !r.dropped && r.output.find("160000") == std::string::npos;
+  // git before 2.38 (Ubuntu 22.04 ships 2.34) has no --format: look for the mode that starts each --stage entry.
+  r = run_process({"git", "ls-files", "--stage", "-z", "--", ":/"}, cwd, 5000, nullptr, env);
+  const std::string later = std::string(1, '\0') + "160000 ";
+  return r.spawn_error.empty() && r.code == 0 && !r.dropped && r.output.rfind("160000 ", 0) != 0 &&
+         r.output.find(later) == std::string::npos;
 }
 
 }  // namespace
