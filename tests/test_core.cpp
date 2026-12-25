@@ -925,7 +925,7 @@ static void test_safe_writes() {
 #ifdef __APPLE__
   sh(dir, "xattr -w ax.test kept f.txt");
   CHECK(write_all(f, "attrs\n", error));
-  ProcResult attr = run_process({"xattr", "-s", "ax.test", f}, dir, 5000);
+  ProcResult attr = run_process({"xattr", "-p", "ax.test", f}, dir, 5000);
   CHECK(attr.output.find("kept") != std::string::npos);
 #endif
   if (geteuid() != 0) {
