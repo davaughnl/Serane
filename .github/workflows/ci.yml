@@ -27,7 +27,7 @@ jobs:
           # Pixel interface included: AXTUI is fetched at the commit pinned in cmake/axtui.cmake.
           - name: macOS
             os: macos-15
-          # Text interface only.
+          # Pixel interface included via the portable FreeType backend.
           - name: Linux
             os: ubuntu-24.04
     steps:
@@ -35,7 +35,7 @@ jobs:
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev ninja-build
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev ninja-build libfreetype-dev libharfbuzz-dev libfontconfig1-dev zlib1g-dev
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'

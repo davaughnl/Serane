@@ -1,12 +1,29 @@
 # The pixel interface uses AXTUI (https://github.com/govijr/TUITron), a C++ library that draws terminal apps with
 # the kitty graphics protocol. A checkout next to this repository or at SERANE_AXTUI_DIR is used if there is one;
-# otherwise a pinned commit is fetched. Off macOS (its only font backend here is Core Text), or with
-# -DSERANE_PIXEL_UI=OFF, serane builds with the text interface alone.
+# otherwise a pinned commit is fetched. On macOS it uses Core Text/ImageIO; on Linux the portable
+# FreeType/HarfBuzz/Fontconfig + stb backend, when those libraries are present.
+# SERANE_PIXEL_UI: AUTO (default; build it when the platform deps are there, text interface otherwise),
+# ON (require it; configure fails without the deps), OFF (text interface alone).
 set(SERANE_AXTUI_DIR "${CMAKE_SOURCE_DIR}/../AXTUI" CACHE PATH "AXTUI's source folder")
-option(SERANE_PIXEL_UI "Build the pixel interface (needs AXTUI and macOS)" ON)
+set(SERANE_PIXEL_UI "AUTO" CACHE STRING "Pixel interface: AUTO, ON or OFF")
+set_property(CACHE SERANE_PIXEL_UI PROPERTY STRINGS AUTO ON OFF)
 option(SERANE_FETCH_AXTUI "Fetch AXTUI when SERANE_AXTUI_DIR has no checkout" ON)
+string(TOUPPER "${SERANE_PIXEL_UI}" SERANE_PIXEL_UI_MODE)
+if(NOT SERANE_PIXEL_UI_MODE MATCHES "^(AUTO|ON|OFF|TRUE|FALSE|YES|NO|1|0)$")
+  message(FATAL_ERROR "SERANE_PIXEL_UI must be AUTO, ON or OFF (got '${SERANE_PIXEL_UI}')")
+endif()
+if(SERANE_PIXEL_UI_MODE MATCHES "^(TRUE|YES|1)$")
+  set(SERANE_PIXEL_UI_MODE ON)
+elseif(SERANE_PIXEL_UI_MODE MATCHES "^(FALSE|NO|0)$")
+  set(SERANE_PIXEL_UI_MODE OFF)
+endif()
 
-if(SERANE_PIXEL_UI AND APPLE AND SERANE_FETCH_AXTUI
+set(SERANE_PIXEL_PLATFORM OFF)
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(SERANE_PIXEL_PLATFORM ON)
+endif()
+
+if(NOT SERANE_PIXEL_UI_MODE STREQUAL "OFF" AND SERANE_PIXEL_PLATFORM AND SERANE_FETCH_AXTUI
    AND NOT EXISTS "${SERANE_AXTUI_DIR}/lib/include/axtui/axtui.hpp")
   include(FetchContent)
   FetchContent_Declare(axtui_src
@@ -19,22 +36,77 @@ if(SERANE_PIXEL_UI AND APPLE AND SERANE_FETCH_AXTUI
 endif()
 
 set(SERANE_HAS_PIXEL_UI OFF)
-if(SERANE_PIXEL_UI AND APPLE AND EXISTS "${SERANE_AXTUI_DIR}/lib/include/axtui/axtui.hpp")
+set(SERANE_PIXEL_MISSING "")
+if(NOT SERANE_PIXEL_UI_MODE STREQUAL "OFF" AND SERANE_PIXEL_PLATFORM
+   AND EXISTS "${SERANE_AXTUI_DIR}/lib/include/axtui/axtui.hpp")
   find_package(ZLIB)
-  if(ZLIB_FOUND)
+  if(NOT ZLIB_FOUND)
+    set(SERANE_PIXEL_MISSING " zlib")
+  elseif(APPLE)
     set(SERANE_HAS_PIXEL_UI ON)
+  else()
+    # Linux portable backend: FreeType for glyphs, HarfBuzz for shaping, Fontconfig for font
+    # lookup, stb_image for decoding. System libraries; stb is one pinned public-domain header.
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(SERANE_FREETYPE QUIET IMPORTED_TARGET freetype2)
+      pkg_check_modules(SERANE_HARFBUZZ QUIET IMPORTED_TARGET harfbuzz)
+      pkg_check_modules(SERANE_FONTCONFIG QUIET IMPORTED_TARGET fontconfig)
+    endif()
+    foreach(dep FREETYPE HARFBUZZ FONTCONFIG)
+      if(NOT SERANE_${dep}_FOUND)
+        string(TOLOWER "${dep}" dep_name)
+        string(APPEND SERANE_PIXEL_MISSING " ${dep_name}")
+      endif()
+    endforeach()
+    if(NOT SERANE_PIXEL_MISSING)
+      set(SERANE_STB_DIR "${CMAKE_BINARY_DIR}/_deps/stb")
+      if(NOT EXISTS "${SERANE_STB_DIR}/stb_image.h")
+        file(DOWNLOAD
+          https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image.h
+          "${SERANE_STB_DIR}/stb_image.h"
+          EXPECTED_HASH SHA256=dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020
+          STATUS SERANE_STB_STATUS)
+        list(GET SERANE_STB_STATUS 0 SERANE_STB_CODE)
+        if(NOT SERANE_STB_CODE EQUAL 0)
+          set(SERANE_PIXEL_MISSING " stb_image.h (download failed)")
+          file(REMOVE "${SERANE_STB_DIR}/stb_image.h")
+        endif()
+      endif()
+    endif()
+    if(NOT SERANE_PIXEL_MISSING)
+      set(SERANE_HAS_PIXEL_UI ON)
+    endif()
   endif()
+elseif(NOT SERANE_PIXEL_UI_MODE STREQUAL "OFF")
+  set(SERANE_PIXEL_MISSING " AXTUI checkout or a supported platform (macOS/Linux)")
+endif()
+
+if(NOT SERANE_HAS_PIXEL_UI AND SERANE_PIXEL_UI_MODE STREQUAL "ON")
+  message(FATAL_ERROR "SERANE_PIXEL_UI=ON but the pixel interface cannot be built: missing${SERANE_PIXEL_MISSING}. "
+    "On Linux install libfreetype-dev libharfbuzz-dev libfontconfig1-dev zlib1g-dev, or use AUTO/OFF.")
 endif()
 
 if(SERANE_HAS_PIXEL_UI)
   file(GLOB AXTUI_SOURCES CONFIGURE_DEPENDS "${SERANE_AXTUI_DIR}/lib/src/*.cpp")
-  # AXTUI also has a portable FreeType/stb backend; on macOS only the Core Text one is built.
-  list(FILTER AXTUI_SOURCES EXCLUDE REGEX "/(ft|face_freetype|font_freetype|image_stb)\\.cpp$")
+  if(APPLE)
+    # On macOS only the Core Text/ImageIO backend is built.
+    list(FILTER AXTUI_SOURCES EXCLUDE REGEX "/(ft|face_freetype|font_freetype|image_stb)\\.cpp$")
+  else()
+    # On Linux only the portable FreeType/stb backend is built.
+    list(FILTER AXTUI_SOURCES EXCLUDE REGEX "/(face_coretext|font_coretext|image_apple)\\.cpp$")
+  endif()
   add_library(axtui STATIC ${AXTUI_SOURCES})
   target_include_directories(axtui SYSTEM PUBLIC "${SERANE_AXTUI_DIR}/lib/include")
-  target_link_libraries(axtui PUBLIC ZLIB::ZLIB
-    "-framework CoreText" "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
+  if(APPLE)
+    target_link_libraries(axtui PUBLIC ZLIB::ZLIB
+      "-framework CoreText" "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
+  else()
+    target_include_directories(axtui SYSTEM PRIVATE "${SERANE_STB_DIR}")
+    target_link_libraries(axtui PUBLIC ZLIB::ZLIB
+      PkgConfig::SERANE_FREETYPE PkgConfig::SERANE_HARFBUZZ PkgConfig::SERANE_FONTCONFIG)
+  endif()
   message(STATUS "serane: pixel interface from ${SERANE_AXTUI_DIR}")
 else()
-  message(STATUS "serane: text interface only (no AXTUI at ${SERANE_AXTUI_DIR}, or not macOS)")
+  message(STATUS "serane: text interface only (pixel UI ${SERANE_PIXEL_UI_MODE}; missing:${SERANE_PIXEL_MISSING})")
 endif()
