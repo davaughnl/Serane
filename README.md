@@ -23,12 +23,12 @@ or plan; you pay that provider for model use, not Serane.
 
 | Verified measurement | Serane |
 |---|---|
-| Binary on disk, stripped (Linux x86-64, dynamically linked text build) | **2.42 MB** |
-| Download, .tar.zst (same dynamically linked text build) | **1.08 MB** |
-| Fixed token prefix | **~1,901 tokens** core, **~1,468** with `--tools exec` |
-| Repeat file search | **1.52 ms** |
+| Download, Linux x86-64 release (static, .tar.zst) | **2.37 MB** |
+| Binary on disk, the same release build, stripped | **5.72 MB** |
+| Fixed token prefix | **~1,893 tokens** core, **~1,460** with `--tools exec` |
+| Repeat file search | **0.99 ms** |
 
-<sub>Size figures are the Linux x86-64 dynamically linked text-only build (system libcurl/libstdc++ not counted), not the static Linux release archive: the published Linux release is static (libcurl/mbedTLS built in, runs on any distribution) and larger; its exact size is whatever the release asset measures. On-disk size is the stripped binary; download is that build packed as .tar.zst. Token prefix is system prompt plus default tool definitions captured through a mock provider endpoint, estimated at four characters per token. Repeat search is the median files-mode search in a 624-file repository after the workspace snapshot is cached. Methods and raw results: [proof package](benchmarks/proof/README.md). Earlier Apple Silicon measurements are labeled separately in [Numbers](#numbers-release-build).</sub>
+<sub>Release sizes are the static, text-only Linux x86-64 build (libcurl and mbedTLS built in, runs on any distribution), built with Zig 0.17.1 as the release workflow does; the download is the whole release archive packed with `zstd -19` (2.76 MB as .tar.gz). Built from source and linked against system libraries, the binary is smaller: see [Numbers](#numbers-release-build). Token prefix is system prompt plus default tool definitions captured through a mock provider endpoint, estimated at four characters per token. Repeat search is the median files-mode search in this repository (about 510 files) after the workspace snapshot is cached. Token and search figures were measured on the same release build with the [proof package](benchmarks/proof/README.md) scripts.</sub>
 
 Serane is a coding agent for your terminal, written in C++20. Use an API key, your ChatGPT plan or a local model, or have it drive Claude Code, Codex and other agents over ACP.
 
@@ -36,11 +36,11 @@ Serane is a coding agent for your terminal, written in C++20. Use an API key, yo
 
 - **Works in your codebase.** Reads, searches, edits, runs commands and reports what changed, with checks after edits.
 - **Keeps you in control.** Approval modes let you choose what runs automatically; snapshots give you undo and restore for project files.
-- **Feels at home in the terminal.** A pixel interface in supported terminals, a text interface everywhere else, and messages you can queue while it works.
+- **Feels at home in the terminal.** A pixel interface in supported terminals (macOS, or Linux built from source), a text interface everywhere else, and messages you can queue while it works.
 - **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
 - **Fixes servers.** `serane ssh user@server "why is nginx down?"` works there for one session, then removes itself. Your keys stay on your computer.
 - **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Serane itself as an ACP agent.
-- **Stays small.** The stripped dynamically linked Linux x86-64 text binary is 2.42 MB on disk (1.08 MB packed as .tar.zst); the static Linux release is larger because libcurl/mbedTLS are built in, with a ~1,901-token fixed prefix (~1,468 in exec mode). See [numbers](#numbers-release-build) for methods and separately labeled Apple Silicon figures.
+- **Stays small.** The static Linux x86-64 release is a 2.37 MB download (.tar.zst) and 5.72 MB on disk, with a ~1,893-token fixed prefix (~1,460 in exec mode). See [numbers](#numbers-release-build) for every build and how it was measured.
 
 ## Quick start
 
@@ -317,7 +317,8 @@ turns that off.
 
 ### The pixel interface
 
-On macOS and Linux, in Rex, Ghostty, kitty and WezTerm, `serane` draws its interface with pixels, using the
+On macOS, and on Linux when built from source with the pixel libraries (see [Build](#build); the Linux release is text-only),
+in Rex, Ghostty, kitty and WezTerm, `serane` draws its interface with pixels, using the
 [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) and the AXTUI library: the Serane wordmark
 in dots, the conversation with collapsible tool calls and diffs, approvals, and a context meter. Elsewhere, and with
 `--plain` or `SERANE_UI=plain`, it's the text interface below. `SERANE_UI=pixel` tries the pixel one in any terminal, and
@@ -460,7 +461,7 @@ patch, every file it names must be one). Files outside it
   `~/.cargo/registry/src`, `~/.rustup/toolchains` and `~/go/pkg/mod` doesn't, except for such files. Commands aren't sandboxed:
   a recursive search can still show a secret file it wasn't given by name.
 - Commands, MCP servers and syntax checks don't get the providers' API keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
-  `OPENAI_API_KEY`, `AI_GATEWAY_API_KEY`, `XAI_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `EXA_API_KEY`, and
+  `OPENAI_API_KEY`, `AI_GATEWAY_API_KEY`, `XAI_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `CEREBRAS_API_KEY`, `LYBER_API_KEY`, `EXA_API_KEY`, and
   credential variables named by custom providers). To pass some on, for example for tests that
   need one, name them before starting serane: `SERANE_PASS_KEYS=OPENAI_API_KEY,XAI_API_KEY`. To give one to a single MCP server,
   set it in that server's `env`. Agents run with `serane -a` still get them all. This prevents accidental leaks, but doesn't
@@ -730,9 +731,19 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 
 ## Numbers (release build)
 
-Current verified Linux x86-64 figures for the dynamically linked text-only build: **1.08 MB** packed as .tar.zst, **2.42 MB** stripped on disk. The published Linux release is the static build (libcurl/mbedTLS built in) and is larger; do not read 1.08 MB as the static release download size, a **~1,901-token** fixed prefix in core mode and **~1,468 tokens** with `--tools exec` (mock-endpoint capture, four characters per token), and **1.52 ms** median repeat files-mode search in a 624-file repository. Reproduce them with the [proof package](benchmarks/proof/README.md).
+Linux x86-64, version 1.0.0:
 
-Earlier macOS measurement, kept separate because the platform and build differ: an earlier macOS arm64 binary, with the pixel interface and QuickJS, was **2.5 MB** on disk and a 1.45 MB download. A build from December 24, 2026 (with plugins and `serane ssh`) used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
+| Build | Binary, stripped | Compressed |
+|---|---|---|
+| Release: static, text-only (libcurl and mbedTLS built in) | 5.72 MB | 2.37 MB .tar.zst, 2.76 MB .tar.gz (whole release archive) |
+| From source: pixel interface, system libraries | 2.77 MB | not a download |
+| From source: text-only, system libraries | 2.37 MB | not a download |
+
+System libraries such as libcurl and libstdc++ are not counted in the last two rows. Sizes vary with compiler and library versions.
+
+On the release build, the fixed token prefix is **~1,893 tokens** in core mode and **~1,460** with `--tools exec` (mock-endpoint capture, four characters per token; the working directory path is part of the prompt, so it moves by a few tokens), and the median repeat files-mode search in this repository (about 510 files) is **0.99 ms**. Run the [proof package](benchmarks/proof/README.md) with `--serane <binary>` to reproduce them. Its recorded [results](benchmarks/proof/RESULTS.md) are from an earlier run on a dynamically linked build.
+
+Earlier macOS figures, kept separate because the platform and build differ: a build from December 24, 2026 (with plugins and `serane ssh`) was 2.4 MB on disk (1.43 MB download), used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch.
 
 The [launch benchmark](benchmarks/launch-numbers.md) has the method and the comparison with other agents. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
 
@@ -819,7 +830,7 @@ For containers, cloud sandboxes and CI machines, serane also builds as one stati
 libcurl and mbedTLS are built in from pinned sources, and so is Mozilla's list of root certificates, used when the
 system has none (it uses `$SSL_CERT_FILE`, `$SSL_CERT_DIR` or the distribution's bundle when there is one). It runs on
 any Linux of that architecture, a bare `busybox` or `scratch` image included. Building it needs [Zig](https://ziglang.org/download)
-and CMake, on macOS or Linux:
+and CMake, on macOS or Linux (the release uses Zig 0.17.1):
 
 ```
 scripts/build-static-linux.sh            # dist/serane-<version>-linux-{x86_64,aarch64}.tar.gz
