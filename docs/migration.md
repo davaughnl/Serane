@@ -29,7 +29,7 @@ small edit and `/undo`.
 | Run Serane as an editor agent | `serane acp` |
 | Undo the last turn's file changes | `/undo` in a session, or `serane undo` |
 | Browse or resume conversations | `/history`, `/resume` |
-| Change approvals | `/approvals`, or `--approvals ask\|read\|auto\|sudo` |
+| Change approvals | `/approvals`, or `--approvals ask\|read\|auto` |
 
 Provider selection is **`-s`, not `-p`**. Serane rejects `-p` as an unknown
 option; do not carry over a `-p` provider habit from another CLI. The long
@@ -73,7 +73,7 @@ are covered in the [FAQ](faq.md). For editors, see
   but cannot undo pushes, deployments, or other outside effects.
 - **Tools load lazily by default.** Core tools are sent every request;
   less-used tools are described on demand, keeping the fixed prefix near
-  1,901 estimated tokens in the default configuration.
+  1,893 estimated tokens in the default configuration.
 - **Team mode is opt-in.** Use `/team` or `--team`; teammates can use a
   connected provider or another installed ACP agent.
 - **Windows uses WSL2.** There is no native Windows build; build and run the
