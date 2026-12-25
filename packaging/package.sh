@@ -1,5 +1,6 @@
 #!/bin/sh
-# Packs a release build into serane-<os>-<arch>.tar.gz, the archive install.sh and the Homebrew formula download.
+# Packs a release build into serane-<os>-<arch>.tar.zst (the headline download, which install.sh prefers when a
+# zstd extractor is available) and serane-<os>-<arch>.tar.gz (the fallback install.sh and the Homebrew formula use).
 #
 #   packaging/package.sh <build-dir> <os> <arch> <out-dir>
 #
@@ -36,7 +37,11 @@ if [ "$host_os" = "$os" ] && { [ "$host_arch" = any ] || [ "$host_arch" = "$arch
   $run --version >/dev/null 2>&1 || { echo "the packed serane doesn't run" >&2; exit 1; }
 fi
 
+command -v zstd >/dev/null 2>&1 || { echo "zstd is needed to pack the .tar.zst download" >&2; exit 1; }
 mkdir -p "$out"
-name=serane-$os-$arch.tar.gz
-tar -czf "$out/$name" -C "$stage" serane
-echo "$out/$name"
+name=serane-$os-$arch
+tar -cf "$stage/$name.tar" -C "$stage" serane
+zstd -19 -q -f -o "$out/$name.tar.zst" "$stage/$name.tar"
+gzip -9 -c "$stage/$name.tar" > "$out/$name.tar.gz"
+echo "$out/$name.tar.zst"
+echo "$out/$name.tar.gz"

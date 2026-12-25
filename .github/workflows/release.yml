@@ -33,7 +33,7 @@ jobs:
 
       - name: Install dependencies (Linux)
         if: matrix.os == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zstd
 
       - uses: mlugg/setup-zig@v2
         if: matrix.os == 'linux'
@@ -42,7 +42,7 @@ jobs:
 
       - name: Install dependencies (macOS)
         if: matrix.os == 'macos'
-        run: brew install ninja
+        run: brew install ninja zstd
 
       - name: Build (macOS)
         if: matrix.os == 'macos'
@@ -62,7 +62,7 @@ jobs:
 
       - name: Check the packed binary runs
         run: |
-          tar -xzf release/serane-${{ matrix.os }}-${{ matrix.arch }}.tar.gz -C "$RUNNER_TEMP"
+          zstd -dc release/serane-${{ matrix.os }}-${{ matrix.arch }}.tar.zst | tar -xf - -C "$RUNNER_TEMP"
           if [ "${{ matrix.os }}-${{ matrix.arch }}" = macos-x86_64 ]; then
             arch -x86_64 "$RUNNER_TEMP/serane/bin/serane" --version
           else
@@ -72,7 +72,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: serane-${{ matrix.os }}-${{ matrix.arch }}
-          path: release/*.tar.gz
+          path: release/*.tar.*
           if-no-files-found: error
 
   # Playwright, for browser control: one file for every system, downloaded when it's first used.
@@ -103,7 +103,7 @@ jobs:
 
       - name: Checksums
         working-directory: dist
-        run: sha256sum serane-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum serane-*.tar.gz serane-*.tar.zst > SHA256SUMS && cat SHA256SUMS
 
       - name: Publish the release
         env:

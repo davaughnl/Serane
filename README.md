@@ -2,7 +2,7 @@
 
 # SERANE
 
-**The coding agent that fits in 2.39 MB.**
+**The coding agent that fits in 2.42 MB.**
 
 Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
@@ -21,12 +21,12 @@ or plan; you pay that provider for model use, not SERANE.
 
 | Verified measurement | Serane |
 |---|---|
-| Binary, stripped (Linux x86-64) | **2.39 MB** |
-| Download, gzip-9 (Linux x86-64) | **1.17 MB** |
+| Binary on disk, stripped (Linux x86-64) | **2.42 MB** |
+| Download, .tar.zst (Linux x86-64) | **1.08 MB** |
 | Fixed token prefix | **~1,895 tokens** |
 | Repeat file search | **1.57 ms** |
 
-<sub>Linux x86-64 release build, stripped; download is that binary compressed with gzip -9. Token prefix is system prompt plus default tool definitions captured through a mock provider endpoint, estimated at four characters per token. Repeat search is the median files-mode search in a 615-file repository after the workspace snapshot is cached. Earlier Apple Silicon measurements are labeled separately in [Numbers](#numbers-apple-silicon-release-build).</sub>
+<sub>Linux x86-64 text-only release build; on-disk size is the stripped binary, download is the .tar.zst release archive (a .tar.gz fallback is published alongside it). Token prefix is system prompt plus default tool definitions captured through a mock provider endpoint, estimated at four characters per token. Repeat search is the median files-mode search in a 615-file repository after the workspace snapshot is cached. Earlier Apple Silicon measurements are labeled separately in [Numbers](#numbers-apple-silicon-release-build).</sub>
 
 Serane is a coding agent for your terminal, written in C++20. Use an API key, your ChatGPT plan or a local model, or have it drive Claude Code, Codex and other agents over ACP.
 
@@ -38,7 +38,7 @@ Serane is a coding agent for your terminal, written in C++20. Use an API key, yo
 - **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
 - **Fixes servers.** `serane ssh user@server "why is nginx down?"` works there for one session, then removes itself. Your keys stay on your computer.
 - **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Serane itself as an ACP agent.
-- **Stays small.** The stripped Linux x86-64 binary is 2.39 MB (1.17 MB gzipped), with a ~1,895-token fixed prefix. See [numbers](#numbers-apple-silicon-release-build) for methods and separately labeled Apple Silicon figures.
+- **Stays small.** The stripped Linux x86-64 binary is 2.42 MB on disk, and the .tar.zst download is 1.08 MB, with a ~1,895-token fixed prefix. See [numbers](#numbers-apple-silicon-release-build) for methods and separately labeled Apple Silicon figures.
 
 ## Quick start
 
@@ -734,7 +734,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 
 ## Numbers (Apple Silicon, release build)
 
-Current verified Linux x86-64 figures: **2.39 MB** stripped on disk, **1.17 MB** with gzip -9, a **~1,895-token** fixed prefix (mock-endpoint capture, four characters per token), and **1.57 ms** median repeat files-mode search in a 615-file repository.
+Current verified Linux x86-64 figures: **2.42 MB** stripped on disk, **1.08 MB** as the .tar.zst download, a **~1,895-token** fixed prefix (mock-endpoint capture, four characters per token), and **1.57 ms** median repeat files-mode search in a 615-file repository.
 
 Earlier macOS measurement, kept separate because the platform and build differ: the macOS arm64 binary of 1.0.1, with the pixel interface and QuickJS, was **2.5 MB** on disk and a 1.45 MB download. A build from December 24, 2026 (after 0.2.5, with plugins and `serane ssh`) used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
 

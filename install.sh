@@ -9,6 +9,8 @@
 #   SERANE_INSTALL_DIR       where it's unpacked (default: ~/.local/share/serane)
 #   SERANE_BIN_DIR           where the serane link goes (default: ~/.local/bin)
 #   SERANE_RELEASES          where releases are downloaded from (default: this repository's GitHub releases)
+#   SERANE_INSTALL_FORMAT    zst or gz (default: zst when a zstd extractor is available, else gz; the smaller
+#                            .tar.zst is the headline download, .tar.gz is the fallback every system can open)
 #
 # Nothing outside those two folders is touched, and nothing needs sudo. Your settings and chats in ~/.serane are
 # kept. To uninstall:
@@ -37,7 +39,18 @@ esac
 # A shell running under Rosetta reports x86_64 on an Apple silicon Mac; take the native build there.
 if [ "$os" = macos ] && [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then arch=arm64; fi
 
-file=serane-$os-$arch.tar.gz
+case ${SERANE_INSTALL_FORMAT:-} in
+  zst) format=zst ;;
+  gz) format=gz ;;
+  "")
+    if command -v zstd >/dev/null 2>&1 || tar --help 2>&1 | grep -q -- '--zstd'; then format=zst; else format=gz; fi
+    ;;
+  *) die "SERANE_INSTALL_FORMAT must be zst or gz" ;;
+esac
+if [ "$format" = zst ] && ! command -v zstd >/dev/null 2>&1 && ! tar --help 2>&1 | grep -q -- '--zstd'; then
+  die "no zstd extractor on this machine; rerun with SERANE_INSTALL_FORMAT=gz"
+fi
+file=serane-$os-$arch.tar.$format
 if [ -n "${SERANE_INSTALL_VERSION:-}" ]; then
   base=$releases/download/v${SERANE_INSTALL_VERSION#v}
 else
@@ -49,7 +62,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 say "downloading $file"
-curl -fsSL "$base/$file" -o "$tmp/$file" || die "couldn't download $base/$file"
+if ! curl -fsSL "$base/$file" -o "$tmp/$file"; then
+  # Older releases have no .tar.zst; fall back to the .tar.gz every release carries.
+  [ "$format" = zst ] || die "couldn't download $base/$file"
+  format=gz
+  file=serane-$os-$arch.tar.gz
+  say "downloading $file"
+  curl -fsSL "$base/$file" -o "$tmp/$file" || die "couldn't download $base/$file"
+fi
 curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" || die "couldn't download $base/SHA256SUMS"
 
 want=$(awk -v f="$file" '$2 == f || $2 == "*" f {print $1}' "$tmp/SHA256SUMS")
@@ -61,7 +81,16 @@ else
 fi
 [ "$got" = "$want" ] || die "$file doesn't match its checksum; not installing it"
 
-tar -xzf "$tmp/$file" -C "$tmp"
+if [ "$format" = zst ]; then
+  if command -v zstd >/dev/null 2>&1; then
+    zstd -dc "$tmp/$file" > "$tmp/serane.tar" || die "couldn't unpack $file"
+    tar -xf "$tmp/serane.tar" -C "$tmp"
+  else
+    tar --zstd -xf "$tmp/$file" -C "$tmp"
+  fi
+else
+  tar -xzf "$tmp/$file" -C "$tmp"
+fi
 [ -x "$tmp/serane/bin/serane" ] || die "$file doesn't hold serane/bin/serane"
 if ! version=$("$tmp/serane/bin/serane" --version 2>/dev/null | awk '{print $2}') || [ -z "$version" ]; then
   die "the downloaded serane doesn't run on this machine"
