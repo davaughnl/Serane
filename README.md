@@ -2,7 +2,7 @@
 
 # Serane
 
-**The coding agent that fits in 2.42 MB.**
+**A 1.08 MB download. A 2.42 MB coding agent for your terminal.**
 
 Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
@@ -23,10 +23,10 @@ or plan; you pay that provider for model use, not Serane.
 |---|---|
 | Binary on disk, stripped (Linux x86-64) | **2.42 MB** |
 | Download, .tar.zst (Linux x86-64) | **1.08 MB** |
-| Fixed token prefix | **~1,895 tokens** |
-| Repeat file search | **1.57 ms** |
+| Fixed token prefix | **~1,901 tokens** core, **~1,468** with `--tools exec` |
+| Repeat file search | **1.52 ms** |
 
-<sub>Linux x86-64 text-only release build; on-disk size is the stripped binary, download is the .tar.zst release archive (a .tar.gz fallback is published alongside it). Token prefix is system prompt plus default tool definitions captured through a mock provider endpoint, estimated at four characters per token. Repeat search is the median files-mode search in a 615-file repository after the workspace snapshot is cached. Earlier Apple Silicon measurements are labeled separately in [Numbers](#numbers-apple-silicon-release-build).</sub>
+<sub>Linux x86-64 text-only release build; on-disk size is the stripped binary, download is the .tar.zst release archive (a .tar.gz fallback is published alongside it). Token prefix is system prompt plus default tool definitions captured through a mock provider endpoint, estimated at four characters per token. Repeat search is the median files-mode search in a 624-file repository after the workspace snapshot is cached. Methods and raw results: [proof package](benchmarks/proof/README.md). Earlier Apple Silicon measurements are labeled separately in [Numbers](#numbers-release-build).</sub>
 
 Serane is a coding agent for your terminal, written in C++20. Use an API key, your ChatGPT plan or a local model, or have it drive Claude Code, Codex and other agents over ACP.
 
@@ -38,7 +38,7 @@ Serane is a coding agent for your terminal, written in C++20. Use an API key, yo
 - **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
 - **Fixes servers.** `serane ssh user@server "why is nginx down?"` works there for one session, then removes itself. Your keys stay on your computer.
 - **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Serane itself as an ACP agent.
-- **Stays small.** The stripped Linux x86-64 binary is 2.42 MB on disk, and the .tar.zst download is 1.08 MB, with a ~1,895-token fixed prefix. See [numbers](#numbers-apple-silicon-release-build) for methods and separately labeled Apple Silicon figures.
+- **Stays small.** The stripped Linux x86-64 binary is 2.42 MB on disk, and the .tar.zst download is 1.08 MB, with a ~1,901-token fixed prefix (~1,468 in exec mode). See [numbers](#numbers-release-build) for methods and separately labeled Apple Silicon figures.
 
 ## Quick start
 
@@ -54,7 +54,7 @@ Or with the install script:
 curl -fsSL https://raw.githubusercontent.com/davaughnl/Serane/master/install.sh | sh
 ```
 
-The script installs to `~/.local/share/serane` and `~/.local/bin`, without sudo. The Linux builds are static, so
+The script installs to `~/.local/share/serane` and `~/.local/bin`, without sudo. It prefers the smaller .tar.zst download (1.08 MB on Linux x86-64) when a zstd extractor is available and falls back to .tar.gz, verifying the SHA-256 checksum either way. The Linux builds are static, so
 they run on any distribution.
 
 Or build from source:
@@ -79,19 +79,9 @@ Start a session, and connect a provider in it: sign in with ChatGPT or paste an 
 serane
 ```
 
-Or from the command line:
-
-```sh
-# Sign in with ChatGPT, then start an interactive session
-serane login
-serane -s chatgpt
-
-# Or use an API key for a one-shot task
-export OPENAI_API_KEY="your-api-key"
-serane -s openai "Explain this project and suggest a first improvement"
-```
-
-For other providers and authentication options, see [Providers](#providers).
+Or pick a provider from the command line with `-s` (for example `serane -s anthropic`, `serane -s xai` or
+`serane -s chatgpt` after `serane login`), and add a prompt for a one-shot task. See [Providers](#providers)
+for every provider and authentication option.
 
 ## Explore
 
@@ -325,7 +315,7 @@ turns that off.
 
 ### The pixel interface
 
-In Rex, Ghostty, kitty and WezTerm, `serane` draws its interface with pixels, using the
+On macOS and Linux, in Rex, Ghostty, kitty and WezTerm, `serane` draws its interface with pixels, using the
 [kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) and the AXTUI library: the Serane wordmark
 in dots, the conversation with collapsible tool calls and diffs, approvals, and a context meter. Elsewhere, and with
 `--plain` or `SERANE_UI=plain`, it's the text interface below. `SERANE_UI=pixel` tries the pixel one in any terminal, and
@@ -738,7 +728,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 
 ## Numbers (release build)
 
-Current verified Linux x86-64 figures: **2.42 MB** stripped on disk, **1.08 MB** as the .tar.zst download, a **~1,895-token** fixed prefix (mock-endpoint capture, four characters per token), and **1.57 ms** median repeat files-mode search in a 615-file repository.
+Current verified Linux x86-64 figures: **1.08 MB** as the .tar.zst download (.tar.gz fallback published alongside), **2.42 MB** stripped on disk, a **~1,901-token** fixed prefix in core mode and **~1,468 tokens** with `--tools exec` (mock-endpoint capture, four characters per token), and **1.52 ms** median repeat files-mode search in a 624-file repository. Reproduce them with the [proof package](benchmarks/proof/README.md).
 
 Earlier macOS measurement, kept separate because the platform and build differ: the macOS arm64 binary of 1.0.1, with the pixel interface and QuickJS, was **2.5 MB** on disk and a 1.45 MB download. A build from December 24, 2026 (after 0.2.5, with plugins and `serane ssh`) used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
 
@@ -751,7 +741,8 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | File | What it does |
 |---|---|
 | `src/json.cpp` | JSON parser/serializer, ordered keys (prompt cache stays byte-stable), UTF-8 sanitizing |
-| `src/http.cpp` | libcurl streaming POST on one reused handle (warm TLS), SSE parser |
+| `src/http.cpp` | libcurl streaming POST on one reused handle: warm TLS with session resumption, HTTP/2 where available, gzip/Brotli response compression, SSE parser |
+| `src/doctor.cpp` | `serane doctor`: offline, read-only install/provider/config/terminal checks (`--json`, `--online`, `--strict`) |
 | `src/stream.cpp` | Rebuilds content blocks from SSE events, keeps thinking signatures, strict tool-input parsing |
 | `src/responses.cpp` | The Responses API: converts requests and history (its replies are parsed in `stream.cpp`) |
 | `src/provider.cpp` | The providers, how serane chooses one, and `serane models` |
