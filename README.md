@@ -1,6 +1,6 @@
 <div align="center">
 
-# SERANE
+# Serane
 
 **The coding agent that fits in 2.42 MB.**
 
@@ -10,14 +10,14 @@ Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
 </div>
 
-![SERANE pixel interface with conversations, the horizon splash, a file mention menu, and a changes panel](docs/assets/serane-window.png)
+![Serane pixel interface with conversations, the horizon splash, a file mention menu, and a changes panel](docs/assets/serane-window.png)
 
 ```sh
 brew install davaughnl/tap/serane
 ```
 
-SERANE is free and open source under the [Apache License, Version 2.0](LICENSE). Bring your own provider API key
-or plan; you pay that provider for model use, not SERANE.
+Serane is free and open source under the [Apache License, Version 2.0](LICENSE). Bring your own provider API key
+or plan; you pay that provider for model use, not Serane.
 
 | Verified measurement | Serane |
 |---|---|
@@ -67,7 +67,7 @@ cmake --build build --parallel
 ./build/serane --help
 ```
 
-SERANE runs on macOS 13 or later and on Linux. There is no native Windows build; on Windows, run the Linux
+Serane runs on macOS 13 or later and on Linux. There is no native Windows build; on Windows, run the Linux
 version inside WSL2. See [Build](#build) for prerequisites and installing a build on your `PATH`.
 
 Check the install, providers, config and terminal any time with `serane doctor` (offline and read-only;
@@ -115,7 +115,7 @@ serane undo                     # undo the last turn's project file changes
 
 There are two ways to use a model:
 
-**SERANE is the agent** (`-s`, or `SERANE_PROVIDER`). Everything below works: SERANE's tools, feedback, approvals and compaction.
+**Serane is the agent** (`-s`, or `SERANE_PROVIDER`). Everything below works: Serane's tools, feedback, approvals and compaction.
 
 | `-s` | Sign-in | Default model |
 |---|---|---|
@@ -130,7 +130,7 @@ There are two ways to use a model:
 | `cerebras` | `CEREBRAS_API_KEY` | `inkling-2-small` |
 | `lyber` | `LYBER_API_KEY` | `deepseek-v4.1-flash-1214-abliterated` |
 
-Without `-s`, SERANE uses the provider you last chose with `/model`, else Anthropic if it has a key, else the only other one
+Without `-s`, Serane uses the provider you last chose with `/model`, else Anthropic if it has a key, else the only other one
 you have set up. If there are several, it asks you to choose rather than guess who gets your code. `serane models -s <provider>`
 lists models, and `-m` picks one.
 
@@ -326,7 +326,7 @@ turns that off.
 ### The pixel interface
 
 In Rex, Ghostty, kitty and WezTerm, `serane` draws its interface with pixels, using the
-[kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) and the AXTUI library: the SERANE wordmark
+[kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) and the AXTUI library: the Serane wordmark
 in dots, the conversation with collapsible tool calls and diffs, approvals, and a context meter. Elsewhere, and with
 `--plain` or `SERANE_UI=plain`, it's the text interface below. `SERANE_UI=pixel` tries the pixel one in any terminal, and
 `SERANE_FONT` picks its monospaced font. One-shot prompts (`serane "..."`) always print text.
@@ -789,7 +789,7 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/writing_progress.cpp`, `src/turn_summary.cpp`, `src/notify.cpp` | Progress of a file being written, a turn's summary line, notifications |
 | `src/repl.cpp` | An interactive session: its commands and switching conversations, shared by both interfaces |
 | `src/update.cpp` | Looks for a newer release, and installs it with the built-in `install.sh` or Homebrew |
-| `src/ui/` | The pixel interface: the view, the traced SERANE wordmark, and the bridge that runs the agent on its own thread |
+| `src/ui/` | The pixel interface: the view, the traced Serane wordmark, and the bridge that runs the agent on its own thread |
 | `src/undo.cpp`, `src/undo_queue.cpp` | Saves the project's files around changes (after one, in the background), and puts them back |
 | `src/browser_helper.cpp` | Finds Playwright for browser control, or downloads it once |
 | `src/composer.cpp` | The message box: queueing messages, or sending them at once, while serane works |
@@ -848,7 +848,7 @@ See Providers. `ANTHROPIC_AUTH_TOKEN` can be used instead of `ANTHROPIC_API_KEY`
 
 ## License
 
-SERANE is free and open source. Bring your own provider API key or plan; you pay that provider for model use, not
-SERANE.
+Serane is free and open source. Bring your own provider API key or plan; you pay that provider for model use, not
+Serane.
 
-Copyright 2026 Govijr and Pikachu contributors; SERANE modifications copyright 2026 davaughnl. Licensed under the [Apache License, Version 2.0](LICENSE). Bundled and linked third-party software is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Copyright 2026 Govijr and Pikachu contributors; Serane modifications copyright 2026 davaughnl. Licensed under the [Apache License, Version 2.0](LICENSE). Bundled and linked third-party software is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
