@@ -1,0 +1,57 @@
+name: Mac build
+
+# Manual only. Builds, tests and packages the macOS release archives. Publishes nothing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  build:
+    name: macos-${{ matrix.arch }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: brew install ninja zstd
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+          cmake --build build
+
+      - name: Package
+        run: |
+          packaging/package.sh build macos ${{ matrix.arch }} release
+          ls -l release
+          stat -f '%z %N' build/serane
+
+      - name: Check the packed binary runs
+        run: |
+          zstd -dc release/serane-macos-${{ matrix.arch }}.tar.zst | tar -xf - -C "$RUNNER_TEMP"
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            arch -x86_64 "$RUNNER_TEMP/serane/bin/serane" --version
+          else
+            "$RUNNER_TEMP/serane/bin/serane" --version
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: serane-macos-${{ matrix.arch }}
+          path: release/*.tar.*
+          if-no-files-found: error
+
+      - name: Test
+        if: matrix.arch == 'arm64'
+        run: ctest --test-dir build --output-on-failure --timeout 400 -j 3
