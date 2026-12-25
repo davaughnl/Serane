@@ -2,6 +2,7 @@
 #include "digest.hpp"
 #include "process.hpp"
 #include "file_io.hpp"
+#include <thread>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -59,6 +60,8 @@ static void versions_and_guard() {
     auto before = take_snapshot(ws.dir);
     struct stat st{};
     stat(file.c_str(), &st);
+    // Linux before 6.13 stamps ctime once per clock tick: a rewrite inside the same tick looks unchanged.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
     put(file, "new\n");
     preserve_mtime(file, st);
     check(!diff_snapshots(before, take_snapshot(ws.dir)).empty(), "preserved mtime edit is detected");
