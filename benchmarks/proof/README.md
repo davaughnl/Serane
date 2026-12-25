@@ -46,10 +46,9 @@ Outputs, written next to the script:
 
 ## Claims vs measured
 
-Published competitor figures (for example the original product's site claims
-of a 1.2 MB binary and ~1.9k-token overhead, and the Apple Silicon tables in
-`../launch-numbers.md`) are **claims or measurements from other machines**,
-labeled as such. This package only asserts what `proof.py` measured in the
+Published competitor figures (for example vendor site claims, and the Apple
+Silicon tables in `../launch-numbers.md`) are **claims or measurements from
+other machines**, labeled as such. This package only asserts what `proof.py` measured in the
 run recorded in `RESULTS.md`, failures included.
 
 ## What this does not prove
