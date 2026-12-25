@@ -1,6 +1,0 @@
-body{overflow:hidden}
-.card{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:44px;width:1200px;height:630px;background:var(--paper)}
-.card canvas{position:absolute;inset:0}
-.brand{position:relative;display:flex;align-items:center}
-.brand .wordmark{font-size:150px}
-.card p{position:relative;margin:0;font-size:42px;font-weight:500;line-height:1.2;letter-spacing:-.025em}
