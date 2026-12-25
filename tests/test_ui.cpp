@@ -5,10 +5,11 @@ void live_tests();  // test_ui_live.cpp
 
 namespace {
 void logo_is_drawn() {
-  CHECK(logo::kCols == 29 && logo::kRows == 7);
-  CHECK(logo::ink(1, 0) && logo::ink(0, 6));  // S's top and foot
-  CHECK(!logo::ink(0, 0) && !logo::ink(4, 0));  // S's corner and letter gap
-  CHECK(logo::ink(5, 3) && logo::ink(27, 3));  // the two Es
+  CHECK(logo::kCols == 32 && logo::kRows == 7);
+  CHECK(logo::ink(1, 0) && logo::ink(1, 6));  // s's top and foot
+  CHECK(!logo::ink(0, 0) && !logo::ink(4, 0));  // s's corner and letter gap
+  CHECK(logo::ink(5, 2) && logo::ink(25, 2));  // the two es
+  CHECK(logo::bar(30, 0) && logo::bar(31, 6) && !logo::bar(28, 0));  // cursor bar, full height
   CHECK(!logo::ink(-1, 0) && !logo::ink(0, logo::kRows) && !logo::ink(logo::kCols, 0));  // outside
 }
 

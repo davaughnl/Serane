@@ -30,9 +30,10 @@ code,kbd,pre,.crumb,.listing>div,.status,#results small,dialog form{font-family:
 /* Header */
 header{position:sticky;top:0;z-index:3;background:color-mix(in srgb,var(--paper) 88%,transparent);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
 .bar{display:flex;align-items:center;height:54px;gap:4px}
-.logo{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:500;letter-spacing:-.02em;margin-right:auto}
-.logo-mark{width:22px;height:18px;display:block}
-.nav-mark{display:block;width:76px;height:auto}
+.logo{display:flex;align-items:center;margin-right:auto}
+.wordmark{display:inline-flex;align-items:baseline;gap:.14em;font-size:22px;font-weight:500;letter-spacing:-.045em;line-height:1}
+.wordmark-bar{width:.29em;height:.54em;background:#14b8a6;flex:none}
+.logo-mark{width:22px;height:22px;display:block}
 .links{display:flex;gap:26px;margin-right:14px;font-size:14px;color:var(--body)}
 .links a:hover{color:var(--ink)}
 .star-button{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 13px;margin-left:8px;border:1px solid var(--rule);border-radius:999px;font-size:13.5px;font-weight:500;font-variant-numeric:tabular-nums}
@@ -128,8 +129,7 @@ pre{font-size:12.5px;line-height:1.8;padding:14px 16px 16px;overflow:auto}
 footer{border-top:1px solid var(--line)}
 footer .wrap{display:flex;align-items:center;justify-content:space-between;min-height:64px;gap:16px}
 .status{display:flex;align-items:center;gap:14px;font-size:12px;color:var(--muted)}
-.status svg{height:9px;width:auto}
-:root:not([data-theme=dark]) .status svg path{fill:#d9a100}
+.status .wordmark{font-size:17px;color:var(--ink)}
 footer nav{display:flex;gap:22px;font-size:14px;color:var(--body)}
 footer nav a:hover{color:var(--ink)}
 
@@ -168,7 +168,4 @@ dialog input::placeholder{color:var(--muted)}
 }
 @media(max-width:480px){
   .horizon{mask-image:linear-gradient(#000,#0002 12%,#0002 33%,#0009 60%,#0004)}
-}
-@media(max-width:359px){
-  .nav-mark{display:none}
 }

@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import "../style.css";
 import "./card.css";
 import { draw } from "../src/horizon.jsx";
-import { LogoBolt, PixelMark } from "../src/pixel.jsx";
+import { Wordmark } from "../src/pixel.jsx";
 
 function Card() {
   const canvas = useRef(null);
@@ -15,7 +15,7 @@ function Card() {
     draw(ctx, { width: 600, height: 315 }, 1.8);
   }, []);
   return <div className="card"><canvas ref={canvas} width="1200" height="630"/>
-    <div className="brand"><LogoBolt/><PixelMark color="currentColor"/></div>
+    <div className="brand"><Wordmark/></div>
     <p>A tiny, fast, & token efficient coding agent.</p>
   </div>;
 }

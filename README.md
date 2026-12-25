@@ -1,6 +1,9 @@
 <div align="center">
 
-# Serane
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <img src="docs/assets/logo.svg" alt="serane" width="260">
+</picture>
 
 **A 1.08 MB coding agent for your terminal.**
 

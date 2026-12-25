@@ -413,7 +413,7 @@ double View::frame(Canvas& c, double now) {
   const float head_y = std::round(lh * 0.6f);
   const float mark_h = std::round(lh * 0.62f);
   Node mark = custom(std::ceil(mark_h * logo::kAspect), lh, [&](Paint& q, Rect r) {
-    logo::draw(q.canvas, std::round(r.x), std::round(r.y + (r.h - mark_h) / 2), mark_h, blocks::brand(t_));
+    logo::draw(q.canvas, std::round(r.x), std::round(r.y + (r.h - mark_h) / 2), mark_h, t_.strong, blocks::brand(t_));
   });
   Node head = row({std::move(mark), axtui::text(visible(backend_.name()), t_.muted), spacer(),
                    axtui::text(visible(opt_.cwd), t_.faint).clip()});

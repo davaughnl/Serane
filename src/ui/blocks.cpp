@@ -64,7 +64,7 @@ bool splash(Canvas& c, Rect r, const Theme& t, float age, float mouse_x, float m
   const float cell = std::floor(std::min(r.w * 0.44f / logo::kCols, r.h * 0.17f / logo::kRows));
   if (cell < 3) {  // too small for the horizon and rings
     const float h = std::min(r.h * 0.6f, r.w * 0.6f / logo::kAspect);
-    logo::draw(c, r.x + (r.w - h * logo::kAspect) / 2, r.y + (r.h - h) / 2, h, brand(t));
+    logo::draw(c, r.x + (r.w - h * logo::kAspect) / 2, r.y + (r.h - h) / 2, h, t.dark ? p.pearl : p.ink, p.teal);
     return false;
   }
   const float mark_w = cell * logo::kCols, mark_h = cell * logo::kRows;
@@ -117,7 +117,7 @@ bool splash(Canvas& c, Rect r, const Theme& t, float age, float mouse_x, float m
       if (since <= 0) continue;
       const float e = ease_out(std::clamp(since / kRise, 0.f, 1.f));
       const float bx = mark_x + lx * cell, by = mark_y + ly * cell + cell * 1.2f * (1 - e);
-      c.rect({bx, by, cell - (cell >= 5 ? 1 : 0), cell - (cell >= 5 ? 1 : 0)}, face.alpha(e));
+      c.rect({bx, by, cell - (cell >= 5 ? 1 : 0), cell - (cell >= 5 ? 1 : 0)}, (logo::bar(lx, ly) ? p.teal : face).alpha(e));
     }
   }
   return age < kDone;  // after that the rings keep turning, at the caller's slower pace

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/logo-dark.svg">
+  <img src="../docs/assets/logo.svg" alt="serane" width="180">
+</picture>
+
 # Serane for Node.js
 
 A Node.js SDK for the [Serane coding agent](https://github.com/davaughnl/Serane). It drives a separately installed `serane` executable over ACP v1 (JSON-RPC over stdio). The SDK is ESM, requires Node.js 20 or later, and has no runtime dependencies or native addon.

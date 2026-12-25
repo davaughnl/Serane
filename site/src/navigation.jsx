@@ -3,13 +3,13 @@ import { pages } from "../pages.js";
 import { StarButton } from "./github.jsx";
 import { Icon } from "./icons.jsx";
 import { sectionId } from "./content.jsx";
-import { LogoMark, PixelMark, palette } from "./pixel.jsx";
+import { Wordmark } from "./pixel.jsx";
 
 const groups = [...new Set(pages.map(p => p[0]))];
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K";
 
 export function Logo() {
-  return <a className="logo" href="#top" aria-label="Serane home"><LogoMark/><PixelMark className="nav-mark" color="currentColor"/></a>;
+  return <a className="logo" href="#top" aria-label="Serane home"><Wordmark/></a>;
 }
 
 function Links() {
@@ -59,7 +59,7 @@ export function Header({ onTheme, onSearch }) {
 
 export function Footer() {
   return <footer><div className="wrap">
-    <a className="status" href="#top"><PixelMark color={palette.teal}/><span>fast, minimal coding agent</span></a>
+    <a className="status" href="#top"><Wordmark/><span>fast, minimal coding agent</span></a>
     <nav><Links/></nav>
   </div></footer>;
 }
