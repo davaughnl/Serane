@@ -68,6 +68,24 @@ int progress_cb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
   return c->cancel->load() || (c->cancel_too && c->cancel_too->load()) ? 1 : 0;
 }
 
+// Only advertise encodings this libcurl can actually decode: the static
+// build (cmake/static.cmake) compiles zlib and brotli out, and a server
+// that took "gzip, br" at face value would send a body we cannot read.
+const char* accept_encoding() {
+  static const char* const encodings = [] {
+    const int features = curl_version_info(CURLVERSION_NOW)->features;
+    const bool gzip = features & CURL_VERSION_LIBZ;
+    const bool br = features & CURL_VERSION_BROTLI;
+    return gzip && br ? "gzip, br" : gzip ? "gzip" : br ? "br" : nullptr;
+  }();
+  return encodings;
+}
+
+bool http2_supported() {
+  static const bool supported = curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_HTTP2;
+  return supported;
+}
+
 // What every request has in common. One made early has to match, or curl won't use its connection for the next.
 void set_common(CURL* curl) {
   curl_easy_reset(curl);  // keeps the connection cache
@@ -77,6 +95,19 @@ void set_common(CURL* curl) {
   curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(curl, CURLOPT_USERAGENT, "serane/" SERANE_VERSION);
+  // Compressed replies, decoded incrementally by curl, so streaming (SSE)
+  // callbacks still fire as data arrives rather than at end of body.
+  if (const char* encodings = accept_encoding())
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, encodings);
+  // HTTP/2 over TLS where this libcurl has it (the static build compiles
+  // nghttp2 out); 2TLS falls back to HTTP/1.1 for plain HTTP and whenever
+  // ALPN does not agree on h2, so no server can be broken by asking.
+  if (http2_supported()) curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+  // TLS session resumption for reconnects after the pooled connection has
+  // gone stale. This is libcurl's default; say it out loud so a future
+  // reset-related change cannot quietly turn it off. Connection reuse on
+  // this handle remains the fast path.
+  curl_easy_setopt(curl, CURLOPT_SSL_SESSIONID_CACHE, 1L);
 }
 
 // "https://host:port" of a URL, or "" if it doesn't look like one.
