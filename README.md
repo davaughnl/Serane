@@ -2,7 +2,7 @@
 
 # Serane
 
-**A 1.08 MB download. A 2.42 MB coding agent for your terminal.**
+**A 1.08 MB coding agent for your terminal.**
 
 Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
