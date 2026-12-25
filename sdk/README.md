@@ -82,7 +82,7 @@ The first test uses a scripted executable; the second also runs a native turn wi
   ACP also loads user and trusted project MCP config. There is no ACP callback
   for direct JS functions; expose them through MCP. Authorize inputs server-side.
 
-See [typed API](https://github.com/davaughnl/Serane/blob/master/sdk/src/index.ts) and [local docs site](https://github.com/davaughnl/Serane/tree/master/site).
+See [typed API](https://github.com/davaughnl/Serane/blob/master/sdk/src/index.ts) and [SDK docs](https://serane.vercel.app/docs/sdk).
 
 ## License
 
