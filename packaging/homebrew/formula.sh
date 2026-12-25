@@ -53,7 +53,7 @@ class Serane < Formula
     # serane looks for its optional helpers in ../libexec/serane, next to its own real path.
     prefix.install "bin", "libexec"
     doc.install "README.md", "THIRD_PARTY_NOTICES.md"
-    prefix.install "LICENSE"
+    prefix.install "LICENSE", "NOTICE"
   end
 
   test do

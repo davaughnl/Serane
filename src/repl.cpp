@@ -45,7 +45,7 @@ std::vector<CommandInfo>& command_list() {
       {"/login", "connect a provider: sign in or add its API key"},
       {"/logout", "disconnect a provider"},
       {"/effort", "show or change reasoning: /effort [level]"},
-      {"/approvals", "what runs without asking: /approvals [ask, auto or yolo]"},
+      {"/approvals", "what runs without asking: /approvals [ask, auto or sudo]"},
       {"/ps", "the processes the model started"},
       {"/stop", "stop a process: /stop <id>"},
       {"/mcp", "MCP servers and their state"},
@@ -313,9 +313,9 @@ void Repl::allow_resume(std::string program) {
     const std::string id = agent_->session_id();
     if (id.empty()) return {};
     // Always these words: Rex only runs a command that has the form its rule gives (README.md, "In Rex"), and adds
-    // the options serane was started with itself. Never yolo, since nobody asks for what the terminal starts.
+    // the options serane was started with itself. Never sudo, since nobody asks for what the terminal starts.
     const ApprovalMode mode = agent_->config().approvals;
-    return {{program, "--session", id, "--approvals", approval_mode_name(mode == ApprovalMode::Yolo ? ApprovalMode::Auto : mode)},
+    return {{program, "--session", id, "--approvals", approval_mode_name(mode == ApprovalMode::Sudo ? ApprovalMode::Auto : mode)},
             agent_->config().cwd};
   });
 }

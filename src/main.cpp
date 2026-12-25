@@ -85,8 +85,8 @@ void usage() {
       "  -e, --effort <level>  low | medium | high | xhigh | max (default high), or default to let the\n"
       "                        model choose (for models without reasoning; not for Claude)\n"
       "      --approvals <m>   ask | read (only reads run unasked) | auto (default: so do edits, builds and\n"
-      "                        tests) | yolo\n"
-      "  -y, --yolo            run tools without asking for approval (--approvals yolo)\n"
+      "                        tests) | sudo\n"
+      "  -y, --sudo            run tools without asking for approval (--approvals sudo)\n"
       "      --team, --no-team team mode: the model can run tasks in parallel child agents, in roles\n"
       "                        set in team.json (or $SERANE_TEAM=on|off; default off)\n"
       "      --websocket, --no-websocket\n"
@@ -141,7 +141,7 @@ void usage() {
       "                                   other Chat Completions endpoints\n"
       "  EXA_API_KEY                      for web search beyond Exa's limit without a key (or /login exa)\n"
       "  SERANE_MODELS_FILE                   another path instead of ~/.serane/models.json\n"
-      "  SERANE_APPROVALS                     ask | read | auto | yolo: the default for --approvals\n"
+      "  SERANE_APPROVALS                     ask | read | auto | sudo: the default for --approvals\n"
       "  SERANE_USAGE_LOG                     where token counts of each request go (default\n"
       "                                   ~/.serane/usage.jsonl; off to turn it off)\n"
       "  SERANE_TOOL_PREVIEWS                 off to disable compact build and MCP previews (default: on)\n"
@@ -281,11 +281,11 @@ int main(int argc, char** argv) {
     else if (a == "--all") all = true;
     else if (a == "--no-save") no_save = true;
     else if (a == "--no-undo") cfg.undo = false;
-    else if (a == "-y" || a == "--yolo") cfg.approvals = ax::ApprovalMode::Yolo;
+    else if (a == "-y" || a == "--sudo") cfg.approvals = ax::ApprovalMode::Sudo;
     else if (a == "--approvals") {
       const std::string v = next("--approvals");
       if (!ax::parse_approval_mode(v, cfg.approvals)) {
-        std::fprintf(stderr, "serane: --approvals needs ask, read, auto or yolo\n");
+        std::fprintf(stderr, "serane: --approvals needs ask, read, auto or sudo\n");
         return 2;
       }
     }
@@ -521,7 +521,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  if (command == "plugin") return ax::plugin_cli(plugin_args, cfg.cwd, cfg.approvals == ax::ApprovalMode::Yolo, term);
+  if (command == "plugin") return ax::plugin_cli(plugin_args, cfg.cwd, cfg.approvals == ax::ApprovalMode::Sudo, term);
   if (command == "undo-cleanup") {  // started by Undo::tidy()
     std::string error;
     if (ax::Undo(cfg.cwd).clean_up(error)) return 0;
@@ -537,7 +537,7 @@ int main(int argc, char** argv) {
     }
     ax::Undo undo(cfg.cwd);
     std::string note;
-    return ax::undo_command(term, undo, command, prompt, cfg.approvals != ax::ApprovalMode::Yolo, note) ? 0 : 1;
+    return ax::undo_command(term, undo, command, prompt, cfg.approvals != ax::ApprovalMode::Sudo, note) ? 0 : 1;
   }
 
   if (command == "login" || command == "logout" || command == "models") {

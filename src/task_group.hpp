@@ -17,7 +17,7 @@ struct Config;
 class Frontend;
 struct Usage;
 
-// What a child agent may do. Checked before every tool call, whatever approvals say, even with --yolo.
+// What a child agent may do. Checked before every tool call, whatever approvals say, even with --sudo.
 struct ToolPolicy {
   std::string task;                // the task's id, for messages
   std::set<std::string> tools;     // the tools it is offered

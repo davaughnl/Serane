@@ -225,7 +225,7 @@ How much runs without asking is the approval mode: `--approvals <mode>`, `$SERAN
 | `ask` | reading this folder, and read-only commands in it |
 | `read` | also reading outside it, except secrets, hidden files in your home folder and `~/Library`. `serane ssh` starts in this mode |
 | `auto` (default) | also changes that `/undo` puts back: edits to ordinary files here; `rm`, `mv`, `cp`, `chmod`, `sed -i` and `tee` on them; output redirected to them or to `/tmp`; local git commands (`add`, `commit`, `checkout`, `stash`, `reset`, ...); builds, tests and the folder's own scripts (`make`, `cmake --build`, `ctest`, `cargo test`, `npm test`, `pytest`, `./build/x`, ...), with `cd` into subfolders and plain `NAME=value` variables. Every path must stay in the folder. Also reads outside it, except secrets, hidden files in your home folder and `~/Library` |
-| `yolo` (`-y`) | everything |
+| `sudo` (`-y`) | everything |
 
 In every mode, secrets (`.env`, keys, `.ssh`, ...), hidden files such as `.git/hooks`, anything outside the folder,
 installs, network commands (`git push` included), `bash -c`/`python -c` code, and substitution (`$VAR`, `$(...)`) still
@@ -357,7 +357,7 @@ to any terminal, and `off` sends nothing.
 
 It also tells Rex how to continue the open conversation (OSC 7577), so Rex can bring it back after a restart or crash, but
 not after you quit. Rex only does that for programs you trust: add the rule in [docs/rex.md](docs/rex.md) to your Rex
-configuration. A conversation started with `--yolo` comes back in `auto` mode.
+configuration. A conversation started with `--sudo` comes back in `auto` mode.
 
 Neither works inside tmux or screen.
 
@@ -712,7 +712,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 - **Agent** (`serane acp`): add it to the gx desktop app with `~/.gx/agents.json`:
   `{"agents": {"serane": {"label": "serane CLI", "command": "~/.local/bin/serane", "args": ["acp"]}}}`. Apps that can open a
   terminal for it, such as that one, offer "Sign in with ChatGPT" if no provider is set up.
-  In Zed, add an `agent_servers` entry with the same command. Modes `ask`/`read`/`auto`/`yolo`; model and effort as config options.
+  In Zed, add an `agent_servers` entry with the same command. Modes `ask`/`read`/`auto`/`sudo`; model and effort as config options.
   At startup it loads your login shell's environment, so tools like `npm` are found even when the editor was
   started from the Dock; variables set by the editor win. If the editor sets any provider's key or address,
   none are taken from the shell.
@@ -730,7 +730,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 
 Current verified Linux x86-64 figures: **1.08 MB** as the .tar.zst download (.tar.gz fallback published alongside), **2.42 MB** stripped on disk, a **~1,901-token** fixed prefix in core mode and **~1,468 tokens** with `--tools exec` (mock-endpoint capture, four characters per token), and **1.52 ms** median repeat files-mode search in a 624-file repository. Reproduce them with the [proof package](benchmarks/proof/README.md).
 
-Earlier macOS measurement, kept separate because the platform and build differ: the macOS arm64 binary of 1.0.1, with the pixel interface and QuickJS, was **2.5 MB** on disk and a 1.45 MB download. A build from December 24, 2026 (after 0.2.5, with plugins and `serane ssh`) used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
+Earlier macOS measurement, kept separate because the platform and build differ: an earlier macOS arm64 binary, with the pixel interface and QuickJS, was **2.5 MB** on disk and a 1.45 MB download. A build from December 24, 2026 (with plugins and `serane ssh`) used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
 
 The [launch benchmark](benchmarks/launch-numbers.md) has the method and the comparison with other agents. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
 
@@ -842,4 +842,4 @@ See Providers. `ANTHROPIC_AUTH_TOKEN` can be used instead of `ANTHROPIC_API_KEY`
 Serane is free and open source. Bring your own provider API key or plan; you pay that provider for model use, not
 Serane.
 
-Copyright 2026 Govijr and Pikachu contributors; Serane modifications copyright 2026 davaughnl. Licensed under the [Apache License, Version 2.0](LICENSE). Bundled and linked third-party software is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Licensed under the [Apache License, Version 2.0](LICENSE); see [NOTICE](NOTICE). Bundled and linked third-party software is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

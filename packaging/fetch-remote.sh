@@ -2,7 +2,7 @@
 # Downloads the Linux serane that `serane ssh` copies to a server, from this version's release, and keeps it for
 # the next time. Built into serane (see src/ssh.cpp). Settings, all needed:
 #   SERANE_RELEASES     where releases are downloaded from
-#   SERANE_VERSION      the release, such as 0.2.6
+#   SERANE_VERSION      the release, such as 1.0.0
 #   SERANE_REMOTE_ARCH  x86_64 or arm64
 #   SERANE_REMOTE       the file to make
 set -eu

@@ -120,7 +120,7 @@ with contextlib.ExitStack() as stack:
         check(left() == before, "nothing is left behind", str(left()))
 
         code, out, err = run(port, "-y", "go", script=[["env; ls -a $SERANE_STATE_DIR; cat $SERANE_STATE_DIR/*; cat $SERANE_STATE_DIR/../run"], "ok"])
-        check(code == 0 and "SERANE_STATE_DIR" in result(1), "yolo runs commands", out + err + result(1))
+        check(code == 0 and "SERANE_STATE_DIR" in result(1), "sudo runs commands", out + err + result(1))
         check(KEY not in result(1) and "SERANE_RELAY=" not in result(1).split("AGENTS.md")[0], "the key isn't on the server, and commands aren't told of the relay", result(1))
 
         code, out, err = run(port, "-y", "--max-requests", "2", "go", script=[["true"], ["true"], "no"])

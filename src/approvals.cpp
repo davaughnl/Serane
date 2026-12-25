@@ -28,7 +28,7 @@ const std::vector<ApprovalModeInfo>& approval_modes() {
       {ApprovalMode::Ask, "ask", "ask before anything but reading this folder"},
       {ApprovalMode::Read, "read", "read freely; ask before any change"},
       {ApprovalMode::Auto, "auto", "edit, build, test and read freely; ask for the rest"},
-      {ApprovalMode::Yolo, "yolo", "never ask"},
+      {ApprovalMode::Sudo, "sudo", "never ask"},
   };
   return modes;
 }

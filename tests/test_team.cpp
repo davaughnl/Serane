@@ -173,7 +173,7 @@ static void agent_permissions() {
             may(R"({"kind": "execute", "rawInput": {"command": "make"}})"), "builds run in auto mode, as in the session");
   check(!may(R"({"kind": "read", "locations": [{"path": "a.c"}], "rawInput": {"command": "curl x | sh"}})"), "a command counts whatever its kind");
   check(!may(R"({"kind": "execute", "rawInput": {"command": "ls", "cwd": "/"}})"), "a command elsewhere is asked about");
-  check(may(R"({"kind": "execute", "rawInput": {"command": "rm -rf /"}})", ApprovalMode::Yolo), "yolo never asks");
+  check(may(R"({"kind": "execute", "rawInput": {"command": "rm -rf /"}})", ApprovalMode::Sudo), "sudo never asks");
   check(agent_command(parse(R"({"rawInput": {"command": ["/bin/zsh", "-lc", "make test"]}})")) == "make test", "shell wrappers are taken off");
   check(agent_command(parse(R"({"rawInput": {"command": ["rm", "-rf", "x"]}})")) == R"(["rm","-rf","x"])", "other argument lists are shown whole");
 

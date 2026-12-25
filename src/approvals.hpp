@@ -13,7 +13,7 @@ enum class ApprovalMode {
   Ask,   // asks for everything but reading the workspace
   Read,  // also reads outside it; every change asks. What `serane ssh` uses
   Auto,  // also edits, builds, tests and reads outside it; secrets and risky commands still ask
-  Yolo,  // never asks
+  Sudo,  // never asks
 };
 
 struct ApprovalModeInfo {

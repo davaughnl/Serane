@@ -342,7 +342,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   auto tail = StderrTail::start(proc.err);
   RpcPeer peer(proc.out, proc.in);
   Client cl{term, peer, cwd};
-  cl.auto_allow = cfg.approvals == ApprovalMode::Yolo;
+  cl.auto_allow = cfg.approvals == ApprovalMode::Sudo;
   peer.start([&](const Value& msg) {
     const std::string& m = msg["method"].as_str();
     const Value* id = msg.find("id");

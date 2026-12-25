@@ -60,7 +60,7 @@ bool Repl::settings_command(const std::string& input) {
       for (const ApprovalModeInfo& m : approval_modes()) term_.out("  " + std::string(m.name) + "  " + m.about + "\n");
       term_.out("change with /approvals <mode>\n");
     } else if (!parse_approval_mode(arg, cfg.approvals)) {
-      warn("use /approvals followed by ask, read, auto or yolo");
+      warn("use /approvals followed by ask, read, auto or sudo");
     } else {
       term_.out("approvals set to " + arg + "\n");
     }

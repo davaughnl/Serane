@@ -4,7 +4,7 @@ Measured 2026-12-25T02:05:46Z on Linux x86_64 (kernel 7.0.0-58-generic), repo co
 
 | Binary | Version | On disk | Stripped | gzip-9 | `--version` median | p95 |
 |---|---|---:|---:|---:|---:|---:|
-| serane | serane 1.0.1 | 3.52 MB (3,524,976 B) | 2.79 MB (2,788,384 B) | 1.37 MB (1,371,678 B) | 11.27 ms | 43.14 ms |
+| serane | serane 1.0.0 | 3.52 MB (3,524,976 B) | 2.79 MB (2,788,384 B) | 1.37 MB (1,371,678 B) | 11.27 ms | 43.14 ms |
 | codex | codex-cli 0.164.0-alpha.9 | 306.51 MB (306,508,968 B) | 306.51 MB (306,508,968 B) | 113.41 MB (113,413,981 B) | 13.25 ms | 44.59 ms |
 
 Not installed on this machine, therefore **not measured**: claude, opencode, pi, fx, gemini, grok. Any numbers for them elsewhere are labeled claims, not measurements from this run.

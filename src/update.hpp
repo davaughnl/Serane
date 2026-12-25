@@ -37,7 +37,7 @@ struct UpdateState {
 // What a state says to the user, in one line.
 std::string describe(const UpdateState& s);
 
-// "v0.2.4" or "0.2.4" as "0.2.4"; "" for anything that isn't dot-separated numbers.
+// "v1.0.0" or "1.0.0" as "1.0.0"; "" for anything that isn't dot-separated numbers.
 std::string release_version(const std::string& tag);
 bool newer(const std::string& version, const std::string& than);
 

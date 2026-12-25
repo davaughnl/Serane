@@ -2,7 +2,7 @@
 # Downloads Playwright, which browser control uses, from a serane release. Built into serane, which runs it the
 # first time --browser is used (see src/browser_helper.cpp). Settings, all needed:
 #   SERANE_RELEASES     where releases are downloaded from
-#   SERANE_VERSION      the release, such as 0.2.4
+#   SERANE_VERSION      the release, such as 1.0.0
 #   SERANE_PLAYWRIGHT   the folder to make
 set -eu
 

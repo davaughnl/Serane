@@ -1,13 +1,13 @@
 # Launch numbers
 
-## After 0.2.5 (plugins and `serane ssh`)
+## Current build (plugins and `serane ssh`)
 
 Measured 2026-12-24 on the same Apple M4 Pro, on battery. Serane was built from source (6c841c9 plus `serane ssh`) with the
-release's settings and packed by `packaging/package.sh`; 0.2.5 was rebuilt from its tag the same way, for comparison. All four
+release's settings and packed by `packaging/package.sh`; the previous build was rebuilt the same way, for comparison. All four
 ran in one session, each launch with an empty home folder and an empty git folder. Serane had a placeholder API key, so it
 opened its connection as it does in use.
 
-| | serane, after 0.2.5 | serane 0.2.5, rebuilt | Claude Code 2.1.340 | Codex 0.178.0 |
+| | serane, current | serane, previous build rebuilt | Claude Code 2.1.340 | Codex 0.178.0 |
 |---|---|---|---|---|
 | Binary on disk | **2.4 MB** (1.43 MB download) | 2.3 MB (1.35 MB download) | 310 MB | 294 MB |
 | Idle interactive session, RSS | **11.3 MB** | 11.0 MB | 149 MB | 77 MB (main process) |
@@ -15,29 +15,29 @@ opened its connection as it does in use.
 
 - First output is the time to the first 200 bytes on a 120x40 `xterm-256color` terminal, launches interleaved: median of 25
   for serane and 15 for the others, after one warm-up launch each. RSS is the median of 3 sessions, after 8 s idle.
-- The rebuilt 0.2.5 has the size and memory of the published one, but its first output took 8.7 ms here and ~19 ms in the
+- The rebuilt previous build has the size and memory of the published one, but its first output took 8.7 ms here and ~19 ms in the
   table below. The measuring script was a different one, so compare times only within one table.
 
-## serane 0.2.5
+## Previous build
 
 Measured 2026-12-23 on the same Apple M4 Pro, with the published macOS arm64 release. All three ran in one session with an
 empty home folder and an empty git folder: time to the first 200 bytes on the terminal (median of 15, interleaved), and
 RSS after 8 s idle.
 
-| | serane 0.2.5 | Claude Code 2.1.340 | Codex 0.178.0 |
+| | serane, previous build | Claude Code 2.1.340 | Codex 0.178.0 |
 |---|---|---|---|
 | Binary on disk | **2.3 MB** (1.35 MB download) | 310 MB | 294 MB |
 | Idle interactive session, RSS | **11.2 MB** | 149 MB | 77 MB (main process) |
 | First screen output after launch | **~19 ms** | ~78 ms | ~291 ms |
 
-- serane 0.2.4 measured 8.7 MB idle. The other 2.5 MB is the connection 0.2.5 opens before the first prompt: without it,
-  0.2.5 measured 8.9 MB.
-- 0.2.4 and 0.2.5 take equally long to the first output (18.5 and 18.2 ms, 40 runs each, interleaved). The ~9 ms below
+- The build before that measured 8.7 MB idle. The other 2.5 MB is the connection the previous build opens before the first prompt: without it,
+  it measured 8.9 MB.
+- Those two builds take equally long to the first output (18.5 and 18.2 ms, 40 runs each, interleaved). The ~9 ms below
   was measured differently, so compare times only within one table.
 
-## serane 0.1.0
+## Earliest measured build
 
-Measured 2026-12-17 on an Apple M4 Pro (24 GB), macOS 26.7.2, serane 0.1.0 Release build
+Measured 2026-12-17 on an Apple M4 Pro (24 GB), macOS 26.7.2, an early serane Release build
 (`build/serane`, built from f967820). Other agents: the versions installed on the same machine
 (Claude Code 2.1.340, Codex 0.178.0, opencode). Same idle conditions for all, an empty git folder.
 
@@ -80,7 +80,7 @@ Video-ready ratios: about **65× smaller** than Claude Code on disk, **17× less
 - **MCP client:** stdio + Streamable HTTP; one small `mcp` tool searches large tool catalogs instead of sending every definition.
 - **Team mode:** an orchestrator that runs parallel child agents, each role on its own provider and model.
 - **Browser and macOS computer use** (`--browser`, `--computer-use`).
-- **Safety:** ask / auto / yolo approval modes, secrets and outside-folder paths always ask, `/undo` of every change.
+- **Safety:** ask / auto / sudo approval modes, secrets and outside-folder paths always ask, `/undo` of every change.
 - **Pixel interface** in Ghostty, kitty, WezTerm and Rex (kitty graphics protocol), text UI elsewhere.
 - Saved and resumable conversations, project `AGENTS.md`, queued messages while it works.
 - Roadmap: 93 items done, 71 to do (SPEC.md).

@@ -1,6 +1,6 @@
 # GLM-5.3-Flash harness benchmark
 
-Seven coding harnesses ran the same 24 tasks with `glm-5.3-flash` via Z.ai Coding Plan, with `max` effort requested: 168 graded runs. Serane was tested at **0.2.1**. This is a separate evaluation from the [existing harness comparison](../harnesses/README.md).
+Seven coding harnesses ran the same 24 tasks with `glm-5.3-flash` via Z.ai Coding Plan, with `max` effort requested: 168 graded runs. Serane was tested on an earlier build, before 1.0.0, and has not been rerun on the current build. This is a separate evaluation from the [existing harness comparison](../harnesses/README.md).
 
 | Harness | Tasks passed | Median time on 16 shared tasks | Estimated cost for 24 attempts | Successful tool calls |
 |---|---:|---:|---:|---:|

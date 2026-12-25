@@ -72,10 +72,10 @@ def session(tmp, plain):
     until(t.exited, "serane to end", pump=t.pump)
     check(None not in resumes(t), f"{what}: a terminal that closes keeps the resume command", str(resumes(t)))
 
-    # As the terminal would after a restart, except that the user has yolo on this time.
-    t = Terminal(api, cwd, home, plain=plain, env=rex(api), args=(*argv[1:3], "--yolo"))
+    # As the terminal would after a restart, except that the user has sudo on this time.
+    t = Terminal(api, cwd, home, plain=plain, env=rex(api), args=(*argv[1:3], "--sudo"))
     until(lambda: ready(t) and resumes(t), "the resumed session", pump=t.pump)
-    check(resumes(t)[0][0] == [*argv[:3], "--approvals", "auto"], f"{what}: resumed, and yolo isn't reported", str(resumes(t)))
+    check(resumes(t)[0][0] == [*argv[:3], "--approvals", "auto"], f"{what}: resumed, and sudo isn't reported", str(resumes(t)))
     t.send("and again\r")
     until(lambda: any(s[0] == "done" for s in statuses(t)), "the next turn", pump=t.pump)
     check("make a file" in json.dumps(api.bodies[-1]["messages"]), f"{what}: it has the conversation")

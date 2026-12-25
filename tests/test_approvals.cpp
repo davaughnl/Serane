@@ -36,7 +36,8 @@ void modes() {
   }
   ApprovalMode m = ApprovalMode::Ask;
   expect(parse_approval_mode("auto", m) && m == ApprovalMode::Auto, "auto parses");
-  expect(!parse_approval_mode("sometimes", m) && m == ApprovalMode::Auto, "an unknown mode changes nothing");
+  expect(parse_approval_mode("sudo", m) && m == ApprovalMode::Sudo, "sudo parses");
+  expect(!parse_approval_mode("sometimes", m) && m == ApprovalMode::Sudo, "an unknown mode changes nothing");
   for (const ApprovalModeInfo& i : approval_modes()) expect(approval_mode_name(i.mode) == i.name, "names round-trip");
   const AutoPolicy ask = auto_policy(ApprovalMode::Ask), autop = auto_policy(ApprovalMode::Auto);
   expect(!ask.edits && !ask.outside && !ask.dev, "ask adds nothing");

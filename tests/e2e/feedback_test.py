@@ -52,7 +52,7 @@ def test_discovery_and_batches():
     api = run([calls, "done"])
     results = [text(r["content"]) for r in api.results()]
     check(len(results) == len(calls) and "SECRET" not in str(results) and "link.cpp" not in str(results),
-          "search skips symlinks and secrets, even in yolo mode")
+          "search skips symlinks and secrets, even in sudo mode")
     check(json.loads(results[0])["results"][0]["matches"][1][0] == 2 and
           "second" in results[1] and "first" not in results[1] and
           json.loads(results[2])["results"] == ["a.cpp", "b.cpp"], "structured search modes")

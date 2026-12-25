@@ -16,7 +16,7 @@
   "binaries": {
     "serane": {
       "path": "./build/serane",
-      "version": "serane 1.0.1",
+      "version": "serane 1.0.0",
       "on_disk_bytes": 3524976,
       "stripped_bytes": 2788384,
       "gzip9_bytes_of_stripped": 1371678,

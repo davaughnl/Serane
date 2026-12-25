@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag such as v0.1.0 (the version in CMakeLists.txt) to build the binaries, publish a GitHub release with
+# Push a tag such as v1.0.0 (the version in CMakeLists.txt) to build the binaries, publish a GitHub release with
 # them and SHA256SUMS, and update the Homebrew tap. install.sh downloads from these releases.
 on:
   push:

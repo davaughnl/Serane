@@ -28,7 +28,7 @@ rex.set("resume.trust.serane", {
   command = { "serane", "--session", rex.match.name, "--approvals", { "ask", "auto" } },
   flags = {
     ["--approvals"] = { "drop", values = 1 },
-    ["--yolo"] = "drop", ["-y"] = "drop",
+    ["--sudo"] = "drop", ["-y"] = "drop",
     ["--continue"] = "drop", ["-c"] = "drop", ["--resume"] = "drop", ["-r"] = "drop", ["--fork"] = "drop",
     ["--at"] = { "drop", values = 1 }, ["--attach"] = { "drop", values = 1 }, ["--session"] = { "drop", values = 1 },
     ["--provider"] = { "drop", values = 1 }, ["-s"] = { "drop", values = 1 },
@@ -46,7 +46,7 @@ rex.set("resume.trust.serane", {
 
 - Rex adds the options marked `keep` that serane was started with. It doesn't bring back a serane that was started with an
   option the rule doesn't list.
-- `--yolo` is never brought back: such a conversation returns in `auto` mode.
+- `--sudo` is never brought back: such a conversation returns in `auto` mode.
 - Start it as `serane`. Rex 1.0.1 doesn't match a program started by its path, such as `./build/serane`, with a rule that
   has only its name. Put the full path in `command` for that.
 - `/exit` and Ctrl-D take the command back, so a conversation you quit stays closed.

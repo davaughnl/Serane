@@ -89,7 +89,7 @@ ToolTraits Agent::classify(const std::string& name, const Value& input) const {
     traits.may_change = name == "mcp__gx-browser__gx_use_tool" || !tool || !tool->read_only;
     traits.approval = traits.may_change;
   }
-  if (cfg_.approvals == ApprovalMode::Yolo) traits.approval = false;
+  if (cfg_.approvals == ApprovalMode::Sudo) traits.approval = false;
   for (const auto& key : always_allow_)
     if (traits.approval && always_covers(key, name, input, cfg_.cwd)) traits.approval = false;
   return traits;

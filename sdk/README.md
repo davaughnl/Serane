@@ -61,7 +61,7 @@ The first test uses a scripted executable; the second also runs a native turn wi
   prompt at a time. Use separate clients for different providers. No ACP resume
   or individual disposal: bound client lifetime to release sessions.
 - SDK default `ask` still allows local reads and read-only commands. `auto` also allows
-  ordinary local edits, builds and tests. `yolo` skips approvals. For requests the engine
+  ordinary local edits, builds and tests. `sudo` skips approvals. For requests the engine
   sends, show `toolCall` including its content and the offered `options`. Return `"allow"`
   once, `"always"` only for the offered session scope, or `"reject"` (default, also
   on handler failure). Async handlers supported. Treat model and tool data as untrusted.
@@ -84,4 +84,4 @@ See [typed API](https://github.com/davaughnl/Serane/blob/master/sdk/src/index.ts
 
 ## License
 
-Copyright 2026 Govijr and Pikachu contributors; Serane modifications copyright 2026 davaughnl. Licensed under the Apache License, Version 2.0.
+Licensed under the Apache License, Version 2.0; see LICENSE and NOTICE.

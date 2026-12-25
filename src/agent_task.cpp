@@ -261,7 +261,7 @@ class Runner {
     std::string ask, said;
     if (why = check(name, input, task_.cwd, ask); !why.empty()) return false;
     if (ask.empty()) {
-      if (task_.approvals == ApprovalMode::Yolo) return true;
+      if (task_.approvals == ApprovalMode::Sudo) return true;
       if (!tool_needs_approval(name, input, task_.cwd, "", auto_policy(task_.approvals))) return true;
       for (const std::string& key : always_)
         if (always_covers(key, name, input, task_.cwd)) return true;
@@ -332,7 +332,7 @@ std::string agent_command(const Value& call) {
 }
 
 bool agent_may(const Value& call, const std::string& copy, const std::string& cwd, ApprovalMode mode) {
-  if (mode == ApprovalMode::Yolo) return true;
+  if (mode == ApprovalMode::Sudo) return true;
   const std::string& kind = call["kind"].as_str();
   if (kind == "execute" || !agent_command(call).empty()) {
     const std::string command = agent_command(call);

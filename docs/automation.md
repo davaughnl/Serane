@@ -37,7 +37,7 @@ An installed tree needs both `bin/serane` and `libexec/serane`.
 
 In `ask` and `auto` modes, every automation operation, including a screenshot, needs a separate approval.
 Check the full input before approving. The tools do not offer session-wide approval.
-`--yolo` skips these prompts. Avoid it on personal profiles or apps with real data.
+`--sudo` skips these prompts. Avoid it on personal profiles or apps with real data.
 An optional comma-separated list can narrow each helper even in that mode.
 
 ```sh

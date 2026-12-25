@@ -18,6 +18,6 @@ export function Benchmark() {
       <tbody>{rows.map(([name, serane, codex, best]) => <tr key={name}><th scope="row">{name}</th>
         <td className={best === "serane" ? "best" : ""}>{serane}</td><td className={best === "codex" ? "best" : ""}>{codex}</td></tr>)}</tbody>
     </table>
-    <p className="fine">Totals for three runs of each task per agent. Serane 0.1.0 and Codex 0.178.0 on gpt-6.3-astra, at medium effort for five tasks and high for two. Tasks from Terminal-Bench 4.1, run locally on macOS; not an official Terminal-Bench score.</p>
+    <p className="fine">Totals for three runs of each task per agent. An earlier Serane build and Codex 0.178.0 on gpt-6.3-astra, at medium effort for five tasks and high for two. Tasks from Terminal-Bench 4.1, run locally on macOS; not an official Terminal-Bench score.</p>
   </section>;
 }

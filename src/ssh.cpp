@@ -48,8 +48,8 @@ constexpr const char* kUsage =
     "  -m, --model <id>        the model\n"
     "  -e, --effort <level>    low | medium | high | xhigh | max | default\n"
     "      --dir <folder>      where to work on the server (default: your login folder)\n"
-    "      --approvals <mode>  ask | read (default: looks around freely, and asks before any change) | auto | yolo\n"
-    "  -y, --yolo              never ask\n"
+    "      --approvals <mode>  ask | read (default: looks around freely, and asks before any change) | auto | sudo\n"
+    "  -y, --sudo              never ask\n"
     "      --max-requests <n>  how many requests this computer passes on (default 500)\n"
     "      --max-turns <n>     stop after n model requests per prompt\n"
     "      --no-web            don't offer web search\n"
@@ -319,8 +319,8 @@ bool parse_ssh_options(const std::vector<std::string>& args, SshOptions& out, st
       only_prompt = true;
     } else if (a == "-h" || a == "--help") {
       return out.help = true;
-    } else if (a == "-y" || a == "--yolo") {
-      out.approvals = "yolo";
+    } else if (a == "-y" || a == "--sudo") {
+      out.approvals = "sudo";
     } else if (a == "--no-web") {
       out.web = false;
     } else if (a == "--no-thinking") {
@@ -336,7 +336,7 @@ bool parse_ssh_options(const std::vector<std::string>& args, SshOptions& out, st
       out.dir = value;
     } else if (takes("", "--approvals")) {
       out.approvals = value;
-      if (ApprovalMode mode; error.empty() && !parse_approval_mode(value, mode)) error = "--approvals needs ask, read, auto or yolo";
+      if (ApprovalMode mode; error.empty() && !parse_approval_mode(value, mode)) error = "--approvals needs ask, read, auto or sudo";
     } else if (takes("", "--max-requests")) {
       if (error.empty() && !positive(value, out.max_requests)) error = "--max-requests needs a positive number";
     } else if (takes("", "--max-turns")) {

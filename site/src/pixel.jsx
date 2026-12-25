@@ -26,17 +26,15 @@ export function PixelMark({ color = palette.pearl, className = "", label = "Sera
   </svg>;
 }
 
-// Logo: a lightning bolt in four bands of the splash colours, 6 by 8 blocks.
-// public/logo.svg is the same drawing, centred on a square for the favicon.
-const bolt = [
-  [palette.teal, "M3 0h3v1h-1v1h-3v-1h1z"],
-  [palette.coral, "M1 2h3v1h2v1h-6v-1h1z"],
-  [palette.violet, "M2 4h3v1h-1v1h-3v-1h1z"],
-  [palette.cyan, "M1 6h2v1h-1v1h-1z"],
-];
+// Logo: white lowercase s and a teal cursor bar of equal height on a dark rounded square.
+// public/logo.svg is the same drawing, for the favicon.
+const sMark = [".###.", "#....", "#....", ".##..", "...#.", "...#.", "###.."];
 
-export function LogoBolt() {
-  return <svg className="bolt" viewBox="0 0 6 8" aria-hidden="true" shapeRendering="crispEdges">
-    {bolt.map(([fill, d]) => <path key={fill} fill={fill} d={d}/>)}
+export function LogoMark() {
+  const cells = sMark.flatMap((row, y) => [...row].flatMap((c, x) => c === "#" ? [`M${x + 1} ${y + 1}h1v1h-1z`] : []));
+  return <svg className="logo-mark" viewBox="0 0 11 9" aria-hidden="true">
+    <rect width="11" height="9" rx="2" fill="#17171c"/>
+    <path fill="#ffffff" d={cells.join("")} shapeRendering="crispEdges"/>
+    <rect x="7" y="1" width="2" height="7" fill="#14b8a6"/>
   </svg>;
 }

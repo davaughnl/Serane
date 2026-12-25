@@ -2,8 +2,9 @@
 
 Five coding-agent harnesses got the same task with the same model: build a TypeScript/JavaScript SDK for
 Serane plus a landing and docs site ([prompt](prompt.md)). Each run is one session in a fresh worktree
-of this repository, using **gpt-6.3-astra at medium effort**, on 2026-12-17. This folder holds every
-run's raw log and everything it wrote, so each number below can be recomputed.
+of this repository, using **gpt-6.3-astra at medium effort**, on 2026-12-17. This folder holds the prompt, the charts and `results.json`;
+the raw logs and generated outputs were removed before the public release, so the numbers below
+are as recorded there, not recomputable from this folder.
 
 > [!NOTE]
 > **Yes, this is one task. One.** Each harness got a single run on a single prompt. I'm not some
@@ -43,7 +44,7 @@ chart, to show what the token changes in this repository did.
 Python 3 and nothing else:
 
 ```sh
-python3 benchmarks/harnesses/analyze.py   # reads logs/ and outputs/, prints the table, writes results.json
+python3 benchmarks/harnesses/analyze.py   # reads logs/ and outputs/ (new runs), prints the table, writes results.json
 python3 benchmarks/harnesses/charts.py    # redraws charts/ from results.json
 ```
 
@@ -63,9 +64,9 @@ their runs at these rates and agree with `analyze.py` to the cent (`logged_cost`
 
 **Time** runs from the prompt to the end of the last model response.
 
-**Code and docs written** is the size of the text files each run created, which are in `outputs/<harness>/`.
-Lock files, `node_modules`, fonts and images are left out. Open the sites and run the SDK tests to judge
-quality: this benchmark measures cost and speed, not which result is better.
+**Code and docs written** is the size of the text files each run created.
+Lock files, `node_modules`, fonts and images are left out. This benchmark measures cost and speed,
+not which result is better.
 
 ## Limits
 

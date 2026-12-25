@@ -23,6 +23,3 @@ License; the full text is in the QuickJS source.
 libcurl's notice: Copyright (c) 1996 - 2026, Daniel Stenberg, <daniel@haxx.se>, and many contributors. Permission to
 use, copy, modify, and distribute this software for any purpose with or without fee is hereby granted, provided that the
 above copyright notice and this permission notice appear in all copies; the full text is in the curl source.
-
-Files under `benchmarks/harnesses/outputs/` were written by the benchmarked agents; the fonts there carry their
-own licenses next to them.

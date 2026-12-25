@@ -194,7 +194,7 @@ The manager should use a bounded worker pool, not one detached thread per task. 
 
 - Canonicalize every writable path and require it to remain inside the active project root. Reject paths that resolve outside the root.
 - Reject overlapping file scopes within a group, including a file and a path nested under that file. A child may write only paths reserved to its task.
-- Route writes through the existing `write_file` / `edit_file` / `apply_patch` paths (a patch runs only if every file it names is in scope) so read-before-write protection and approval details still apply. `--yolo` may skip approval prompts but must never bypass path scopes.
+- Route writes through the existing `write_file` / `edit_file` / `apply_patch` paths (a patch runs only if every file it names is in scope) so read-before-write protection and approval details still apply. `--sudo` may skip approval prompts but must never bypass path scopes.
 - While a child owns writable paths, reject parent or child writes to those paths. If the parent requests a mutating shell command during a group, wait for the group or cancel it first; a shell write cannot be confined safely by a file-path allowlist.
 - Do not let child shell commands write files in the first release. The orchestrator runs builds and tests after workers finish, using the existing verification and feedback pipeline.
 - Record which task caused each worker edit. The parent turn's undo snapshot must include child changes so `/undo` restores the whole group.
@@ -259,7 +259,7 @@ Add aggregate usage displays, task progress in the terminal/ACP UI, reviewer han
 ## Acceptance criteria
 
 - A main model can start at least two independent child tasks in distinct roles with distinct providers/models and receive separate, attributable reports.
-- Parallel tasks with overlapping write scopes are rejected before any child starts; writes outside a child's scope are rejected even with `--yolo`.
+- Parallel tasks with overlapping write scopes are rejected before any child starts; writes outside a child's scope are rejected even with `--sudo`.
 - With team mode off (the default), no `task` tool is offered and `team.json` is not read; behavior matches serane without this feature.
 - A user-defined role with a custom provider/model is usable by the orchestrator; invalid `team.json` entries fail at conversation start with the file and field named.
 - Custom roles without write tools cannot mutate the workspace.

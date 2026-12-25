@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/davaughnl/Serane/master/install.sh | sh
 #
 # Settings, as environment variables:
-#   SERANE_INSTALL_VERSION   a version such as 0.1.0 (default: the latest release)
+#   SERANE_INSTALL_VERSION   a version such as 1.0.0 (default: the latest release)
 #   SERANE_INSTALL_DIR       where it's unpacked (default: ~/.local/share/serane)
 #   SERANE_BIN_DIR           where the serane link goes (default: ~/.local/bin)
 #   SERANE_RELEASES          where releases are downloaded from (default: this repository's GitHub releases)

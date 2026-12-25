@@ -1,5 +1,8 @@
 # serane — spec and roadmap
 
+Design record and roadmap. For what ships today, the [README](README.md) and [docs](docs/) are
+current; figures below are the budgets and measurements of their time.
+
 The goal: the most capable coding-agent harness you can fit in one small native binary.
 Everything Claude Code, Codex, fx and opencode do that matters, at a fraction of the
 size, memory and startup cost — and measurable, so every claim has a benchmark behind it.
@@ -177,7 +180,7 @@ benchmark shows it helps.
 - [x] Server-side refusal fallbacks; a refused turn is removed, and the next prompt lists the tool calls in it
       that may have changed something
 - [x] Tools include `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `process`, `exec` (see Phase 3)
-- [x] Approvals: an arrow-key list (yes / always / no / tell serane what to do instead); modes `ask`, `auto` (default) and `yolo` via `--approvals`, `$SERANE_APPROVALS` or `/approvals`
+- [x] Approvals: an arrow-key list (yes / always / no / tell serane what to do instead); modes `ask`, `auto` (default) and `sudo` via `--approvals`, `$SERANE_APPROVALS` or `/approvals`
 - [x] Auto mode leans on undo: shell commands that only change ordinary files in the folder (`rm`, `mv`, `cp`, `chmod`,
       `sed -i` with edit-only scripts, `tee`, redirections, local git commands) run without asking
       (`change_commands.cpp`). Paths are checked from every folder an earlier `cd` may have left the shell in.
@@ -256,7 +259,7 @@ benchmark shows it helps.
 - [x] `session/request_permission` for writes, edits, commands and MCP tools
       (allow_once / allow_always / reject_once)
 - [x] `session/cancel` → abort stream and tool, reply `cancelled`
-- [x] Modes (`ask`, `auto`, `yolo`) and config options (model, effort)
+- [x] Modes (`ask`, `auto`, `sudo`) and config options (model, effort)
 - [ ] Use the client's `fs/read_text_file` / `fs/write_text_file` when offered (unsaved buffers)
 - [ ] Use the client's `terminal/*` when offered, embed terminals in tool calls
 - [ ] `session/load`, `session/list`, `session/resume` (sessions are saved only in the terminal so far)

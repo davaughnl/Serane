@@ -78,7 +78,7 @@ def session(tmp, plain):
                tool("open_pane", show="diff"), tool("close_pane", show="process", id=9), "Shown."])
     env = {"ANTHROPIC_API_KEY": "test", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server.server_port}",
            "REX_BLOCK": "own", "REX_BIN_DIR": str(rex.dir), "PATH": PATH, "GIT_CONFIG_GLOBAL": "/dev/null"}
-    t = Terminal(api, str(ws), str(home), plain=plain, env=env, args=("--no-wake", "--yolo"), mcp=True)
+    t = Terminal(api, str(ws), str(home), plain=plain, env=env, args=("--no-wake", "--sudo"), mcp=True)
     until(lambda: b"\xe2\x80\xba" in t.raw if plain else t.alt and t.images > 0, "the interface", pump=t.pump)
 
     def say(text, replies=0):

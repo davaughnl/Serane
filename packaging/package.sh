@@ -15,7 +15,7 @@ src=$(cd "$(dirname "$0")/.." && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cmake --install "$build" --prefix "$stage/serane" --strip >/dev/null
-cp "$src/LICENSE" "$src/THIRD_PARTY_NOTICES.md" "$src/README.md" "$stage/serane/"
+cp "$src/LICENSE" "$src/NOTICE" "$src/THIRD_PARTY_NOTICES.md" "$src/README.md" "$stage/serane/"
 
 if [ "$os" = macos ]; then
   # Apple silicon only runs signed code, and strip can leave a binary unsigned: sign everything ad hoc.

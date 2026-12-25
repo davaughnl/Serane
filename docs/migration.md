@@ -67,13 +67,13 @@ are covered in the [FAQ](faq.md). For editors, see
 ## Concepts that may differ
 
 - **Approvals are not a sandbox.** Choose `ask` while learning a codebase.
-  `-y`/`yolo` runs tools without approval prompts; use it only in an
+  `-y`/`sudo` runs tools without approval prompts; use it only in an
   appropriately isolated environment.
 - **Undo is file-focused.** Serane snapshots project files around changes,
   but cannot undo pushes, deployments, or other outside effects.
 - **Tools load lazily by default.** Core tools are sent every request;
   less-used tools are described on demand, keeping the fixed prefix near
-  1,895 estimated tokens in the default configuration.
+  1,901 estimated tokens in the default configuration.
 - **Team mode is opt-in.** Use `/team` or `--team`; teammates can use a
   connected provider or another installed ACP agent.
 - **Windows uses WSL2.** There is no native Windows build; build and run the

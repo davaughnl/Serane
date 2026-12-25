@@ -108,6 +108,6 @@ ToolTraits automation_traits(const std::string& name, const Value& input, Approv
   const bool observes = action == "snapshot" || action == "tabs" || action == "apps" ||
                         action == "debug" || action == "wait" || action == "screenshot" || action == "status";
   // A browser runs in a separate profile with downloads disabled. Desktop input can edit workspace files.
-  return {name == "computer" && !observes, false, mode != ApprovalMode::Yolo};
+  return {name == "computer" && !observes, false, mode != ApprovalMode::Sudo};
 }
 }

@@ -95,15 +95,15 @@ check(len(asked) == 1 and "denied" in results(bodies[-1])[0] if len(bodies) > 2 
       "an address the model changed isn't fetched without approval", out)
 bodies, asked, out, code = run([[fetch("https://given.example.com/a")]], prompt="read https://given.example.com/a, please")
 check(len(asked) == 1 and code == 0, "an address the user gave is", out)
-bodies, asked, out, code = run([[fetch("https://made-up.example.com/")]], "--approvals", "yolo")
-check(len(asked) == 1, "yolo doesn't ask", out)
+bodies, asked, out, code = run([[fetch("https://made-up.example.com/")]], "--approvals", "sudo")
+check(len(asked) == 1, "sudo doesn't ask", out)
 bodies, asked, out, code = run([[SEARCH]], "--approvals", "ask")
 check(not asked, "ask mode asks before a search", out)
 
-bodies, asked, out, code = run([[fetch("http://localhost:3000/"), ["web_search", {"query": ""}]]], "--approvals", "yolo")
+bodies, asked, out, code = run([[fetch("http://localhost:3000/"), ["web_search", {"query": ""}]]], "--approvals", "sudo")
 check(not asked and "local" in results(bodies[1])[0] and "query" in results(bodies[1])[1], "bad input never leaves", str(results(bodies[1])))
 
-bodies, asked, out, code = run([[SEARCH, ["bash", {"command": "echo key=$EXA_API_KEY."}]]], "--approvals", "yolo", env={"EXA_API_KEY": KEY})
+bodies, asked, out, code = run([[SEARCH, ["bash", {"command": "echo key=$EXA_API_KEY."}]]], "--approvals", "sudo", env={"EXA_API_KEY": KEY})
 check(asked[0][0].get("x-api-key") == KEY, "the key is sent to Exa")
 check("key=." in results(bodies[1])[1] and KEY not in json.dumps(bodies) and KEY not in out, "and kept from commands and the model", out)
 
