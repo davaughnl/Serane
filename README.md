@@ -12,6 +12,8 @@ Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
 ![SERANE pixel interface with conversations, the horizon splash, a file mention menu, and a changes panel](docs/assets/serane-window.png)
 
+![SERANE demo: splash, file mention menu, working, approval, done, and changes panel](docs/assets/serane-demo.gif)
+
 > **Private preview.** SERANE is not publicly released yet: there is no public download, Homebrew package, or npm SDK
 > today. If you have access to this repository, build it from source as shown in [Quick start](#quick-start).
 > Public installers and releases will come at launch.
