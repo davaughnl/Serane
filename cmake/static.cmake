@@ -23,6 +23,47 @@ FetchContent_Declare(mbedtls
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(mbedtls)
 
+# zlib, brotli and nghttp2, so the static build speaks gzip/br and HTTP/2 like a system libcurl does
+# (src/http.cpp advertises exactly what curl_version_info reports). Pinned sources, libraries only;
+# curl's find modules are pointed at these targets, so nothing is taken from the system.
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(zlib
+  URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+  URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(zlib)
+if(NOT TARGET ZLIB::ZLIB)
+  add_library(ZLIB::ZLIB ALIAS zlibstatic)
+endif()
+set(ZLIB_INCLUDE_DIR "${zlib_SOURCE_DIR};${zlib_BINARY_DIR}" CACHE PATH "" FORCE)
+set(ZLIB_LIBRARY zlibstatic CACHE FILEPATH "" FORCE)
+
+set(BROTLI_DISABLE_TESTS ON CACHE BOOL "" FORCE)
+FetchContent_Declare(brotli
+  URL https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz
+  URL_HASH SHA256=e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(brotli)
+set(BROTLI_INCLUDE_DIR "${brotli_SOURCE_DIR}/c/include" CACHE PATH "" FORCE)
+set(BROTLIDEC_LIBRARY brotlidec CACHE FILEPATH "" FORCE)
+set(BROTLICOMMON_LIBRARY brotlicommon CACHE FILEPATH "" FORCE)
+set(BROTLI_USE_STATIC_LIBS ON CACHE BOOL "" FORCE)
+
+set(ENABLE_LIB_ONLY ON CACHE BOOL "" FORCE)
+set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
+FetchContent_Declare(nghttp2
+  URL https://github.com/nghttp2/nghttp2/releases/download/v1.65.0/nghttp2-1.65.0.tar.gz
+  URL_HASH SHA256=8ca4f2a77ba7aac20aca3e3517a2c96cfcf7c6b064ab7d4a0809e7e4e9eb9914
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(nghttp2)
+set(NGHTTP2_INCLUDE_DIR "${nghttp2_SOURCE_DIR}/lib/includes" CACHE PATH "" FORCE)
+set(NGHTTP2_LIBRARY nghttp2_static CACHE FILEPATH "" FORCE)
+set(NGHTTP2_USE_STATIC_LIBS ON CACHE BOOL "" FORCE)
+
 # libcurl: HTTP and HTTPS only (proxies included, as sandboxes often set HTTPS_PROXY), nothing optional. Its mbedTLS lookup is pointed at the targets above.
 set(MBEDTLS_INCLUDE_DIR "${mbedtls_SOURCE_DIR}/include" CACHE PATH "" FORCE)
 set(MBEDTLS_LIBRARY mbedtls CACHE STRING "" FORCE)
@@ -35,7 +76,8 @@ foreach(opt BUILD_SHARED_LIBS BUILD_CURL_EXE BUILD_TESTING BUILD_EXAMPLES BUILD_
             CURL_USE_CMAKECONFIG CURL_ENABLE_EXPORT_TARGET PICKY_COMPILER)
   set(${opt} OFF CACHE BOOL "" FORCE)
 endforeach()
-foreach(opt BUILD_STATIC_LIBS CURL_USE_MBEDTLS CURL_DISABLE_INSTALL ENABLE_THREADED_RESOLVER)
+foreach(opt BUILD_STATIC_LIBS CURL_USE_MBEDTLS CURL_DISABLE_INSTALL ENABLE_THREADED_RESOLVER
+            CURL_ZLIB CURL_BROTLI USE_NGHTTP2)
   set(${opt} ON CACHE BOOL "" FORCE)
 endforeach()
 foreach(feature DICT FILE FTP GOPHER IMAP IPFS LDAP LDAPS MQTT POP3 RTSP SMTP TELNET TFTP WEBSOCKETS MIME FORM_API)
@@ -54,7 +96,7 @@ if(NOT TARGET CURL::libcurl)
   add_library(CURL::libcurl ALIAS libcurl_static)
 endif()
 # Built for size, in sections the linker can drop: only what serane calls stays.
-foreach(lib libcurl_static mbedtls mbedx509 mbedcrypto)
+foreach(lib libcurl_static mbedtls mbedx509 mbedcrypto zlibstatic brotlicommon brotlidec nghttp2_static)
   target_compile_options(${lib} PRIVATE -Os -ffunction-sections -fdata-sections)
 endforeach()
 

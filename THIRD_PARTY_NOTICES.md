@@ -11,7 +11,9 @@ Serane itself is under the [Apache License, Version 2.0](LICENSE). The binary al
 | Mozilla CA certificates (2026-12-03, as published by curl.se) | root certificates in the static Linux build, for systems that have none | MPL-2.0 | https://curl.se/docs/caextract.html |
 | mimalloc 3.7.2 | the memory allocator of the static Linux build, compiled in | MIT | https://github.com/microsoft/mimalloc |
 | musl, LLVM libc++ | the C and C++ libraries of the static Linux build, from Zig | MIT; Apache-2.0 with LLVM exception | https://musl.libc.org, https://libcxx.llvm.org |
-| zlib | used by AXTUI, linked from the system | zlib | https://zlib.net |
+| zlib 1.3.1 | gzip replies in the static Linux build, compiled in; also used by AXTUI, linked from the system | zlib | https://zlib.net |
+| brotli 1.1.0 | brotli replies in the static Linux build, compiled in (decoder only) | MIT | https://github.com/google/brotli |
+| nghttp2 1.65.0 | HTTP/2 in the static Linux build, compiled in | MIT | https://nghttp2.org |
 | playwright-core 1.66.0 | optional browser control (`automation/`), downloaded when first used, not part of the binary | Apache-2.0 | https://github.com/microsoft/playwright |
 
 QuickJS's notice: Copyright (c) 2017-2026 Fabrice Bellard, Copyright (c) 2017-2024 Charlie Gordon,

@@ -41,7 +41,7 @@ class Releases:
                 if not self.path.startswith(f"/download/v{NEW}/"):
                     return self.send_error(404)
                 sha = "0" * 64 if releases.broken else hashlib.sha256(releases.archive).hexdigest()
-                names = [f"serane-{o}-{a}.tar.gz" for o in ("macos", "linux") for a in ("arm64", "x86_64")]
+                names = [f"serane-{o}-{a}.tar.{x}" for o in ("macos", "linux") for a in ("arm64", "x86_64") for x in ("gz", "zst")]
                 body = "".join(f"{sha}  {n}\n" for n in names).encode() if name == "SHA256SUMS" else releases.archive
                 self.send_response(200)
                 self.send_header("content-length", str(len(body)))

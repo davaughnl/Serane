@@ -196,7 +196,7 @@ def test_request():
     check(all((t["type"] == "custom" and t["format"] == {"type": "text"} and "raw text" in t["description"])
               if t["name"] in freeform and b["model"].startswith("gpt-") else
               (t["type"] == "function" and t["strict"] is False and t["parameters"]["type"] == "object")
-              for t in b["tools"]) and all("eager_input_streaming" not in t for t in b["tools"]) and {t["name"] for t in b["tools"]} == {"search", "read_file", "write_file", "edit_file", "apply_patch", "bash", "process", "exec", "web_search", "web_fetch"}, "tools are converted")
+              for t in b["tools"]) and all("eager_input_streaming" not in t for t in b["tools"]) and {t["name"] for t in b["tools"]} == {"search", "read_file", "apply_patch", "bash", "exec", "tools"}, "tools are converted")
 
 
 def test_reasoning_summaries():

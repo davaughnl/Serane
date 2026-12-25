@@ -68,9 +68,9 @@ int progress_cb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
   return c->cancel->load() || (c->cancel_too && c->cancel_too->load()) ? 1 : 0;
 }
 
-// Only advertise encodings this libcurl can actually decode: the static
-// build (cmake/static.cmake) compiles zlib and brotli out, and a server
-// that took "gzip, br" at face value would send a body we cannot read.
+// Only advertise encodings this libcurl can actually decode: a server that
+// took "gzip, br" at face value would send a body we cannot read if this
+// build's libcurl lacked zlib or brotli.
 const char* accept_encoding() {
   static const char* const encodings = [] {
     const int features = curl_version_info(CURLVERSION_NOW)->features;
@@ -99,8 +99,8 @@ void set_common(CURL* curl) {
   // callbacks still fire as data arrives rather than at end of body.
   if (const char* encodings = accept_encoding())
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, encodings);
-  // HTTP/2 over TLS where this libcurl has it (the static build compiles
-  // nghttp2 out); 2TLS falls back to HTTP/1.1 for plain HTTP and whenever
+  // HTTP/2 over TLS where this libcurl has it; 2TLS falls back to
+  // HTTP/1.1 for plain HTTP and whenever
   // ALPN does not agree on h2, so no server can be broken by asking.
   if (http2_supported()) curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
   // TLS session resumption for reconnects after the pooled connection has

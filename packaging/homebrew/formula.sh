@@ -23,7 +23,7 @@ class Serane < Formula
   desc "Fast, minimal coding agent in one C++ binary"
   homepage "https://github.com/$repo"
   version "$version"
-  license "MIT"
+  license "Apache-2.0"
 
   on_macos do
     depends_on macos: :ventura

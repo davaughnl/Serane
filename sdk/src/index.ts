@@ -7,7 +7,7 @@ export interface Options {
   provider?: string;
   model?: string;
   effort?: string;
-  approvals?: "ask" | "auto" | "yolo";
+  approvals?: "ask" | "read" | "auto" | "yolo";
   env?: Record<string, string | undefined>;
 }
 

@@ -21,10 +21,8 @@ issues in a new release; there is no bug bounty at this time.
 
 ## Supported versions
 
-SERANE is in private preview and has not had a public release yet.
-Only the latest build from `master` is supported. Once public releases
-begin, security fixes will land in the latest release; older releases
-will not be patched.
+Only the latest release is supported. Security fixes land in a new
+release; older releases are not patched.
 
 ## What leaves your machine
 
@@ -41,15 +39,17 @@ Network traffic goes only to services you configure or invoke:
   them off with `--no-web` or `SERANE_WEB=off`.
 - **Update check.** At most every 6 hours, SERANE asks GitHub for the
   latest release version. No code, prompts, or usage data are sent.
-  Turn it off with `SERANE_UPDATE_CHECK=off`. During the private
-  preview there is no public release, so the check finds nothing.
+  Turn it off with `SERANE_UPDATE_CHECK=off`.
 - **Downloads you trigger.** The SSH helper binary and the browser
   automation bundle are downloaded from this project's releases on
-  first use and checked against published checksums. During the
-  private preview these downloads cannot work until launch.
+  first use and checked against published checksums.
 - **MCP servers and plugins you configure** receive whatever you
   configure them to receive. Project MCP configuration asks for trust
   once per folder.
+- **External ACP agents and team-mode children** (`-a claude`, team
+  roles on another provider or agent) receive the prompts and file
+  contents needed for their task, under that agent's or provider's
+  privacy policy.
 
 ## Keys and local data
 
@@ -95,6 +95,5 @@ Network traffic goes only to services you configure or invoke:
 
 ## Verifying downloads
 
-At launch, releases will publish `SHA256SUMS` alongside the archives,
-and `install.sh` verifies checksums before installing. Until then,
-build from source from a checkout you trust.
+Releases publish `SHA256SUMS` alongside the archives, and
+`install.sh` verifies checksums before installing.

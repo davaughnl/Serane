@@ -1,8 +1,7 @@
 # Contributing to SERANE
 
 SERANE is a tiny, fast, token-efficient coding agent for your terminal,
-written in C++20. It is currently in private preview; contributions are
-welcome from people with repository access.
+written in C++20. Contributions are welcome.
 
 ## Build and test
 

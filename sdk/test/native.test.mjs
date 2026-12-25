@@ -48,7 +48,7 @@ test("native ACP with a loopback Chat Completions server", { skip: !binary, time
         args: [fileURLToPath(new URL("../examples/warehouse.mjs", import.meta.url))] }]
     });
     const reply = await s.prompt("Hello", { onEvent: event => events.push(event) });
-    assert.equal(reply.text, "hi");
+    assert.ok(reply.text.endsWith("hi"), reply.text); // an undo-disk notice may precede it
     assert.ok(requests[1]?.includes("12 keyboards"), JSON.stringify(events));
   } finally {
     await client.close();

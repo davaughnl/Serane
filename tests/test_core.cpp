@@ -1769,7 +1769,9 @@ static void test_search_cache() {
   CHECK(unwrap_lazy("tools", json::parse(R"({"action":"call","tool":"edit_file","input":{"path":"a"}})"), tool, input) &&
         tool == "edit_file" && input["path"].as_str() == "a");
   CHECK(!unwrap_lazy("tools", json::parse(R"({"action":"describe","tool":"edit_file"})"), tool, input));
-  CHECK(!unwrap_lazy("tools", json::parse(R"({"action":"call","tool":"bash","input":{}})"), tool, input));
+  CHECK(unwrap_lazy("tools", json::parse(R"({"action":"call","tool":"bash","input":{"command":"ls"}})"), tool, input) &&
+        tool == "bash");  // eager in core mode, loader-riding in exec mode
+  CHECK(!unwrap_lazy("tools", json::parse(R"({"action":"call","tool":"apply_patch","input":{}})"), tool, input));
   CHECK(!unwrap_lazy("tools", json::parse(R"({"action":"call","tool":"process","input":5})"), tool, input));
 }
 

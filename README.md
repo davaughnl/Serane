@@ -127,6 +127,7 @@ There are two ways to use a model:
 | `opencode`, `opencode-go` | `OPENCODE_API_KEY` | `gpt-6.2-sol`, `grok-4.7` |
 | `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` |
 | `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| `cerebras` | `CEREBRAS_API_KEY` | `inkling-2-small` |
 | `lyber` | `LYBER_API_KEY` | `deepseek-v4.1-flash-1214-abliterated` |
 
 Without `-s`, SERANE uses the provider you last chose with `/model`, else Anthropic if it has a key, else the only other one
@@ -164,7 +165,8 @@ account. Requests count towards your plan's limits. serane never reads Codex's o
 
 ### Editing files
 
-`edit_file` replaces one exact string. If several matches exist, it reports the count and line numbers.
+`edit_file` replaces one exact string. If several matches exist, it reports the count and line numbers
+(unless the model passes `replace_all`, which replaces every match).
 If no match exists, it can suggest a nearby line and show the first difference. Suggestions never change files.
 `write_file` writes one whole file. `apply_patch` changes many files in one
 call, in the patch format OpenAI's Codex uses (`*** Begin Patch`, then `*** Add File:`, `*** Update File:` with an
@@ -191,8 +193,9 @@ and `load(key)` keep JSON values between scripts, and `exit()` ends one early. T
 through tools. Each call is approved, snapshotted for undo, checked and shown like one the model made itself. If the
 user declines a call, the script stops. JavaScript may run for 30 seconds, not counting time in tools.
 
-With `--tools exec` (or `SERANE_TOOLS=exec`), only `exec`, `apply_patch` and the `tools` loader are sent
-every request; `search`, `read_file`, `bash` and the on-demand tools run as `exec` host calls, with compact
+With `--tools exec` (or `SERANE_TOOLS=exec`), of the built-in tools only `exec`, `apply_patch` and the
+`tools` loader are sent every request (browser/computer, MCP, wake and team `task` tools still are, when
+enabled); `search`, `read_file`, `bash` and the on-demand tools run as `exec` host calls, with compact
 signatures in the `exec` description and full definitions via the loader's `describe`. That shrinks the fixed
 prefix further, at the cost of more JavaScript per step. The default, `--tools core`, keeps the core tools
 native. Resumed conversations keep the tools they were saved with.
@@ -693,7 +696,8 @@ change files (default: only `worker`). `model` and `effort` are the agent's own 
 "have grok review this": the model can pick an agent for one task.
 
 The model IDs are examples. A role takes `description` (required for your own roles), `provider`, `model`, `effort`,
-`tools` (from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`; default `read_file`), `instructions` or
+`tools` (from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`, `web_search`,
+`web_fetch`; default `read_file`), `instructions` or
 `instructionsFile`, and `maxTurns` (default 40). The orchestrator takes only `provider`, `model` and `effort`, and only
 when `-s` and `-m` aren't given. Every role's provider is checked at startup. `serane team` and `/team` list the roles and
 the model each one uses; `/team on` and `/team off` apply from the next conversation (`/clear` starts one).
@@ -718,7 +722,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 - **Agent** (`serane acp`): add it to the gx desktop app with `~/.gx/agents.json`:
   `{"agents": {"serane": {"label": "serane CLI", "command": "~/.local/bin/serane", "args": ["acp"]}}}`. Apps that can open a
   terminal for it, such as that one, offer "Sign in with ChatGPT" if no provider is set up.
-  In Zed, add an `agent_servers` entry with the same command. Modes `ask`/`auto`/`yolo`; model and effort as config options.
+  In Zed, add an `agent_servers` entry with the same command. Modes `ask`/`read`/`auto`/`yolo`; model and effort as config options.
   At startup it loads your login shell's environment, so tools like `npm` are found even when the editor was
   started from the Dock; variables set by the editor win. If the editor sets any provider's key or address,
   none are taken from the shell.
@@ -732,7 +736,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 - [FAQ and troubleshooting](docs/faq.md) — PATH, provider keys, pixel terminal, undo disk space, MCP trust, updates and Windows/WSL2.
 - [Serane in Zed over ACP](docs/acp-zed.md) — `agent_servers` settings, verification and fixes.
 
-## Numbers (Apple Silicon, release build)
+## Numbers (release build)
 
 Current verified Linux x86-64 figures: **2.42 MB** stripped on disk, **1.08 MB** as the .tar.zst download, a **~1,895-token** fixed prefix (mock-endpoint capture, four characters per token), and **1.57 ms** median repeat files-mode search in a 615-file repository.
 
@@ -804,10 +808,11 @@ cmake -S . -B build && cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Building needs CMake 3.20+, a C++20 compiler and libcurl. On macOS, the pixel interface's library,
+Building needs CMake 3.20+, a C++20 compiler and libcurl. The pixel interface's library,
 [AXTUI](https://github.com/govijr/TUITron), is fetched at a pinned commit, unless a checkout is next to this folder as
-`../AXTUI` or at `-DSERANE_AXTUI_DIR=<path>`. On Linux, or with `-DSERANE_PIXEL_UI=OFF`, serane builds with the text
-interface alone.
+`../AXTUI` or at `-DSERANE_AXTUI_DIR=<path>`. On Linux it also needs FreeType, HarfBuzz and Fontconfig
+development packages (`SERANE_PIXEL_UI=AUTO`, the default, falls back to the text interface without them;
+`=ON` fails loudly, `=OFF` builds text alone). The release Linux binary is the static text build below.
 
 To use `serane` from any folder, install it in a folder on your `PATH`. Run this again after each build to update it:
 
@@ -830,7 +835,7 @@ tests/static/smoke.sh build-linux-x86_64/serane   # on Linux: checks it there an
 ```
 
 Under the hood that's `-DSERANE_STATIC=ON` with `cmake/toolchains/zig-linux-musl.cmake`. It has everything but the
-pixel interface, which needs macOS.
+pixel interface, which the static build leaves out.
 
 serane keeps its files in `~/.serane`, apart from the gx desktop app's, which are in `~/.gx`. All this command reads from
 there is `~/.gx/agents.json`. Its settings start with `SERANE_`.

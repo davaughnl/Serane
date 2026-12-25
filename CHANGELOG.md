@@ -1,10 +1,8 @@
 # Changelog
 
-All notable changes to SERANE are recorded here. SERANE is in private
-preview and has not had a public release yet, so there are no released
-versions to list.
+All notable changes to SERANE are recorded here.
 
-## Unreleased (private preview)
+## Unreleased
 
 - SERANE identity: clean horizon/orbit pixel interface with the SERANE
   wordmark, matching site hero and README screenshot.
@@ -18,11 +16,9 @@ versions to list.
   search, MCP, ACP, and optional browser/computer use.
 - Node.js SDK in `sdk/` (not published to npm yet; it will be
   published only when it is ready for customers).
-- Honest private-preview documentation: build from source with
-  repository access today; public installers, Homebrew, releases, and
-  the SDK come at launch.
+- Public documentation: Homebrew, install script, releases, and the
+  SDK in `sdk/`.
 - Trust documentation: [SECURITY.md](SECURITY.md) and
   [docs/privacy.md](docs/privacy.md).
 
-Public releases, once they begin, will be listed here with their
-version numbers and dates.
+Releases are listed here with their version numbers and dates.

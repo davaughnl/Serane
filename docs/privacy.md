@@ -16,6 +16,9 @@ listed does not leave your computer.
 | Latest-version lookup (no code, prompts, or usage data) | GitHub releases | At most every 6 hours at session start | `SERANE_UPDATE_CHECK=off` |
 | SSH helper binary / browser automation download | This project's GitHub releases, checksum-verified | First use of `serane ssh` / `--browser` | Don't use those features |
 | MCP tool inputs and results | The MCP servers you configured | When the model calls them | Remove the server from `~/.serane/mcp.json` / `./.mcp.json` |
+| Prompts and file contents for a delegated task | The external ACP agent (`-a <id>`) or team-role provider/agent you configured | `-a` sessions and team-mode tasks | Don't use `-a` or team mode |
+| Sign-in and model-list requests | ChatGPT sign-in, and the provider whose models or key are being checked | `serane login`, `/login`, `serane models` | Don't sign in or list models |
+| Update archive download | This project's GitHub releases, checksum-verified | When you run `/update` or accept an update | `SERANE_UPDATE_CHECK=off`; don't update |
 | Browser snapshots, screenshots, typed text | Into the conversation, then to your model provider and local session log | `--browser` / `--computer-use` sessions, each operation approved | Don't pass those flags; `--no-save` keeps it off disk |
 | What the model reads on an SSH server | Your model provider, relayed through your computer (keys never leave it) | `serane ssh` sessions | Don't use `serane ssh` |
 
