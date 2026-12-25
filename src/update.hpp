@@ -62,6 +62,8 @@ void run_update(const Installation& to, const std::atomic<bool>& cancel, const U
 
 // Where releases are: SERANE_RELEASES, or this repository's on GitHub.
 std::string releases_url();
+// The latest release's version, asked now. "" with `error` set if it couldn't be told.
+std::string latest_release(const std::atomic<bool>& cancel, std::string& error);
 // Runs a program that installs something. Why it failed, or "".
 std::string run_step(const std::vector<std::string>& argv, const EnvList& extra, const std::atomic<bool>& cancel, long timeout_ms);
 

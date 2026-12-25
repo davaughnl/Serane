@@ -7,6 +7,7 @@
 
 #include "axtui/loop.hpp"
 #include "display_path.hpp"
+#include "pixel_terminal.hpp"
 #include "repl.hpp"
 #include "ui/bridge.hpp"
 #include "ui/view.hpp"
@@ -36,14 +37,7 @@ class Started : public axtui::App {
 
 // Whether to try: the terminal is one known to show images with the kitty graphics protocol, or SERANE_UI=pixel
 // says to try anyway. Trying costs a moment, and a terminal that doesn't answer the checks costs more.
-bool worth_trying() {
-  auto env = [](const char* name) { const char* v = std::getenv(name); return std::string(v ? v : ""); };
-  if (env("SERANE_UI") == "pixel") return true;
-  if (!env("TMUX").empty() || !env("STY").empty()) return false;
-  const std::string program = env("TERM_PROGRAM"), term = env("TERM");
-  return program == "rex" || program == "gx" || program == "ghostty" || program == "WezTerm" || !env("KITTY_WINDOW_ID").empty() ||
-         term == "xterm-kitty" || term == "xterm-ghostty";
-}
+bool worth_trying() { return pixel_terminal().eligible; }
 
 }  // namespace
 

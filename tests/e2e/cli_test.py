@@ -181,6 +181,28 @@ def test_exit_codes():
     check(code == 2, "--max-turns with --agent is rejected", out)
 
 
+def test_doctor():
+    home = tempfile.mkdtemp(dir=work)
+    env = {"PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_API_KEY": "canary-secret-value"}
+    def run(*args, **extra):
+        p = subprocess.run([AX, "doctor", *args], cwd=ws, env={**env, **extra}, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30)
+        return p.returncode, p.stdout + p.stderr
+    code, out = run()
+    check(code == 0 and "SERANE doctor" in out and "anthropic (environment)" in out and
+          "canary-secret-value" not in out, "doctor checks offline and never prints a key", out)
+    check(not os.path.exists(f"{home}/.serane"), "doctor creates nothing", out)
+    code, out = run("--json")
+    data = json.loads(out)
+    check(code == 0 and data["ok"] and {c["id"] for c in data["checks"]} >=
+          {"install.path", "providers", "config.permissions", "terminal.pixel", "git", "undo.disk", "mcp.config"},
+          "doctor --json has stable check ids", out)
+    code, out = run("--bogus")
+    check(code == 2 and "doctor doesn't take" in out, "doctor usage error exits 2", out)
+    code, out = run("--json", ANTHROPIC_API_KEY="")
+    check(code == 1 and not json.loads(out)["ok"], "doctor fails with no provider connected", out)
+
+
 def test_search_hint():
     _, _, api = one_shot(["done"])
     system = api.bodies[0]["system"][0]["text"]
@@ -1823,7 +1845,7 @@ if __name__ == "__main__":
         work = os.path.realpath(work)
         ws = os.path.join(work, "ws")
         os.makedirs(ws)
-        for test in (test_exit_codes, test_search_hint, test_tools_loader, test_tools_exec_mode, test_guards, test_approval_screen, test_apply_patch, test_exec, test_snapshot_reuse,
+        for test in (test_exit_codes, test_doctor, test_search_hint, test_tools_loader, test_tools_exec_mode, test_guards, test_approval_screen, test_apply_patch, test_exec, test_snapshot_reuse,
                      test_acp, test_acp_client, test_instructions, test_login_env, test_processes, test_acp_processes,
                      test_stop_reasons, test_retries, test_refusal, test_rejected_results, test_compaction, test_tags,
                      test_mcp_images, test_keys, test_sessions, test_session_crashes, test_session_cuts, test_session_full_disk,

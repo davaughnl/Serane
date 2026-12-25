@@ -23,6 +23,7 @@
 #include "agent.hpp"
 #include "calls.hpp"
 #include "composer.hpp"
+#include "doctor.hpp"
 #include "history.hpp"
 #include "login_env.hpp"
 #include "mcp.hpp"
@@ -63,7 +64,9 @@ void usage() {
       "  serane plugin add <folder or git URL[#tag]> | list | remove <name>\n"
       "                                  plugins: skills, commands and MCP servers (-y: don't ask)\n"
       "  serane team                    list team-mode roles and the model that fills each\n"
-      "  serane mcp                     connect to configured MCP servers and list their tools\n\n"
+      "  serane mcp                     connect to configured MCP servers and list their tools\n"
+      "  serane doctor [--json] [--online] [--strict]\n"
+      "                                  check install, providers, config and terminal (offline, read-only)\n\n"
       "options:\n"
       "  -c, --continue        continue the last conversation in this folder\n"
       "  -r, --resume          choose a conversation from this folder to continue\n"
@@ -222,6 +225,8 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::string(argv[1]) == "--relay-protocol") return std::printf("%d\n", ax::kRelayProtocol), 0;
   if (argc == 3 && std::string(argv[1]) == "--relay-bridge") return ax::run_relay_bridge(argv[2]);
   if (argc > 1 && std::string(argv[1]) == "ssh") return ax::run_ssh({argv + 2, argv + argc});
+  // Early, before the usage log or curl: doctor is read-only and offline unless --online.
+  if (argc > 1 && std::string(argv[1]) == "doctor") return ax::run_doctor({argv + 2, argv + argc});
 
   ax::Config cfg;
   cfg.color = isatty(STDOUT_FILENO) && !env("NO_COLOR");

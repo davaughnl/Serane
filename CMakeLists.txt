@@ -120,6 +120,8 @@ add_library(axcore STATIC
   src/choices.cpp
   src/update.cpp
   src/update_cli.cpp
+  src/doctor.cpp
+  src/pixel_terminal.cpp
   src/plugins.cpp
   src/plugin_prompts.cpp
   src/plugin_cli.cpp
@@ -299,6 +301,9 @@ add_test(NAME ssh COMMAND ssh_tests)
 add_executable(catalog_tests tests/test_catalog.cpp)
 target_link_libraries(catalog_tests PRIVATE axcore)
 add_test(NAME catalog COMMAND catalog_tests)
+add_executable(doctor_tests tests/test_doctor.cpp)
+target_link_libraries(doctor_tests PRIVATE axcore)
+add_test(NAME doctor COMMAND doctor_tests)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   add_test(NAME automation_disabled COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/automation_test.py $<TARGET_FILE:serane>)

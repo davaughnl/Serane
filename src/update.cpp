@@ -110,6 +110,10 @@ std::string releases_url() {
   return url.empty() ? "https://github.com/davaughnl/Serane/releases" : url;
 }
 
+std::string latest_release(const std::atomic<bool>& cancel, std::string& error) {
+  return find_latest(cancel, error);
+}
+
 std::string run_step(const std::vector<std::string>& argv, const EnvList& extra, const std::atomic<bool>& cancel,
                      long timeout_ms) {
   const ProcResult r = run_process(argv, "/", timeout_ms, &cancel, extra);
