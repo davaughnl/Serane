@@ -1,9 +1,8 @@
 # Serane in Zed over ACP
 
 SERANE can run as an Agent Client Protocol (ACP) agent with `serane acp`.
-Zed can launch it as a custom external agent. During private preview, build
-SERANE from source first if you have repository access; there is no public
-download yet.
+Zed can launch it as a custom external agent. Install SERANE first
+(`brew install davaughnl/tap/serane`), then connect a provider.
 
 ## 1. Verify the binary and provider
 

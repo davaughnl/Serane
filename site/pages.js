@@ -3,14 +3,13 @@ const sdk = "Node.js SDK";
 const intro = "Getting started";
 
 export const script = "curl -fsSL https://raw.githubusercontent.com/davaughnl/Serane/master/install.sh | sh";
-export const build = `# Requires access to the private preview repository; sign in to GitHub first
-git clone https://github.com/davaughnl/Serane.git serane
+export const build = `git clone https://github.com/davaughnl/Serane.git serane
 cd serane
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 export PATH="$PWD/build:$PATH"
 serane --help`;
-const install = `# From a checkout of the private preview repository
+const install = `# From a repository checkout
 npm ci --prefix sdk
 npm run build --prefix sdk`;
 const connect = `import { Serane } from "serane-sdk";
@@ -38,20 +37,20 @@ export const pages = [
       "The terminal and SDK use the same engine. Your provider handles inference, while file operations and commands run on your machine."],
     ["Choose an interface", "Use the [command line](cli) for interactive work or a single task. Use the [Node.js SDK](sdk) to manage conversations, stream responses and build your own approval UI.",
       "Already building an editor? Run `serane acp` to speak Agent Client Protocol directly. To extend what the agent can do, connect [MCP tools](tools)."],
-    ["Before you start", "SERANE is in private preview: there is no public download, Homebrew package, or npm SDK yet. If you have access to the repository, build it from source. Public installers and releases will come at launch.",
+    ["Before you start", "Install SERANE with Homebrew (`brew install davaughnl/tap/serane`), the install script, or build it from source. Then start with `serane -s openai`, or run `serane` and connect a provider with `/login`.",
       "SERANE is free and open source under the Apache License, Version 2.0. Bring your own provider API key or plan; you pay that provider for model use, not SERANE.",
       "Use a trusted project. Model requests can include code, tool output and instructions from your workspace. Approval rules are not a sandbox.",
       "Start with [installation](installation), then choose a [model provider](providers)."]],
   [intro, "installation", "Installation",
-    "Private preview: build from source if you have access to the repository. Public releases and installers come at launch.",
-    ["Build from source", "This is the only way to run SERANE today, and it requires access to the private repository. Sign in to GitHub first, then clone and build on macOS 13 or newer, or on Linux. There is no native Windows build; on Windows, build and run the Linux version inside WSL2.", ["Shell", build],
+    "Install SERANE with Homebrew, the install script, or build it from source. Then run `serane -s openai`.",
+    ["Homebrew", "On macOS or Linux with Homebrew:", ["Shell", "brew install davaughnl/tap/serane\nserane -s openai"]],
+    ["Install script", "One command, no sudo. The script installs to `~/.local/share/serane` and `~/.local/bin`. The Linux builds are static, so they run on any distribution. There is no native Windows build; on Windows, run the Linux version inside WSL2.", ["Shell", script + "\nserane -s openai"]],
+    ["Build from source", "Clone and build on macOS 13 or newer, or on Linux.", ["Shell", build],
       "The PATH change lasts for this shell. For a build without QuickJS, add `-DSERANE_EXEC=OFF` to the configure command. Without AXTUI the CLI uses its text interface."],
     ["Prerequisites", "To build from source on macOS or Linux, install CMake 3.20 or newer, a C++20 compiler and the libcurl development files. The default build fetches QuickJS for the `exec` tool."],
     ["Install locally", "Optional: install your build to your home directory and add `~/.local/bin` to your shell’s PATH.", ["Shell", "cmake --install build --prefix ~/.local --strip"],
-      "Next, configure a [provider](providers). For application development, see the [Node.js SDK](sdk); it is not published to npm yet."],
-    ["At launch", "Public releases, a Homebrew package, and this install script will provide the one-command install. They do not work publicly yet, because the repository and its releases are private.", ["Shell", script],
-      "The script will install to `~/.local/share/serane` and `~/.local/bin`, without sudo. The Linux builds are static, so they run on any distribution."],
-    ["Update", "During the private preview there are no public releases to update to, so the update check will not find one; rebuild from source for newer code. At launch, Serane will look for a new version when a session starts, and `/update` will install it."]],
+      "Next, configure a [provider](providers). For application development, see the [Node.js SDK](sdk)."],
+    ["Update", "Serane looks for a new version when a session starts, at most once every 6 hours, and `/update` installs it. Homebrew installs update with `brew upgrade`. Set `SERANE_UPDATE_CHECK=off` to turn the check off."]],
   [intro, "providers", "Models & providers",
     "Select who receives your prompts and which model handles the conversation.",
     ["Connect in a session", "Start `serane` and type `/login`. Sign in with ChatGPT in your browser, or choose a provider and paste its API key. You can connect as many as you like.",
@@ -117,7 +116,7 @@ serane restore`],
     ["Your keys", "Model requests go back through the SSH connection, and your computer adds the key. What the model reads on the server still goes to your model provider.",
       ["Note", "Someone who controls the server can’t read your key, but can make model requests while the session is open. Your computer passes on at most 500, or the number you set with `--max-requests`."]],
     ["Requirements", "Linux on x86_64 or arm64, and a user who can sign in with ssh. Servers that forbid forwarding work too.",
-      "Private preview note: the first session downloads a static Linux Serane from that version’s release. There is no public release yet, so that download will fail until launch unless the binary is already cached."]],
+      "The first session downloads a static Linux Serane from that version’s release to `~/.serane/remote` and checks its checksum; later sessions reuse the cached copy."]],
   [cli, "websearch", "Web search",
     "Serane can search the web and read public pages, with any model provider. It uses Exa.",
     ["Searching", "Nothing to set up: ask for something current and it searches. Exa limits how much you can search without a key. To go beyond that, type `/login exa` or set `EXA_API_KEY`."],
@@ -126,11 +125,11 @@ serane restore`],
   [cli, "browser", "Browser & computer use",
     "Let Serane use web pages in Chrome, or apps on your Mac.",
     ["Browser", ["Shell", "serane --browser"],
-      "This opens an isolated Chrome. It needs Node.js 20 or later and Chrome. The first use downloads Playwright, about 3 MB, from Serane’s release. During the private preview there is no public release to download it from, so use a build from source with the automation dependencies installed until launch."],
+      "This opens an isolated Chrome. It needs Node.js 20 or later and Chrome. The first use downloads Playwright, about 3 MB, from Serane’s release and checks it against the release checksums."],
     ["macOS apps", ["Shell", "serane --computer-use"], "You can use both flags together. In normal modes, each operation asks for approval."]],
   [intro, "migration", "Migrating to SERANE",
-    "Coming from Claude Code or Codex? Map the commands and config you already know. SERANE is in private preview, so build from source if you have repository access.",
-    ["First five minutes", "Build, put `serane` on your PATH, run `/login`, choose a model with `/model`, ask a read-only question, then try a small edit and `/undo`.", ["Shell", build]],
+    "Coming from Claude Code or Codex? Map the commands and config you already know.",
+    ["First five minutes", "Install, run `/login`, choose a model with `/model`, ask a read-only question, then try a small edit and `/undo`.", ["Shell", "brew install davaughnl/tap/serane\nserane -s openai"]],
     ["Command mapping", "Interactive is `serane`; one task is `serane \"Explain the tests\"`; undo is `/undo` or `serane undo`; history is `/history` and `/resume`; approvals are `/approvals` or `--approvals ask`. Drive another agent with `serane -a claude` or `serane -a codex`, or run SERANE as an editor agent with `serane acp`.",
       ["Note", "Provider selection is `-s`, not `-p`: `serane -s openai`. SERANE rejects `-p` as an unknown option. The long form is `--provider`; `-a` selects another ACP agent."]],
     ["Config mapping", "State lives in `~/.serane/`; saved keys in `~/.serane/keys.json`; custom and local models in `~/.serane/models.json` or `SERANE_MODELS_FILE`. SERANE-specific variables use the `SERANE_` prefix, while provider keys keep names such as `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. Project instructions live in `AGENTS.md`."],
@@ -140,7 +139,7 @@ serane restore`],
     ["Wrong or missing binary", "Run `command -v serane` and `serane --version`. A build in `./build/serane` is not automatically on PATH; add that folder or install under `~/.local` and ensure `~/.local/bin` is on PATH. Another copy earlier on PATH shadows the build you meant to test."],
     ["No provider connected", "Run `/login`, then `/model`. Keys are saved in `~/.serane/keys.json`; environment keys win over saved keys. Select explicitly with `serane -s openai`, not `-p`."],
     ["No pixel interface", "Pixel UI is available in supported terminals such as Rex, Ghostty, kitty and WezTerm; elsewhere SERANE uses the text interface. `--plain` or `SERANE_UI=plain` forces text; `SERANE_UI=pixel` tries pixel in any terminal."],
-    ["Undo, MCP and updates", "Undo needs Git and free disk space; saves in `~/.serane/undo` include ignored files such as `.env`, unencrypted, so use `--no-undo` when needed. Project MCP config runs only after trust; check `/mcp`. During private preview there are no public releases for update to find; rebuild from source."],
+    ["Undo, MCP and updates", "Undo needs Git and free disk space; saves in `~/.serane/undo` include ignored files such as `.env`, unencrypted, so use `--no-undo` when needed. Project MCP config runs only after trust; check `/mcp`. Updates are checked at session start; `/update` installs a new release, and Homebrew installs update with `brew upgrade`."],
     ["Privacy, price and Windows", "There is no telemetry; traffic goes to your chosen provider, Exa for web search, configured MCP/ACP services, and the update check. SERANE is free and open source under Apache-2.0; you pay your provider. On Windows, build and run the Linux version inside WSL2."]],
   [cli, "acp-zed", "Serane in Zed (ACP)",
     "Run SERANE as a custom external agent in Zed through the Agent Client Protocol.",
@@ -150,7 +149,7 @@ serane restore`],
     ["Troubleshooting", "If Zed cannot start SERANE, use the absolute path from `command -v serane`. If no model is available, complete `/login` and `/model` in a terminal. Do not wrap `serane acp` in a script that prints to stdout; ACP uses stdout for protocol messages. Team mode is not offered in `serane acp` yet."]],
   [sdk, "sdk", "SDK quickstart",
     "Embed the same C++ agent in TypeScript or JavaScript. The SDK uses Node.js child processes, with no runtime packages or native addons.",
-    ["Install the SDK", "Private preview: the SDK is not published to npm yet, and will only be published when it is ready for customers and users. Do not expect `npm install serane-sdk` to work today. Use Node.js 20 or later and build it from a checkout of the private repository, which requires access:", ["Shell", install],
+    ["Install the SDK", "The npm package ships with the SDK release. Use Node.js 20 or later; from a repository checkout, build it with:", ["Shell", install],
       "Build the [Serane executable](installation) separately; the SDK does not bundle it. Make sure `serane` is on your PATH or provide its path when connecting.",
       "Use ESM (`.mjs` or `type: module`). TypeScript projects should install `@types/node` and use NodeNext module resolution."],
     ["Run a prompt", "Set `OPENAI_API_KEY` first or change the [provider and model](providers). Save as `app.mjs` and run `node app.mjs`.", ["JavaScript", example],

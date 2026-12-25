@@ -7,7 +7,7 @@ export function Hero() {
       <div className="hero-text">
         <h1>A tiny, fast, & token efficient coding agent.</h1>
         <div className="actions">
-          <div className="install"><code>Private preview — build from source</code></div>
+          <div className="install"><code>brew install davaughnl/tap/serane</code></div>
           <a className="cta" href="#installation">Get started<Icon name="arrow"/></a>
         </div>
         <p><span>2.39 MB binary</span><i/><span>1.17 MB download</span><i/><span>~1,895-token prefix</span><i/><span>1.57 ms repeat search</span></p>

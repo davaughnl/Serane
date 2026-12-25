@@ -21,9 +21,6 @@ Serane's downloads leave it out, as it's larger than Serane itself: the first `-
 `~/.serane/playwright-<version>`. A new Serane downloads it again only if it uses another version of Playwright.
 You can delete that folder at any time. `SERANE_RELEASES` sets another place to download from.
 
-During the private preview there are no public releases, so that download will fail until launch. Use a build from
-source with the automation dependencies installed, as below, instead.
-
 A build folder uses npm's copy instead. Install it before configuring CMake:
 
 ```sh

@@ -14,7 +14,7 @@ listed does not leave your computer.
 | Provider API key or sign-in token | That provider only, as request credentials | Every model request | — |
 | Search queries and fetched page addresses | Exa | `web_search` / `web_fetch` calls | `--no-web` or `SERANE_WEB=off` |
 | Latest-version lookup (no code, prompts, or usage data) | GitHub releases | At most every 6 hours at session start | `SERANE_UPDATE_CHECK=off` |
-| SSH helper binary / browser automation download | This project's GitHub releases, checksum-verified | First use of `serane ssh` / `--browser` | Don't use those features (downloads are unavailable during private preview) |
+| SSH helper binary / browser automation download | This project's GitHub releases, checksum-verified | First use of `serane ssh` / `--browser` | Don't use those features |
 | MCP tool inputs and results | The MCP servers you configured | When the model calls them | Remove the server from `~/.serane/mcp.json` / `./.mcp.json` |
 | Browser snapshots, screenshots, typed text | Into the conversation, then to your model provider and local session log | `--browser` / `--computer-use` sessions, each operation approved | Don't pass those flags; `--no-save` keeps it off disk |
 | What the model reads on an SSH server | Your model provider, relayed through your computer (keys never leave it) | `serane ssh` sessions | Don't use `serane ssh` |

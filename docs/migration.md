@@ -1,20 +1,15 @@
 # Migrating to SERANE
 
-SERANE is in private preview. Build it from source if you have access to the
-repository; there is no public download, Homebrew package, or npm SDK yet.
-It is free and open source under Apache-2.0, and you bring your own provider
-key or plan.
+Install SERANE with `brew install davaughnl/tap/serane`, the install script,
+or build it from source. It is free and open source under Apache-2.0, and you
+bring your own provider key or plan.
 
 ## First five minutes
 
 ```sh
-git clone https://github.com/davaughnl/Serane.git serane
-cd serane
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-export PATH="$PWD/build:$PATH"
-serane --help
-serane
+brew install davaughnl/tap/serane
+# or: curl -fsSL https://raw.githubusercontent.com/davaughnl/Serane/master/install.sh | sh
+serane -s openai
 ```
 
 In the session, use `/login` to sign in with ChatGPT or save a provider key,

@@ -1,9 +1,8 @@
 # FAQ and troubleshooting
 
-SERANE is in private preview: build from source if you have repository
-access. There is no public download, Homebrew package, or npm SDK yet.
-SERANE is free and open source under Apache-2.0; you pay your model provider,
-not SERANE.
+Install SERANE with `brew install davaughnl/tap/serane`, the install script,
+or build it from source, then run `serane -s openai`. SERANE is free and open
+source under Apache-2.0; you pay your model provider, not SERANE.
 
 ## Why does `serane` run an old build, or not run at all?
 
@@ -62,16 +61,16 @@ Exa when web search is used, configured MCP/ACP services, and the update
 check. See [Privacy](privacy.md) for the data-flow table and opt-outs such as
 `--no-web`, `SERANE_WEB=off`, and `SERANE_UPDATE_CHECK=off`.
 
-## Why doesn't update find a release?
+## How do updates work?
 
-During private preview there are no public releases, so the update check will
-not find one. Rebuild from source for newer code. Public releases and the
-one-command installer arrive at launch.
+SERANE checks for a new release at session start, at most once every 6 hours.
+`/update` installs it; Homebrew installs update with `brew upgrade`. If no
+update is offered, check that `SERANE_UPDATE_CHECK` is not set to `off` and
+that GitHub is reachable.
 
 ## Can I use it on Windows?
 
-There is no native Windows build. Build and run the Linux version inside
-WSL2.
+There is no native Windows build. Run the Linux version inside WSL2.
 
 ## Where is my configuration?
 
