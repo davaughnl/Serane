@@ -1,6 +1,6 @@
 // An interactive session: the agent, switching between saved conversations, and the commands
 // the user can type (/undo, /resume, ...). Every interface uses this, and shows what it prints
-// through Term: the text interface (run_text, below) prints it, the pixel one draws it.
+// through Term: the text interface (run_text, below) prints it.
 #pragma once
 
 #include <chrono>

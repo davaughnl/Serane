@@ -38,9 +38,6 @@
 #include "team_cli.hpp"
 #include "term_ui.hpp"
 #include "undo.hpp"
-#ifdef SERANE_PIXEL_UI
-#include "ui/pixel.hpp"
-#endif
 
 namespace {
 
@@ -115,7 +112,6 @@ void usage() {
       "      --no-instructions do not load AGENTS.md or CLAUDE.md files\n"
       "      --no-plugins      do not load plugins\n"
       "      --no-color        plain output\n"
-      "      --plain           the text interface, in terminals that can show the pixel one (or SERANE_UI=plain)\n"
       "  -h, --help            show this help\n"
       "  -v, --version         print the version\n\n"
       "files:\n"
@@ -158,11 +154,8 @@ void usage() {
       "                                   window isn't known)\n"
       "  SERANE_NOTIFY                        when serane finishes or needs you while you're elsewhere: on\n"
       "                                   (default: a desktop notification, or a bell), bell or off\n"
-      "  SERANE_UI                            pixel: try the pixel interface in any terminal (it's tried in Rex,\n"
-      "                                   Ghostty, kitty and WezTerm); plain: never use it\n"
       "  SERANE_STATUS                        on or off: tell the terminal what serane is doing (default: in Rex)\n"
       "  SERANE_UPDATE_CHECK                  off: don't look for new versions when a session starts\n"
-      "  SERANE_FONT                          the pixel interface's monospaced font\n"
       "  SERANE_PASS_KEYS                     the API keys above that commands and MCP servers may have, such\n"
       "                                   as OPENAI_API_KEY,XAI_API_KEY (default: none)\n\n"
       "while serane works: Enter queues a message, which the model gets after its current tool calls, or as\n"
@@ -238,7 +231,7 @@ int main(int argc, char** argv) {
   ax::Open what;
   std::vector<std::string> attach_args, plugin_args;
   bool use_mcp = true, effort_set = false, all = false, at_set = false, compact_at_set = false, resume_last = false, resume_pick = false, resume_id = false, no_save = false;
-  bool stay = false, no_wake = false, no_web = false, plain = env("SERANE_UI") && std::string(env("SERANE_UI")) == "plain";
+  bool stay = false, no_wake = false, no_web = false;
   std::optional<bool> team_flag;
   std::optional<bool> websocket_flag;
   std::optional<bool> exec_tools_flag;
@@ -336,7 +329,6 @@ int main(int argc, char** argv) {
     else if (a == "--no-watch") cfg.watch = false;
     else if (a == "--no-instructions") cfg.instructions = false;
     else if (a == "--no-color") cfg.color = false;
-    else if (a == "--plain") plain = true;
     else if (a == "--") {
       for (++i; i < argc; ++i) prompt += (prompt.empty() ? "" : " ") + std::string(argv[i]);
     } else if (!a.empty() && a[0] == '-') {
@@ -705,17 +697,9 @@ int main(int argc, char** argv) {
       if (resuming) repl.print_continuing(title, what.fork ? what.id : "");
       attach_all();
     };
-    bool shown = false;
-#ifdef SERANE_PIXEL_UI
-    if (!plain && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) shown = ax::ui::run_pixel(repl, [&] { start(false); });
-#else
-    (void)plain;
-#endif
-    if (!shown) {
-      start(true);
-      term.styled(ax::ansi::dim, "Ctrl-C interrupts · /history lists saved chats · /mcp lists MCP servers · /exit or Ctrl-D quits\n\n");
-      ax::run_text(repl, fe);
-    }
+    start(true);
+    term.styled(ax::ansi::dim, "Ctrl-C interrupts · /history lists saved chats · /mcp lists MCP servers · /exit or Ctrl-D quits\n\n");
+    ax::run_text(repl, fe);
   }
   repl.agent().stop_automation();
   ax::stop_all_processes();

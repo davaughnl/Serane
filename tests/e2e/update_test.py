@@ -1,9 +1,8 @@
-"""Updating serane from a local release server, in both interfaces. argv: serane binary, and --pixel if it has
-the pixel interface."""
+"""Updating serane from a local release server. argv: serane binary."""
 import fcntl, hashlib, http.server, io, json, os, platform, pty, re, select, shutil, struct, subprocess, sys, tarfile
 import tempfile, termios, threading, time
 
-SERANE, PIXEL = os.path.abspath(sys.argv[1]), "--pixel" in sys.argv
+SERANE = os.path.abspath(sys.argv[1])
 NEW = "99.0.1"
 COLS, ROWS, CW, CH = 100, 30, 10, 20
 
@@ -55,12 +54,12 @@ class Releases:
 
 
 class Session:
-    def __init__(self, exe, home, releases, pixel=False, **more):
+    def __init__(self, exe, home, releases, **more):
         self.raw = b""
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             env = {"PATH": f"{os.path.dirname(exe)}:/usr/bin:/bin", "HOME": home, "TERM": "xterm-256color", "NO_MOTION": "1",
-                   "SERANE_UI": "pixel" if pixel else "plain", "ANTHROPIC_API_KEY": "test",
+                   "ANTHROPIC_API_KEY": "test",
                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "SERANE_RELEASES": releases.url, **more}
             os.chdir(home)
             time.sleep(0.1)  # until the size is set
@@ -87,12 +86,6 @@ class Session:
             except OSError:
                 return
             self.raw += data
-            for m in re.finditer(rb"\x1b_G([^;]*);", data):  # what a terminal with kitty graphics answers
-                keys = dict(kv.split(b"=") for kv in m[1].split(b",") if b"=" in kv)
-                if keys.get(b"a") == b"q":
-                    self.send(f"\x1b_Gi={keys[b'i'].decode()};{'OK' if keys.get(b't') == b'd' else 'EBADF:no'}\x1b\\")
-            if b"\x1b[16t" in data: self.send(f"\x1b[6;{CH};{CW}t")
-            if re.search(rb"\x1b\[c", data): self.send("\x1b[?62;4c")
 
     def end(self):
         self.send("\x04")
@@ -144,17 +137,6 @@ def main():
         s.pump(0.5)
         s.end()
         check(releases.checks == checks, "SERANE_UPDATE_CHECK=off doesn't look")
-
-        if PIXEL:
-            home, exe = machine("pixel")
-            s = Session(exe, home, releases, pixel=True)
-            s.until(lambda: os.path.exists(os.path.join(home, ".serane", "update.json")), "the check in the pixel interface")
-            s.pump(0.5)
-            s.send("/update\r")
-            s.until(lambda: installed(exe) == f"serane {NEW}", "the installation from the pixel interface")
-            check(True, "the pixel interface installs it, and keeps running")
-            s.pump(0.5)
-            s.end()
 
 
 main()

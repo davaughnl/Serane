@@ -25,7 +25,7 @@ for arch in $archs; do
   # shellcheck disable=SC2086
   cmake -S "$root" -B "$build" $generator -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$root/cmake/toolchains/zig-linux-musl.cmake" \
-    -DSERANE_ZIG_TARGET="$arch-linux-musl" -DSERANE_STATIC=ON -DSERANE_PIXEL_UI=OFF
+    -DSERANE_ZIG_TARGET="$arch-linux-musl" -DSERANE_STATIC=ON
   cmake --build "$build" --target serane --parallel
 
   name="serane-$version-linux-$arch"

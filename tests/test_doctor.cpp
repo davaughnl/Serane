@@ -8,7 +8,6 @@
 
 #include "doctor.hpp"
 #include "json.hpp"
-#include "pixel_terminal.hpp"
 
 using namespace ax;
 namespace fs = std::filesystem;
@@ -52,7 +51,7 @@ int main() {
 
   auto checks = doctor_checks({});
   for (const char* id : {"install.path", "version", "update", "providers", "config.models", "config.permissions",
-                         "terminal.pixel", "git", "undo.disk", "mcp.config"})
+                         "terminal", "git", "undo.disk", "mcp.config"})
     CHECK(find(checks, id) != nullptr);
   CHECK(find(checks, "providers")->status == "ok");
   CHECK(find(checks, "providers")->detail.find("anthropic (environment)") != std::string::npos);
@@ -88,15 +87,6 @@ int main() {
   CHECK(find(checks, "providers")->status == "fail");
   CHECK(doctor_json(checks).find(canary) == std::string::npos);  // EXA canary still set
 
-  // Pixel eligibility is shared with the interface.
-  setenv("SERANE_UI", "pixel", 1);
-  CHECK(pixel_terminal().eligible);
-  setenv("SERANE_UI", "plain", 1);
-  CHECK(!pixel_terminal().eligible);
-  unsetenv("SERANE_UI");
-  setenv("TMUX", "/tmp/tmux", 1);
-  CHECK(!pixel_terminal().eligible);
-  unsetenv("TMUX");
 
   fs::remove_all(root);
   if (failures) std::fprintf(stderr, "%d doctor checks failed\n", failures);

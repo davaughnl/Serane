@@ -236,7 +236,7 @@ def build_config(serane):
     out = {}
     if cache.exists():
         for line in cache.read_text(errors="replace").splitlines():
-            for key in ("CMAKE_BUILD_TYPE", "SERANE_PIXEL_UI", "SERANE_EXEC",
+            for key in ("CMAKE_BUILD_TYPE", "SERANE_EXEC",
                         "SERANE_STATIC"):
                 if line.startswith(key + ":"):
                     out[key] = line.rsplit("=", 1)[-1]

@@ -55,8 +55,7 @@ with tempfile.TemporaryDirectory() as work:
     os.makedirs(ws), os.makedirs(home)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    env = {"PATH": "/usr/bin:/bin", "HOME": home, "TERM": "xterm-256color", "ANTHROPIC_API_KEY": "test", "SERANE_UI": "plain",
-           "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}"}
+    env = {"PATH": "/usr/bin:/bin", "HOME": home, "TERM": "xterm-256color", "ANTHROPIC_API_KEY": "test",            "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}"}
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(ws)

@@ -1,6 +1,6 @@
 // Questions a command asks the user while it runs, one after another, such as adding a teammate or a provider's key.
 // Each waits for the answer, so a command with several steps reads from top to bottom. The text interface asks in the
-// terminal (TerminalDialog); the pixel one draws the questions (ui/bridge.hpp).
+// terminal (TerminalDialog); TerminalDialog asks them.
 #pragma once
 
 #include <optional>

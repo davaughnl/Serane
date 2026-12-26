@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as home:
            "OPENAI_API_KEY": "test", "SERANE_CACHE_WARMING": "off"}
 
     def run(commands, *args, extra_env=None):
-        result = subprocess.run([binary, "--plain", "--no-mcp", *args], input=commands + "\n/exit\n",
+        result = subprocess.run([binary, "--no-mcp", *args], input=commands + "\n/exit\n",
                                 text=True, capture_output=True, env={**env, **(extra_env or {})}, timeout=15)
         assert result.returncode == 0, result.stderr
         return result.stdout

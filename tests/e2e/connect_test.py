@@ -1,10 +1,9 @@
 """Connecting providers, choosing among all their models, and building a team, from inside a session, in both interfaces.
-Two providers are mocked: Lyber and Groq. argv: serane binary, --pixel if it has the pixel interface, and optionally one test."""
+Two providers are mocked: Lyber and Groq. argv: serane binary, and optionally one test."""
 import http.server, json, os, pathlib, re, stat, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 
-from pixel_test import Terminal, check, until
+from terminal_test import Terminal, check, until
 
-PIXEL = "--pixel" in sys.argv
 KEYS = {"lyber": "lyber-good", "groq": "groq-good"}
 MODELS = {"lyber": ["kimi", "ergo"], "groq": ["oss-big", "oss-small"]}
 DOWN, UP, ESC = "\x1b[B", "\x1b[A", "\x1b"
@@ -59,14 +58,13 @@ def settle(t, quiet):
         if len(t.raw) != before: last = time.time()
 
 
-def start(api, tmp, home, *args, env=None, plain=False):
+def start(api, tmp, home, *args, env=None, plain=True):
     ws = os.path.join(tmp, "ws")
     os.makedirs(ws, exist_ok=True)
     os.makedirs(os.path.join(tmp, home), exist_ok=True)
     t = Terminal(api, ws, os.path.join(tmp, home), args=("--no-undo", *args), plain=plain, env={**api.env, **(env or {})})
     t.keys = lambda *all: [(t.send(k), settle(t, 0.35)) for k in all]
     t.file = lambda name: json.loads(pathlib.Path(tmp, home, ".serane", name).read_text())
-    if not plain: until(lambda: t.alt and t.images > 0, "the interface", pump=t.pump)
     settle(t, 0.5)
     return t
 
@@ -81,97 +79,6 @@ def user_texts(body):
     return json.dumps([m for m in body["messages"] if m["role"] == "user"])
 
 
-def pixel(tmp):
-    api = Providers()
-    t = start(api, tmp, "home")
-    # Nothing is connected, so it asks for that first.
-    t.keys("lyber", "\r", "wrong\r")
-    until(lambda: ("lyber", False) in api.listed, "the key to be checked", pump=t.pump)
-    settle(t, 0.5)
-    keys = pathlib.Path(tmp, "home", ".serane", "keys.json")
-    check(not keys.exists(), "a key the provider refuses isn't saved")
-    t.keys(KEYS["lyber"] + "\r")
-    until(keys.exists, "the key to be saved", pump=t.pump)
-    check(t.file("keys.json") == {"LYBER_API_KEY": KEYS["lyber"]} and stat.S_IMODE(keys.stat().st_mode) == 0o600,
-          "a good one is saved, readable only by the user", oct(keys.stat().st_mode))
-    settle(t, 0.6)
-    t.keys("erg", "\r", "hi there\r")
-    until(lambda: api.asked, "the first message", pump=t.pump)
-    name, ok, body = api.asked[0]
-    check(name == "lyber" and ok and body["model"] == "ergo", "and its chosen model answers", str(api.asked[0])[:300])
-    check(KEYS["lyber"].encode() not in t.raw and KEYS["lyber"] not in json.dumps(body), "the key isn't shown or sent as text")
-    settle(t, 0.5)
-
-    # A second provider, then a model of it from the one list, in the middle of the conversation.
-    api.listed.clear()
-    t.keys("/login\r", "groq", "\r", KEYS["groq"] + "\r")
-    until(lambda: len(t.file("keys.json")) == 2, "the second key", pump=t.pump)
-    settle(t, 0.6)
-    t.keys(ESC)
-    settle(t, 0.5)
-    t.keys("/model\r")
-    until(lambda: {n for n, ok in api.listed if ok} == {"lyber", "groq"}, "both lists", pump=t.pump)
-    check(True, "every connected provider is asked for its models")
-    t.keys("groq small", "\r")
-    t.keys("go on\r")
-    until(lambda: len(api.asked) == 2, "the message after switching", pump=t.pump)
-    name, ok, body = api.asked[1]
-    check(name == "groq" and ok and body["model"] == "oss-small", "choosing another provider's model switches to it", str(body)[:300])
-    check("hi there" in user_texts(body) and "go on" in user_texts(body), "which carries on the conversation", user_texts(body)[:600])
-    settle(t, 0.5)
-
-    # A team: a reviewer from the templates, on the other provider.
-    t.keys("/team\r", "\r", "\r")  # add a teammate, reviewer
-    settle(t, 0.5)
-    t.keys("lyber kimi", "\r")
-    team = pathlib.Path(tmp, "home", ".serane", "team.json")
-    until(lambda: team.exists() and t.file("team.json").get("enabled"), "the team", pump=t.pump)
-    role = t.file("team.json")["roles"]["reviewer"]
-    check(role["provider"] == "lyber" and role["model"] == "kimi" and role["tools"] == ["read_file", "bash"] and role["description"],
-          "a teammate is added with a few keys, and turns the team on", str(role))
-    # Something else: name, purpose, may edit, same as the lead.
-    settle(t, 0.5)
-    t.keys(DOWN, "\r")  # from the new one to "add"
-    t.keys("6", "UI Polish\r", "Polishes the interface.\r", "2", "\r")
-    until(lambda: "ui-polish" in t.file("team.json")["roles"], "the custom teammate", pump=t.pump)
-    role = t.file("team.json")["roles"]["ui-polish"]
-    check(role["description"] == "Polishes the interface." and "write_file" in role["tools"] and "provider" not in role,
-          "or named and described by the user", str(role))
-    t.keys(ESC)
-    settle(t, 0.5)
-    t.keys("/clear\r", "build it\r")
-    until(lambda: len(api.asked) == 3, "the lead's request", pump=t.pump)
-    task = [x["function"] for x in api.asked[2][2]["tools"] if x["function"]["name"] == "task"]
-    check(task and "reviewer: Reviews" in task[0]["description"] and "lyber/kimi" in task[0]["description"] and "ui-polish" in task[0]["description"],
-          "the lead can give them tasks from the next conversation", str(task)[:900])
-    settle(t, 0.5)
-    # Changing and removing one.
-    t.keys("/team\r", "4", "2", "3")  # reviewer, reasoning effort, medium
-    until(lambda: t.file("team.json")["roles"]["reviewer"].get("effort") == "medium", "the effort", pump=t.pump)
-    settle(t, 0.5)
-    t.keys("3")  # may it edit files?
-    until(lambda: "write_file" in t.file("team.json")["roles"]["reviewer"]["tools"], "the tools", pump=t.pump)
-    check(True, "a teammate can be changed in place")
-    settle(t, 0.5)
-    t.keys("6")  # remove
-    until(lambda: "reviewer" not in t.file("team.json")["roles"], "it to be removed", pump=t.pump)
-    check("ui-polish" in t.file("team.json")["roles"], "removing one leaves the others")
-    t.keys(ESC)
-    settle(t, 0.5)
-    stop(t)
-
-    # The next session starts with the last provider, though two are connected.
-    t = start(api, tmp, "home")
-    t.keys("again\r")
-    until(lambda: len(api.asked) == 4, "the next session's request", pump=t.pump)
-    check(api.asked[3][0] == "groq" and api.asked[3][2]["model"] == "oss-small", "the next session uses the same provider and model")
-    settle(t, 0.5)
-    t.keys("/logout\r", "\r")
-    until(lambda: len(t.file("keys.json")) == 1, "the key to be forgotten", pump=t.pump)
-    check(True, "/logout forgets a key")
-    t.keys(ESC)
-    stop(t)
-
 
 def unready_role(tmp):
     """A teammate whose provider isn't connected doesn't stop the session."""
@@ -180,7 +87,7 @@ def unready_role(tmp):
     home.mkdir(parents=True)
     (home / "team.json").write_text(json.dumps({"enabled": True, "roles": {
         "far": {"description": "Far.", "provider": "groq"}, "near": {"description": "Near."}}}))
-    t = start(api, tmp, "home2", env={"LYBER_API_KEY": KEYS["lyber"]}, plain=not PIXEL)
+    t = start(api, tmp, "home2", env={"LYBER_API_KEY": KEYS["lyber"]}, plain=True)
     t.keys("hi\r")
     until(lambda: api.asked, "the request", pump=t.pump)
     task = next(x["function"]["description"] for x in api.asked[0][2]["tools"] if x["function"]["name"] == "task")
@@ -282,24 +189,11 @@ def browser(tmp):
     t.keys("\r", "/exit\n")
     until(t.exited, "serane to exit", pump=t.pump)
 
-    if not PIXEL: return
-    t = start(api, tmp, "home5", env=env)  # the pixel interface, with esc
-    t.keys("chatgpt", "\r")
-    settle(t, 0.5)
-    t.keys(ESC)
-    settle(t, 0.5)
-    t.keys("lyber", "\r", KEYS["lyber"] + "\r")
-    settle(t, 0.6)
-    t.keys("\r", "hi\r")
-    until(lambda: api.asked, "a message", pump=t.pump)
-    check(api.asked[0][:2] == ("lyber", True), "in the pixel interface too")
-    settle(t, 0.5)
-    stop(t)
 
 
 if __name__ == "__main__":
-    tests = {f.__name__: f for f in (pixel, unready_role, plain, web, browser) if PIXEL or f is not pixel}
-    named = [a for a in sys.argv[2:] if a and a != "--pixel"]  # cmake may pass an empty one
+    tests = {f.__name__: f for f in (unready_role, plain, web, browser)}
+    named = sys.argv[2:]
     if named:
         with tempfile.TemporaryDirectory() as tmp:
             tests[named[0]](tmp)

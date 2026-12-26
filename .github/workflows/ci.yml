@@ -25,10 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Pixel interface included from vendored third_party/axtui.
           - name: macOS
             os: macos-15
-          # Pixel interface included via the portable FreeType backend.
           - name: Linux
             os: ubuntu-24.04
     steps:
@@ -36,7 +34,7 @@ jobs:
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev ninja-build libfreetype-dev libharfbuzz-dev libfontconfig1-dev zlib1g-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev ninja-build
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'

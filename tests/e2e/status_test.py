@@ -1,8 +1,8 @@
-"""What serane tells the terminal about itself (OSC 7501 and OSC 7577), in both interfaces, in a terminal that says it is
-Rex. argv: serane binary, and --pixel if it has the pixel interface."""
+"""What serane tells the terminal about itself (OSC 7501 and OSC 7577), in a terminal that says it is Rex.
+argv: serane binary."""
 import base64, hashlib, json, os, re, signal, sys, tempfile
 
-from pixel_test import SERANE, Api, Terminal, check, until
+from terminal_test import SERANE, Api, Terminal, check, until
 
 TOKEN = "test-token-0123456789abcdef"
 REX = {"TERM_PROGRAM": "rex", "REX_BLOCK": "block-1", "OSC7577_TOKEN": TOKEN}
@@ -40,15 +40,15 @@ def resumes(t):
     return out
 
 
-def session(tmp, plain):
-    what = "text" if plain else "pixel"
+def session(tmp):
+    what = "text"
     ws, home = os.path.join(tmp, what, "ws"), os.path.join(tmp, what, "home")
     os.makedirs(ws), os.makedirs(home)
     ws = os.path.realpath(ws)
     api = Api([[["bash", {"command": "echo \"[$OSC7577_TOKEN]\" > made; echo $REX_BLOCK >> made"}]], "# Made it.\nAnd more."])
-    ready = (lambda t: b"\xe2\x80\xba" in t.raw) if plain else (lambda t: t.alt and t.images > 0)
+    ready = lambda t: b"\xe2\x80\xba" in t.raw
 
-    t = Terminal(api, ws, home, plain=plain, env=rex(api), args=("--no-wake",))
+    t = Terminal(api, ws, home,  env=rex(api), args=("--no-wake",))
     until(lambda: ready(t) and statuses(t), f"the {what} interface", pump=t.pump)
     check(statuses(t) == [["idle", "", ""]] and not resumes(t), f"{what}: idle, with nothing to resume yet", str(statuses(t)))
     t.send("make a file\r")
@@ -58,7 +58,7 @@ def session(tmp, plain):
           f"{what}: working, then blocked on an approval", str(s))
     check(len(resumes(t)) == 1, f"{what}: how to resume is known during the first turn", str(resumes(t)))
     t.pump(1.0)
-    t.send("y" if plain else "y\r")
+    t.send("y")
     until(lambda: statuses(t)[-1][0] == "done", "the end of the turn", pump=t.pump)
     check(statuses(t)[-2][0] == "working" and statuses(t)[-1][2] == "Made it.", f"{what}: done, with the reply", str(statuses(t)))
     with open(os.path.join(ws, "made")) as f:
@@ -73,7 +73,7 @@ def session(tmp, plain):
     check(None not in resumes(t), f"{what}: a terminal that closes keeps the resume command", str(resumes(t)))
 
     # As the terminal would after a restart, except that the user has sudo on this time.
-    t = Terminal(api, cwd, home, plain=plain, env=rex(api), args=(*argv[1:3], "--sudo"))
+    t = Terminal(api, cwd, home,  env=rex(api), args=(*argv[1:3], "--sudo"))
     until(lambda: ready(t) and resumes(t), "the resumed session", pump=t.pump)
     check(resumes(t)[0][0] == [*argv[:3], "--approvals", "auto"], f"{what}: resumed, and sudo isn't reported", str(resumes(t)))
     t.send("and again\r")
@@ -93,7 +93,7 @@ def session(tmp, plain):
     check(resumes(t)[-1] is None and statuses(t)[-1][0] == "clear", f"{what}: quitting takes everything back", str(statuses(t)[-2:]))
     check(TOKEN.encode() not in t.raw, f"{what}: the token is never sent")
 
-    t = Terminal(api, ws, home, plain=plain)
+    t = Terminal(api, ws, home, plain=True)
     until(lambda: ready(t), "another terminal", pump=t.pump)
     t.send("hello\r")
     n = len(api.bodies)
@@ -115,7 +115,5 @@ def one_shot(tmp):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    session(tmp, plain=True)
-    if "--pixel" in sys.argv:
-        session(tmp, plain=False)
+    session(tmp)
     one_shot(tmp)

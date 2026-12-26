@@ -23,8 +23,7 @@ Outputs, written next to the script:
 - **Binary size.** On-disk bytes of the binary as found; stripped size from
   `strip` on a copy (originals are never modified); gzip-9 of the stripped
   copy, `mtime=0`. Serane's build here is the Linux x86-64 Release build in
-  `build/` — dynamically linked, text UI unless pixel deps were present at
-  configure time. Packaged macOS/static figures are different builds and are
+  `build/` — dynamically linked, text UI. Packaged macOS/static figures are different builds and are
   labeled separately wherever they appear.
 - **Startup.** `--version`, 100 runs per binary, interleaved with alternating
   order, one warm-up run discarded. Median and p95 reported; raw timings in

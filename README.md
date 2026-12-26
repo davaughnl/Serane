@@ -10,9 +10,6 @@ Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
 </div>
 
-![Serane pixel interface with conversations, the splash, a file mention menu, and a changes panel](docs/assets/serane-window.png)
-
-<sub>The actual Serane interface, rendered from the shipped UI code with scripted session data.</sub>
 
 ```sh
 brew install davaughnl/tap/serane
@@ -36,7 +33,7 @@ Serane is a coding agent for your terminal, written in C++20. Use an API key, yo
 
 - **Works in your codebase.** Reads, searches, edits, runs commands and reports what changed, with checks after edits.
 - **Keeps you in control.** Approval modes let you choose what runs automatically; snapshots give you undo and restore for project files.
-- **Feels at home in the terminal.** A pixel interface in supported terminals (macOS, or Linux built from source), a text interface everywhere else, and messages you can queue while it works.
+- **Feels at home in the terminal.** A clean text interface in any terminal, and messages you can queue while it works.
 - **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
 - **Fixes servers.** `serane ssh user@server "why is nginx down?"` works there for one session, then removes itself. Your keys stay on your computer.
 - **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Serane itself as an ACP agent.
@@ -306,8 +303,7 @@ changes take up little space, and drops the oldest when they reach a limit:
 
 ### Updates
 
-When a newer release is out, an interactive session says so: the pixel interface shows **Install now** and **Later**
-above the prompt, and the text interface prints a line. `/update` installs it from either one. An installed copy is
+When a newer release is out, an interactive session prints a line saying so. `/update` installs it. An installed copy is
 updated with the release's archive, checked against its SHA-256 sum, and a Homebrew one, if you installed it that way, with `brew upgrade`; the new
 version is used from the next start. A plain copy on your `PATH`, such as one from `cmake --install`, is replaced by a link
 to the release. A serane run from a build folder isn't touched, and doesn't check.
@@ -315,25 +311,17 @@ to the release. A serane run from a build folder isn't touched, and doesn't chec
 To check, serane asks GitHub for the latest release's version, at most once every 6 hours. `SERANE_UPDATE_CHECK=off`
 turns that off.
 
-### The pixel interface
+### The text interface
 
-On macOS, and on Linux when built from source with the pixel libraries (see [Build](#build); the Linux release is text-only),
-in Rex, Ghostty, kitty and WezTerm, `serane` draws its interface with pixels, using the
-[kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) and the AXTUI library: the Serane wordmark
-in dots, the conversation with collapsible tool calls and diffs, approvals, and a context meter. Elsewhere, and with
-`--plain` or `SERANE_UI=plain`, it's the text interface below. `SERANE_UI=pixel` tries the pixel one in any terminal, and
-`SERANE_FONT` picks its monospaced font. One-shot prompts (`serane "..."`) always print text.
-
-The pixel interface follows the terminal's reported background, including light and custom-colored themes,
-and checks for changes while open. Its text and accents are chosen for contrast. If the terminal does not
-report its background, set it explicitly, for example `SERANE_BACKGROUND=fff8ee serane` (six hexadecimal digits).
+`serane` runs in any terminal as a text interface: the conversation with collapsible tool calls and diffs,
+approvals, and a context meter. One-shot prompts (`serane "..."`) print text too.
 
 | Keys | |
 |---|---|
 | Enter; Shift-Enter or Ctrl-J | send; new line |
 | `/` | commands, with a menu: ↑ ↓ choose, Tab completes |
-| ↑ ↓; Page Up, Page Down or the wheel | earlier prompts; scroll |
-| Drag; click a tool call, or Ctrl-O | copy text; show or hide its output |
+| ↑ ↓; Page Up, Page Down | earlier prompts; scroll |
+| Ctrl-O | show or hide a tool call's output |
 | Enter while it works; ↑ | queue a message for the model; take queued ones back |
 | Esc or Ctrl-C; Ctrl-D | stop; quit |
 
@@ -345,7 +333,7 @@ serane then says so and carries on without them.
 
 When a turn ends or needs your approval while you're in another window, serane sends a desktop notification, in terminals
 that show them, or rings the bell. `SERANE_NOTIFY=bell` always rings it, and `SERANE_NOTIFY=off` does neither. In terminals
-that don't say which window you're in, and in the text interface, it notifies after 10 seconds without you.
+that don't say which window you're in, it notifies after 10 seconds without you.
 
 Approvals are answered in the prompt: `y`, `a` (always) or `n`, then Enter, or type what to do instead. Keys pressed in
 the half second after a question appears don't answer it. `/restore <id>` doesn't ask again, as typing the id confirms
@@ -523,7 +511,6 @@ patch, every file it names must be one). Files outside it
 - Model requests keep up to two distinct recent tool images within a combined 10 million base64 characters.
   Duplicate and older images become text markers. Saved session results retain the original images.
   Text-only Chat Completions models receive a text marker for every tool image.
-- The pixel interface shows the first reply fragment at the next frame and batches subsequent fragments for
   up to 12 ms between frames. Other events flush queued text in order.
 - To limit repeated context, `read_file`
   shows 600 lines (or 40,000 characters) unless asked for more, command output loses color codes and progress redraws,
@@ -726,7 +713,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 ## Migration, FAQ and editors
 
 - [Migrating from Claude Code or Codex](docs/migration.md) — commands, flags, config and concepts mapped to Serane. Provider selection is `-s`, not `-p`.
-- [FAQ and troubleshooting](docs/faq.md) — PATH, provider keys, pixel terminal, undo disk space, MCP trust, updates and Windows/WSL2.
+- [FAQ and troubleshooting](docs/faq.md) — PATH, provider keys, undo disk space, MCP trust, updates and Windows/WSL2.
 - [Serane in Zed over ACP](docs/acp-zed.md) — `agent_servers` settings, verification and fixes.
 
 ## Numbers (release build)
@@ -736,10 +723,9 @@ Linux x86-64, version 1.0.0:
 | Build | Binary, stripped | Compressed |
 |---|---|---|
 | Release: static, text-only (libcurl and mbedTLS built in) | 5.72 MB | 2.34 MB .tar.zst, 2.76 MB .tar.gz (whole release archive) |
-| From source: pixel interface, system libraries | 2.77 MB | not a download |
 | From source: text-only, system libraries | 2.37 MB | not a download |
 
-System libraries such as libcurl and libstdc++ are not counted in the last two rows. Sizes vary with compiler and library versions.
+System libraries such as libcurl and libstdc++ are not counted in the last row. Sizes vary with compiler and library versions.
 
 On the release build, the fixed token prefix is **~1,893 tokens** in core mode and **~1,460** with `--tools exec` (mock-endpoint capture, four characters per token; the working directory path is part of the prompt, so it moves by a few tokens), and the median repeat files-mode search in this repository (about 510 files) is **0.78 ms**. Run the [proof package](benchmarks/proof/README.md) with `--serane <binary>` to reproduce them. The recorded [results](benchmarks/proof/RESULTS.md) are from this release build.
 
@@ -747,7 +733,7 @@ Earlier macOS figures, kept separate because the platform and build differ: a bu
 
 The [launch benchmark](benchmarks/launch-numbers.md) has the method and the comparison with other agents. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
 
-The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS and the pixel interface are included by default when available; both can be disabled at build time.
+The macOS build links system libcurl, zlib and libc++. QuickJS is included by default and can be disabled at build time.
 
 ## What's inside
 
@@ -764,7 +750,7 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/handoff.cpp`, `src/repl_handoff.cpp` | `/handoff`: the account another model gets, and switching to it |
 | `src/connect.cpp`, `src/credentials.cpp` | `/login` and `/logout`, and the API keys they save |
 | `src/model_list.cpp`, `src/repl_models.cpp` | `/model`: every connected provider's models, and switching between them |
-| `src/dialog.hpp` | Questions a command asks as it goes, answered in either interface (`src/ui/view_dialog.cpp` draws them) |
+| `src/dialog.hpp` | Questions a command asks as it goes, answered in the text interface |
 | `src/team_dialog.cpp`, `src/team_file.cpp` | `/team`: setting up the team, and saving it in `team.json` |
 | `src/chatgpt.cpp` | Sign in with ChatGPT: PKCE, ID token checks, saved session and refresh |
 | `src/agent.cpp` | Agent loop, retries with backoff, approvals, Ctrl-C handling, usage line |
@@ -791,9 +777,8 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/acp_client.cpp` | `serane -a`: ACP client (launchers, auth, permissions, fs, plans, usage) |
 | `src/term_ui.cpp`, `src/term_markdown.cpp` | Terminal frontend, and markdown drawn as it arrives |
 | `src/writing_progress.cpp`, `src/turn_summary.cpp`, `src/notify.cpp` | Progress of a file being written, a turn's summary line, notifications |
-| `src/repl.cpp` | An interactive session: its commands and switching conversations, shared by both interfaces |
+| `src/repl.cpp` | An interactive session: its commands and switching conversations,  |
 | `src/update.cpp` | Looks for a newer release, and installs it with the built-in `install.sh` or Homebrew |
-| `src/ui/` | The pixel interface: the view, the traced Serane wordmark, and the bridge that runs the agent on its own thread |
 | `src/undo.cpp`, `src/undo_queue.cpp` | Saves the project's files around changes (after one, in the background), and puts them back |
 | `src/browser_helper.cpp` | Finds Playwright for browser control, or downloads it once |
 | `src/composer.cpp` | The message box: queueing messages, or sending them at once, while serane works |
@@ -812,12 +797,7 @@ cmake -S . -B build && cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Building needs CMake 3.20+, a C++20 compiler and libcurl. The pixel interface's library,
-AXTUI, is vendored in `third_party/axtui` (override with `-DSERANE_AXTUI_DIR=<path>` or
-`-DSERANE_AXTUI_URL=<url>`).
-On Linux it also needs FreeType, HarfBuzz and Fontconfig
-development packages (`SERANE_PIXEL_UI=AUTO`, the default, falls back to the text interface without them;
-`=ON` fails loudly, `=OFF` builds text alone). The release Linux binary is the static text build below.
+Building needs CMake 3.20+, a C++20 compiler and libcurl. The release Linux binary is the static build below.
 
 To use `serane` from any folder, install it in a folder on your `PATH`. Run this again after each build to update it:
 
@@ -839,8 +819,7 @@ scripts/build-static-linux.sh aarch64    # one architecture
 tests/static/smoke.sh build-linux-x86_64/serane   # on Linux: checks it there and in bare containers (Docker)
 ```
 
-Under the hood that's `-DSERANE_STATIC=ON` with `cmake/toolchains/zig-linux-musl.cmake`. It has everything but the
-pixel interface, which the static build leaves out.
+Under the hood that's `-DSERANE_STATIC=ON` with `cmake/toolchains/zig-linux-musl.cmake`.
 
 serane keeps its files in `~/.serane`, apart from the gx desktop app's, which are in `~/.gx`. All this command reads from
 there is `~/.gx/agents.json`. Its settings start with `SERANE_`.

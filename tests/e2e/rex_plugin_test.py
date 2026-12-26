@@ -1,8 +1,8 @@
 """plugins/rex: /pane, /diff and the tools for the model, with a stand-in for the rex command that runs what it is asked to.
-argv: serane binary, and --pixel if it has the pixel interface."""
+argv: serane binary."""
 import json, os, pathlib, shutil, signal, subprocess, sys, tempfile
 
-from pixel_test import Api, Terminal, check, until
+from terminal_test import Api, Terminal, check, until
 
 FAKE = r'''#!/usr/bin/python3
 import json, os, signal, subprocess, sys
@@ -57,8 +57,8 @@ class Rex:
         return bool(subprocess.run(["/bin/ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip(" \nZ+"))
 
 
-def session(tmp, plain):
-    what = "text" if plain else "pixel"
+def session(tmp):
+    what = "text"
     root = pathlib.Path(tmp, what)
     ws, home = root / "ws", root / "home"
     ws.mkdir(parents=True), home.mkdir(), install(home)
@@ -78,8 +78,8 @@ def session(tmp, plain):
                tool("open_pane", show="diff"), tool("close_pane", show="process", id=9), "Shown."])
     env = {"ANTHROPIC_API_KEY": "test", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server.server_port}",
            "REX_BLOCK": "own", "REX_BIN_DIR": str(rex.dir), "PATH": PATH, "GIT_CONFIG_GLOBAL": "/dev/null"}
-    t = Terminal(api, str(ws), str(home), plain=plain, env=env, args=("--no-wake", "--sudo"), mcp=True)
-    until(lambda: b"\xe2\x80\xba" in t.raw if plain else t.alt and t.images > 0, "the interface", pump=t.pump)
+    t = Terminal(api, str(ws), str(home), env=env, args=("--no-wake", "--sudo"), mcp=True)
+    until(lambda: b"\xe2\x80\xba" in t.raw, "the interface", pump=t.pump)
 
     def say(text, replies=0):
         n = len(api.bodies)
@@ -88,7 +88,7 @@ def session(tmp, plain):
         t.pump(0.6)
 
     say("/pane")
-    if plain: until(lambda: b"there is no process to show" in t.raw, "that there is nothing to show", pump=t.pump)
+    until(lambda: b"there is no process to show" in t.raw, "that there is nothing to show", pump=t.pump)
     say("start it", 2)
     check(not rex.calls(), f"{what}: no pane opens by itself", str(rex.calls()))
     say("/pane 1")
@@ -130,9 +130,9 @@ def session(tmp, plain):
     (rex.dir / "broken").touch()
     say("/pane 2")
     until(lambda: len(rex.calls("split")) == 5, "the attempt", pump=t.pump)
-    if plain: until(lambda: b"no such block" in t.raw, "what went wrong", pump=t.pump)
+    until(lambda: b"no such block" in t.raw, "what went wrong", pump=t.pump)
     (rex.dir / "broken").unlink()
-    if plain: check(len(api.bodies) == 4, "none of this went to the model", str(len(api.bodies)))
+    check(len(api.bodies) == 4, "none of this went to the model", str(len(api.bodies)))
 
     say("show me both", 5)
     results = json.dumps(api.bodies[-1]["messages"][-8:])
@@ -143,16 +143,11 @@ def session(tmp, plain):
           f"{what}: the model can show them too, and is told what happened", results)
     check(not any("--focus=true" in c for c in rex.calls("split")[5:]), f"{what}: which never takes the keyboard")
 
-    if plain:  # it goes away without a word
-        os.kill(t.pid, signal.SIGKILL), os.waitpid(t.pid, 0)
-        until(lambda: not rex.alive(1), "the log's pane to notice")
-        check(True, "the panes close if serane crashes")
-        until(lambda: not any(map(rex.alive, (5, 6))), "the others to close")
-    else:
-        t.send("/exit\r")
-        until(t.exited, "serane to exit", pump=t.pump)
-        until(lambda: not any(map(rex.alive, (1, 5, 6))), "its panes to close")
-        check(True, f"{what}: its panes close with it")
+    # it goes away without a word
+    os.kill(t.pid, signal.SIGKILL), os.waitpid(t.pid, 0)
+    until(lambda: not rex.alive(1), "the log's pane to notice")
+    check(True, "the panes close if serane crashes")
+    until(lambda: not any(map(rex.alive, (5, 6))), "the others to close")
     closed = {c[2] for c in rex.calls("block", "close")}
     check(sorted(p.name for p in (home / ".serane/plugins/rex").iterdir()) == sorted(p.name for p in PLUGIN.iterdir() if p.name != "__pycache__"),
           f"{what}: it leaves nothing in its folder")
@@ -172,7 +167,6 @@ def elsewhere(tmp):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    session(tmp, plain=True)
-    if "--pixel" in sys.argv: session(tmp, plain=False)
+    session(tmp)
     elsewhere(tmp)
     print("all rex plugin tests passed")

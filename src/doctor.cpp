@@ -22,7 +22,6 @@
 #include "display_path.hpp"
 #include "json.hpp"
 #include "mcp.hpp"
-#include "pixel_terminal.hpp"
 #include "provider.hpp"
 #include "rpc.hpp"
 #include "run_process.hpp"
@@ -163,11 +162,10 @@ DoctorCheck permissions_check() {
 }
 
 DoctorCheck terminal_check() {
-  const PixelTerminal pixel = pixel_terminal();
-  std::string detail = pixel.detail;
+  std::string detail = "text interface";
   if (!isatty(STDOUT_FILENO)) detail += " · output is not a terminal";
   else if (!env_value("NO_COLOR").empty()) detail += " · NO_COLOR set";
-  return {"terminal.pixel", "info", detail, ""};
+  return {"terminal", "info", detail, ""};
 }
 
 DoctorCheck git_check(const std::string& cwd) {

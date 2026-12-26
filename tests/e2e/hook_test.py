@@ -213,11 +213,11 @@ def test_messages():
 def test_message_during_turn():
     guard({"on": "user_prompt", "has": "password", "say": {"decision": "block", "reason": "it has a password"}},
           {"on": "user_prompt", "say": {"note": "ticket 42"}})
-    out, api = on_terminal([("quits", "go"), ("sleep 2", "my password"), ("done", "/exit")], "--plain", "--no-save", "-y",
+    out, api = on_terminal([("quits", "go"), ("sleep 2", "my password"), ("done", "/exit")], "--no-save", "-y",
                            script=[bash("sleep 2"), "done"], term="xterm")
     check(len(asked("user_prompt")) == 2 and "it has a password" in out, "a message sent while serane works is checked", out + str(asked()))
     check(all("my password" not in json.dumps(b) for b in api.bodies) and len(api.bodies) == 2, "and not sent if it is blocked", out)
-    out, api = on_terminal([("quits", "go"), ("sleep 2", "also this"), ("done", "/exit")], "--plain", "--no-save", "-y",
+    out, api = on_terminal([("quits", "go"), ("sleep 2", "also this"), ("done", "/exit")], "--no-save", "-y",
                            script=[bash("sleep 2"), "done"], term="xterm")
     check("also this" in sent(api) and sent(api).count("ticket 42") == 2, "and sent with its note if it isn't", sent(api))
 

@@ -142,12 +142,12 @@ def test_session():
 def test_interactive():
     write_plugin(home(".serane/plugins/kit"))
     out, api = on_terminal([("quits", "/plugins"), ("skill changelog", "/review a.c"), ("done", "/compact"), ("compacted into", "more"),
-                            ("done", "/clear"), ("cleared", "again"), ("done", "/exit")], "--plain", "--no-save")
+                            ("done", "/clear"), ("cleared", "again"), ("done", "/exit")], "--no-save")
     sent = [json.dumps(b["messages"]) for b in api.bodies]
     check(len(sent) == 3 and "Review a.c for bugs." in sent[0], "a command in a session", out)
     check(sent[1].count("Writes changelogs") == 1, "the skills are listed again after compaction", sent[1])
     check(sent[2].count("Writes changelogs") == 1, "and in a new conversation", sent[2])
-    out, api = on_terminal([("quits", "one"), ("done", "two"), ("done", "/exit")], "--plain", "--no-save")
+    out, api = on_terminal([("quits", "one"), ("done", "two"), ("done", "/exit")], "--no-save")
     check(json.dumps(api.bodies[1]["messages"]).count("Writes changelogs") == 1, "but once in one that goes on")
 
 

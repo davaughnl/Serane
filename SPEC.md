@@ -596,7 +596,7 @@ benchmark shows it helps.
 - [x] Telling the terminal what serane is doing and how to resume it (`terminal_host.cpp`, `session_status.cpp`): OSC 7501 and
       OSC 7577, for Rex. `SessionStatus` turns what a session does into reports, and a `TerminalHost` sends them, so another
       terminal needs only another host.
-      - Sequences go through `Term::report`. While the pixel interface draws, its thread writes them between frames.
+      - Sequences go through `Term::report`.
       - `OSC7577_TOKEN` leaves the environment at startup, before any thread or child, so commands can't register one.
       - Quitting clears the resume record. Losing the terminal (SIGHUP, SIGTERM) doesn't: that is when it's needed.
 - [x] Split panes in Rex, as a plugin (`plugins/rex`): `/pane`, `/diff`, two tools and a skill. For it, plugins can answer commands

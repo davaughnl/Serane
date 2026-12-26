@@ -32,13 +32,6 @@ serane models -s openai
 serane -s openai "Explain the tests"
 ```
 
-## Why don't I see the pixel interface?
-
-The pixel interface is available in supported terminals such as Rex, Ghostty,
-kitty and WezTerm; other terminals use the text interface. `--plain` or
-`SERANE_UI=plain` forces text. `SERANE_UI=pixel` tries the pixel interface in
-any terminal. Multiplexers and unsupported terminal features can prevent it
-from appearing, in which case the text interface remains fully supported.
 
 ## Why did undo refuse to save?
 

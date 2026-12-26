@@ -36,7 +36,7 @@ rex.set("resume.trust.serane", {
     ["--effort"] = { "drop", values = 1 }, ["-e"] = { "drop", values = 1 },
     ["--max-turns"] = { "keep", values = 1 }, ["--max-wakes"] = { "keep", values = 1 }, ["--compact-at"] = { "keep", values = 1 },
     ["--team"] = "keep", ["--no-team"] = "keep", ["--websocket"] = "keep", ["--no-websocket"] = "keep",
-    ["--browser"] = "keep", ["--computer-use"] = "keep", ["--plain"] = "keep", ["--no-color"] = "keep",
+    ["--browser"] = "keep", ["--computer-use"] = "keep", ["--no-color"] = "keep",
     ["--no-mcp"] = "keep", ["--no-undo"] = "keep", ["--no-wake"] = "keep", ["--no-watch"] = "keep",
     ["--no-feedback"] = "keep", ["--no-compact"] = "keep", ["--no-thinking"] = "keep", ["--no-fallback"] = "keep",
     ["--no-instructions"] = "keep",

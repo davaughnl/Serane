@@ -121,7 +121,6 @@ add_library(axcore STATIC
   src/update.cpp
   src/update_cli.cpp
   src/doctor.cpp
-  src/pixel_terminal.cpp
   src/plugins.cpp
   src/plugin_prompts.cpp
   src/plugin_cli.cpp
@@ -154,23 +153,10 @@ target_compile_options(axcore PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-fiel
 target_compile_definitions(axcore PUBLIC SERANE_VERSION="${PROJECT_VERSION}")
 include(cmake/quickjs.cmake)
 
-include(cmake/axtui.cmake)
-if(SERANE_HAS_PIXEL_UI)
-  # The pixel interface: the view, the Serane wordmark, and the bridge to a session.
-  add_library(seraneui STATIC src/ui/view.cpp src/ui/view_paint.cpp src/ui/view_approval.cpp src/ui/view_update.cpp src/ui/view_dialog.cpp src/ui/view_live.cpp src/ui/logo.cpp src/ui/blocks.cpp src/ui/bridge.cpp src/ui/pixel.cpp
-    src/ui/view_panels.cpp src/ui/panel.cpp src/ui/sidebar.cpp src/ui/changes.cpp src/ui/bridge_panels.cpp src/ui/tilde_screen.cpp)
-  target_link_libraries(seraneui PUBLIC axcore axtui)
-  target_compile_options(seraneui PRIVATE -Wall -Wextra -Wpedantic)
-endif()
 
 # Its files are in ~/.serane. axcore and ax_tests keep the old name.
 add_executable(serane src/main.cpp)
-if(SERANE_HAS_PIXEL_UI)
-  target_link_libraries(serane PRIVATE seraneui)  # and axcore, through it
-  target_compile_definitions(serane PRIVATE SERANE_PIXEL_UI)
-else()
-  target_link_libraries(serane PRIVATE axcore)
-endif()
+target_link_libraries(serane PRIVATE axcore)
 install(TARGETS serane RUNTIME DESTINATION bin)
 include(cmake/automation.cmake)
 if(SERANE_STATIC)
@@ -179,11 +165,10 @@ endif()
 target_compile_options(serane PRIVATE -Wall -Wextra -Wpedantic)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
-  # For size: serane waits for the network, the disk and other programs, not for its own code. AXTUI, which
-  # draws every pixel, stays built for speed: at -Oz it takes 1.75 times as long.
+  # For size: serane waits for the network, the disk and other programs, not for its own code.
   include(CheckCXXCompilerFlag)
   check_cxx_compiler_flag(-Oz SERANE_HAS_OZ)  # clang, and gcc 12 or later
-  foreach(t axcore serane seraneui qjs)
+  foreach(t axcore serane qjs)
     if(TARGET ${t})
       target_compile_options(${t} PRIVATE $<IF:$<BOOL:${SERANE_HAS_OZ}>,-Oz,-Os>)
     endif()
@@ -191,13 +176,13 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
   # More size, no behavior change: one section per function/datum so the linker drops what nothing
   # reaches, hidden visibility, merged constants, no compiler ident string. The C++ targets also
   # drop RTTI (nothing here uses dynamic_cast or typeid); qjs is C, so it does not get that flag.
-  foreach(t axcore serane seraneui qjs)
+  foreach(t axcore serane qjs)
     if(TARGET ${t})
       target_compile_options(${t} PRIVATE -ffunction-sections -fdata-sections -fvisibility=hidden
         -fmerge-all-constants -fno-ident)
     endif()
   endforeach()
-  foreach(t axcore serane seraneui)
+  foreach(t axcore serane)
     if(TARGET ${t})
       target_compile_options(${t} PRIVATE -fno-rtti)
     endif()
@@ -205,19 +190,13 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
   if(NOT APPLE)
     # ELF-only: no semantic interposition (calls stay inside the binary), and no asynchronous
     # unwind tables (exception unwinding keeps its own tables). Mach-O has neither concept.
-    foreach(t axcore serane seraneui qjs)
+    foreach(t axcore serane qjs)
       if(TARGET ${t})
         target_compile_options(${t} PRIVATE -fno-semantic-interposition -fno-asynchronous-unwind-tables)
       endif()
     endforeach()
   endif()
-  if(TARGET axtui)
-    target_compile_options(axtui PRIVATE -O2)
-  endif()
   set_property(TARGET axcore serane PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
-  if(SERANE_HAS_PIXEL_UI)
-    set_property(TARGET axtui seraneui PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
-  endif()
   if(APPLE)
     # Export nothing: one exported weak symbol (such as std::piecewise_construct from libc++ headers) marks the
     # executable WEAK_DEFINES, and dyld then coalesces weak binds across every loaded image at each launch (~0.2 ms).
@@ -268,12 +247,6 @@ add_test(NAME patch COMMAND patch_tests)
 add_executable(script_tests tests/test_script.cpp)
 target_link_libraries(script_tests PRIVATE axcore)
 add_test(NAME script COMMAND script_tests)
-if(SERANE_HAS_PIXEL_UI)
-  # Draws the interface without a terminal; SERANE_SHOTS=<folder> saves what it drew.
-  add_executable(ui_tests tests/test_ui.cpp tests/test_ui_live.cpp)
-  target_link_libraries(ui_tests PRIVATE seraneui)
-  add_test(NAME ui COMMAND ui_tests)
-endif()
 add_executable(terminal_host_tests tests/test_terminal_host.cpp)
 target_link_libraries(terminal_host_tests PRIVATE axcore)
 add_test(NAME terminal_host COMMAND terminal_host_tests)
@@ -343,29 +316,21 @@ if(Python3_FOUND)
   set_tests_properties(headless PROPERTIES TIMEOUT 120)
   add_test(NAME completions COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/completions_test.py $<TARGET_FILE:serane>)
   set_tests_properties(completions PROPERTIES TIMEOUT 180)
-  if(SERANE_HAS_PIXEL_UI)
-    add_test(NAME pixel COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/pixel_test.py $<TARGET_FILE:serane>)
-    set_tests_properties(pixel PROPERTIES TIMEOUT 120)
-  endif()
-  add_test(NAME status COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/status_test.py $<TARGET_FILE:serane>
-    $<$<BOOL:${SERANE_HAS_PIXEL_UI}>:--pixel>)
+  add_test(NAME status COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/status_test.py $<TARGET_FILE:serane>)
   set_tests_properties(status PROPERTIES TIMEOUT 120)
   add_test(NAME live_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/live_test.py $<TARGET_FILE:serane>)
   set_tests_properties(live_integration PROPERTIES TIMEOUT 120)
-  add_test(NAME update_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/update_test.py $<TARGET_FILE:serane>
-    $<$<BOOL:${SERANE_HAS_PIXEL_UI}>:--pixel>)
+  add_test(NAME update_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/update_test.py $<TARGET_FILE:serane>)
   set_tests_properties(update_integration PROPERTIES TIMEOUT 120)
   add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:serane>)
   set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
-  add_test(NAME rex_plugin COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/rex_plugin_test.py $<TARGET_FILE:serane>
-    $<$<BOOL:${SERANE_HAS_PIXEL_UI}>:--pixel>)
+  add_test(NAME rex_plugin COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/rex_plugin_test.py $<TARGET_FILE:serane>)
   set_tests_properties(rex_plugin PROPERTIES TIMEOUT 120)
   add_test(NAME plugins_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/plugin_test.py $<TARGET_FILE:serane>)
   set_tests_properties(plugins_integration PROPERTIES TIMEOUT 120)
   add_test(NAME hooks_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/hook_test.py $<TARGET_FILE:serane>)
   set_tests_properties(hooks_integration PROPERTIES TIMEOUT 120)
-  add_test(NAME connect COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/connect_test.py $<TARGET_FILE:serane>
-    $<$<BOOL:${SERANE_HAS_PIXEL_UI}>:--pixel>)
+  add_test(NAME connect COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/connect_test.py $<TARGET_FILE:serane>)
   set_tests_properties(connect PROPERTIES TIMEOUT 120)
   add_test(NAME handoff COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/handoff_test.py $<TARGET_FILE:serane>)
   set_tests_properties(handoff PROPERTIES TIMEOUT 120)

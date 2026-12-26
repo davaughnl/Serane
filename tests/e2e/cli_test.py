@@ -195,7 +195,7 @@ def test_doctor():
     code, out = run("--json")
     data = json.loads(out)
     check(code == 0 and data["ok"] and {c["id"] for c in data["checks"]} >=
-          {"install.path", "providers", "config.permissions", "terminal.pixel", "git", "undo.disk", "mcp.config"},
+          {"install.path", "providers", "config.permissions", "terminal", "git", "undo.disk", "mcp.config"},
           "doctor --json has stable check ids", out)
     code, out = run("--bogus")
     check(code == 2 and "doctor doesn't take" in out, "doctor usage error exits 2", out)

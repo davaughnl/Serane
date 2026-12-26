@@ -6,8 +6,8 @@ All notable changes to Serane are recorded here.
 
 - Version 1.0.0. Approval modes are `auto`, `ask`, `read` and `sudo`
   (`--sudo`, `-y`, `--approvals sudo`, `$SERANE_APPROVALS`, `/approvals`).
-- Serane identity: clean horizon/orbit pixel interface with the Serane
-  wordmark, matching site hero and README screenshot.
+- Serane identity: lowercase `serane` wordmark with a teal cursor bar;
+  text-only interface.
 - Command is `serane`; provider selection is `-s` / `--provider`
   (for example `serane -s openai`). The old `-p` provider flag is gone.
 - Configuration in `~/.serane` (including `~/.serane/models.json`);
