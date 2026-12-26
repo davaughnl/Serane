@@ -2,6 +2,9 @@
 network: a stand-in for node reports what it was started with. argv: serane binary, repository."""
 import hashlib, http.server, json, os, shutil, subprocess, sys, tarfile, tempfile, threading
 
+from terminal_test import check
+from mock_http import QuietHandler
+
 SERANE, REPO = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 # An MCP server in node's place: notes where Playwright is, then offers one "browser" tool.
 NODE = '''#!/usr/bin/env python3
@@ -32,16 +35,8 @@ EVENTS = [
 HELLO = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in EVENTS).encode()
 
 
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
-
-
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(QuietHandler):
     """Both the release downloads and the model."""
-
-    def log_message(self, *a): pass
 
     def send(self, body, code=200):
         self.send_response(code)

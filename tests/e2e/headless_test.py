@@ -1,6 +1,5 @@
 """A single prompt with nobody watching: replies that stop short are followed up, and processes outlive the run."""
 import contextlib
-import http.server
 import json
 import os
 from pathlib import Path
@@ -11,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from mock_http import serve
+from mock_http import QuietHandler, serve
 
 SERANE = os.path.abspath(sys.argv[1])
 
@@ -51,10 +50,7 @@ DONE = says("All done.")
 def model(script, bodies):
     """A model that gives these replies, the last one again and again, and keeps what it was asked."""
 
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
+    class Handler(QuietHandler):
         def do_POST(self):
             bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             delta, finish = script[min(len(bodies), len(script)) - 1]

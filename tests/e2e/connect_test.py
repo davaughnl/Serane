@@ -3,16 +3,15 @@ Two providers are mocked: Lyber and Groq. argv: serane binary, and optionally on
 import http.server, json, os, pathlib, re, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 
 from terminal_test import Terminal, check, until
+from mock_http import QuietHandler
 
 KEYS = {"lyber": "lyber-good", "groq": "groq-good"}
 MODELS = {"lyber": ["kimi", "ergo"], "groq": ["oss-big", "oss-small"]}
 DOWN, UP, ESC = "\x1b[B", "\x1b[A", "\x1b"
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(QuietHandler):
     """A mock server's replies."""
-
-    def log_message(self, *a): pass
 
     def reply(self, code, body, kind="application/json"):
         self.send_response(code)

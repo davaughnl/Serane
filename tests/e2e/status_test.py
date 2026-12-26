@@ -1,6 +1,6 @@
 """What serane tells the terminal about itself (OSC 7501 and OSC 7577), in a terminal that says it is Rex.
 argv: serane binary."""
-import base64, hashlib, json, os, re, signal, sys, tempfile
+import base64, hashlib, json, os, re, signal, tempfile
 
 from terminal_test import SERANE, Api, Terminal, check, until
 

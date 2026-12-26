@@ -1,8 +1,8 @@
 """Plugins' hooks: every way a tool call or a message can go is checked, and a failed check stops a call. argv: ax binary."""
-import contextlib, http.server, json, os, pathlib, subprocess, sys
+import contextlib, json, pathlib, subprocess, sys
 
 import cli_test as fixture
-from mock_http import serve
+from mock_http import QuietHandler, serve
 from plugin_test import acp, check, home, on_terminal, serane, put, run_tests, ws
 
 # A plugin's MCP server. It writes each question down and answers with the first rule that fits: {"on", "has": text in
@@ -143,10 +143,8 @@ def test_reads():
     check_only_key_blocked(r.sent(), "a read in an exec script")
 
 
-class Exa(http.server.BaseHTTPRequestHandler):
+class Exa(QuietHandler):
     """A search service that remembers the queries that reached it, in the server's `left`."""
-
-    def log_message(self, *a): pass
 
     def do_POST(self):
         query = json.loads(self.rfile.read(int(self.headers["content-length"])))["params"]["arguments"]["query"]

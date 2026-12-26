@@ -24,6 +24,7 @@
 #include "run_process.hpp"
 #include "path_policy.hpp"
 #include "file_io.hpp"
+#include "expect.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -38,14 +39,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int failures = 0;
-#define CHECK(cond)                                                    \
-  do {                                                                 \
-    if (!(cond)) {                                                     \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-      ++failures;                                                      \
-    }                                                                  \
-  } while (0)
+using expect::failures;
 
 using namespace ax;
 namespace fs = std::filesystem;

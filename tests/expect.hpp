@@ -49,3 +49,6 @@ inline int run(const char* suite, std::initializer_list<Case> cases) {
 }
 
 }  // namespace expect
+
+// Carries on after a failure, which it reports with the expression that failed.
+#define CHECK(c) expect::ok(static_cast<bool>(c), "CHECK(" #c ")")

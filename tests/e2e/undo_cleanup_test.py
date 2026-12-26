@@ -1,19 +1,17 @@
 """Saving and restoring files, against a mock API. argv: ax binary, and optionally the tests to run."""
-import http.server, json, os, random, shutil, stat, subprocess, sys, tempfile, time
+import json, os, random, shutil, stat, subprocess, sys, tempfile, time
 from contextlib import ExitStack
 
-from mock_http import serve
+from mock_http import QuietHandler, serve
 from terminal_test import check, reply
 
 AX = os.path.abspath(sys.argv[1])
 MB = 1 << 20
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(QuietHandler):
     """Answers request i with script[i] (the last one repeats): text or [tool, input] calls."""
     script, asked = (), 0
-
-    def log_message(self, *a): pass
 
     def do_POST(self):
         self.rfile.read(int(self.headers["content-length"]))

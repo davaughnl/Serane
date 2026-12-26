@@ -8,19 +8,13 @@
 
 #include "doctor.hpp"
 #include "json.hpp"
+#include "expect.hpp"
 
 using namespace ax;
 namespace fs = std::filesystem;
 
 namespace {
-int failures = 0;
-#define CHECK(c)                                                          \
-  do {                                                                    \
-    if (!(c)) {                                                           \
-      std::fprintf(stderr, "%s:%d: CHECK(%s)\n", __FILE__, __LINE__, #c); \
-      ++failures;                                                         \
-    }                                                                     \
-  } while (0)
+using expect::failures;
 
 const DoctorCheck* find(const std::vector<DoctorCheck>& checks, const std::string& id) {
   for (const auto& c : checks)

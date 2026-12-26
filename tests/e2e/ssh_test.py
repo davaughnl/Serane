@@ -1,7 +1,6 @@
 """serane ssh, through a real sshd on this machine, with a mock of the model's API. argv: serane binary. The "server" runs
 the same binary. Skipped (77) without sshd."""
 import contextlib
-import http.server
 import json
 import os
 from pathlib import Path
@@ -15,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from mock_http import serve
+from mock_http import QuietHandler, serve
 
 SERANE = os.path.abspath(sys.argv[1])
 SSHD = shutil.which("sshd") or next((p for p in ("/usr/sbin/sshd", "/usr/local/sbin/sshd") if os.path.exists(p)), None)
@@ -46,13 +45,10 @@ def sse(events):
     return "".join(f"event: {name}\ndata: {json.dumps({'type': name, **data})}\n\n" for name, data in events).encode()
 
 
-class Model(http.server.BaseHTTPRequestHandler):
+class Model(QuietHandler):
     """Answers each request with the next step of the script: a string is said, a list is a command to run, and
     "hang" never answers, noting in `hold` whether the client hangs up."""
     seen, script, hold = [], [], None
-
-    def log_message(self, *args):
-        pass
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))

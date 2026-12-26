@@ -1,6 +1,5 @@
 """Provider configuration and Chat Completions through the real CLI and ACP loop. No live API keys."""
 import contextlib
-import http.server
 import json
 import os
 from pathlib import Path
@@ -8,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from mock_http import serve
+from mock_http import QuietHandler, serve
 
 SERANE = os.path.abspath(sys.argv[1])
 JSON = "application/json"
@@ -74,11 +73,8 @@ MESSAGES_DONE = [
     {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}, {"type": "message_stop"}]
 
 
-class Provider(http.server.BaseHTTPRequestHandler):
+class Provider(QuietHandler):
     """Records each request on the server's `fixture` and answers it from the fixture's script."""
-
-    def log_message(self, *args):
-        pass
 
     def answer(self, status, body, content_type="text/event-stream"):
         self.send_response(status)

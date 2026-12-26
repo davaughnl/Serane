@@ -1,9 +1,10 @@
 """End-to-end checks of the ax binary against a mock API. argv: ax binary."""
-import contextlib, functools, http.server, json, os, pty, queue, re, resource, select, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import contextlib, json, os, pty, queue, re, resource, select, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 from contextlib import ExitStack
 
-from mock_http import serve
+from mock_http import QuietHandler, serve
+from terminal_test import check
 
 AX = os.path.abspath(sys.argv[1])
 # Shell scripts start background jobs with SIGINT ignored, and nohup ignores SIGHUP. ax keeps ignored
@@ -21,9 +22,7 @@ class Api:
         self.script, self.bodies, self.compactions, self.headers, self.warms = script, [], [], [], []
         api = self
 
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a): pass
-
+        class Handler(QuietHandler):
             def answer(self, out, status=200):
                 self.send_response(status)
                 self.send_header("content-length", str(len(out)))
@@ -263,12 +262,6 @@ def on_terminal(script, answers, args=("hi",), prompt=b"or type what to do inste
 
     _, code = on_pty(args, api.env, respond)
     return code, screens, api
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 def test_exit_codes():

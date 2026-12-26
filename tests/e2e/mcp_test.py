@@ -2,6 +2,7 @@
 import http.server, json, os, pty, re, select, signal, subprocess, sys, tempfile, threading, time
 
 from terminal_test import check, reply
+from mock_http import QuietHandler
 
 AX = os.path.abspath(sys.argv[1])
 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -33,9 +34,7 @@ class Api:
         self.script, self.bodies, self.times = script, [], []
         api = self
 
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a): pass
-
+        class Handler(QuietHandler):
             def do_POST(self):
                 out = api.answer(json.loads(self.rfile.read(int(self.headers["content-length"]))))
                 self.send_response(200)
@@ -386,9 +385,7 @@ def test_slow():
 
 def test_http_error_status():
     """A failed HTTP status is a failure, even if the body also carries a "result"."""
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a): pass
-
+    class Handler(QuietHandler):
         def do_POST(self):
             m = json.loads(self.rfile.read(int(self.headers["content-length"])))
             method, status = m["method"], 200

@@ -2,6 +2,7 @@
 import hashlib, http.server, io, json, os, shutil, subprocess, sys, tarfile, tempfile, threading, types
 
 from terminal_test import Terminal, check, until
+from mock_http import QuietHandler
 
 SERANE = os.path.abspath(sys.argv[1])
 NEW = "99.0.1"
@@ -19,10 +20,8 @@ def archive():
     return out.getvalue()
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(QuietHandler):
     """What GitHub serves for a release: the redirect to the latest one, an archive for each system, and their sums."""
-
-    def log_message(self, *a): pass
 
     def answer(self, status, body=b"", **headers):
         self.send_response(status)

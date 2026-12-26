@@ -2,13 +2,10 @@
 written, markdown, and what the turn took. argv: serane binary."""
 import fcntl, http.server, json, os, pty, re, select, struct, subprocess, sys, tempfile, termios, threading, time
 
+from terminal_test import check
+from mock_http import QuietHandler
+
 SERANE = os.path.abspath(sys.argv[1])
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 POEM = json.dumps({"path": "poem.txt", "content": "a line\n" * 300})
@@ -20,11 +17,9 @@ CALLS = {
 ANSWER = ("It is **do", "ne** with `co", "de`\n\n- item\n")
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(QuietHandler):
     """Runs a command, then writes a file slowly, then replies."""
     n = 0
-
-    def log_message(self, *a): pass
 
     def event(self, kind, **data):
         self.wfile.write(f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n".encode())

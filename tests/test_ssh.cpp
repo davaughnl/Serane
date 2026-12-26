@@ -21,11 +21,11 @@
 #include "run_process.hpp"
 #include "ssh.hpp"
 #include "ssh_scripts.hpp"
+#include "expect.hpp"
 
 using namespace ax;
 
-static int failures = 0;
-#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #x); ++failures; } } while (0)
+using expect::failures;
 
 // ---- options ----
 

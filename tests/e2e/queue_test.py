@@ -2,7 +2,6 @@
 import codecs
 from contextlib import ExitStack
 import fcntl
-import http.server
 import json
 import os
 import pty
@@ -18,7 +17,8 @@ import termios
 import threading
 import time
 
-from mock_http import serve
+from mock_http import QuietHandler, serve
+from terminal_test import check
 
 AX = os.path.abspath(sys.argv[1])
 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -30,12 +30,6 @@ CLEAR_AND_SEND = "\x15\r"
 # Set by main(): the folder everything happens in, and in it the home and the workspace. `servers` closes the mocks.
 work = home = ws = ""
 servers = ExitStack()
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 def until(cond, what, detail=lambda: "", seconds=15):
@@ -79,10 +73,7 @@ class Api:
         self.script, self.bodies, self.dropped = script, [], 0
         api = self
 
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
+        class Handler(QuietHandler):
             def do_POST(self):
                 api.answer(self)
 

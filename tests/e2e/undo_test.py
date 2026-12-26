@@ -1,16 +1,11 @@
 """Saving and restoring files, against a mock API. argv: ax binary, and optionally the tests to run."""
-import http.server, json, os, shutil, stat, subprocess, sys, tempfile, time
+import json, os, shutil, stat, subprocess, sys, tempfile, time
 from contextlib import ExitStack
 
-from mock_http import serve
+from mock_http import QuietHandler, serve
+from terminal_test import check
 
 AX = os.path.abspath(sys.argv[1])
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 def bash(*commands): return [["bash", {"command": c}] for c in commands]
@@ -40,9 +35,7 @@ class Api:
         self.bodies = []
         api = self
 
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a): pass
-
+        class Handler(QuietHandler):
             def do_POST(self):
                 api.bodies.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
                 n = len(api.bodies)

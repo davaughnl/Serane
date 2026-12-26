@@ -7,19 +7,13 @@
 #include <unistd.h>
 
 #include "update.hpp"
+#include "expect.hpp"
 
 using namespace ax;
 namespace fs = std::filesystem;
 
 namespace {
-int failures = 0;
-#define CHECK(c)                                                          \
-  do {                                                                    \
-    if (!(c)) {                                                           \
-      std::fprintf(stderr, "%s:%d: CHECK(%s)\n", __FILE__, __LINE__, #c); \
-      ++failures;                                                         \
-    }                                                                     \
-  } while (0)
+using expect::failures;
 
 void versions() {
   const std::pair<const char*, const char*> releases[] = {{"v0.2.4", "0.2.4"}, {"1.10", "1.10"}};

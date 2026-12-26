@@ -12,20 +12,14 @@
 
 #include "git_changes.hpp"
 #include "loader.hpp"
+#include "expect.hpp"
 
 using namespace ax;
 using namespace std::string_literals;
 
 namespace {
 
-int failures = 0;
-
-void expect(bool ok, const char* what, int line) {
-  if (ok) return;
-  std::fprintf(stderr, "%s:%d: CHECK(%s)\n", __FILE__, line, what);
-  ++failures;
-}
-#define CHECK(c) expect((c), #c, __LINE__)
+using expect::failures;
 
 void porcelain() {
   struct Row {

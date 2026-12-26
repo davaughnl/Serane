@@ -1,5 +1,4 @@
 """/handoff: another provider or model carries on a conversation, with an account of it made from the saved log."""
-import http.server
 import json
 import os
 import pathlib
@@ -7,7 +6,7 @@ import tempfile
 from contextlib import ExitStack
 
 import cli_test as fixture
-from mock_http import serve
+from mock_http import QuietHandler, serve
 
 check, Api, Folder = fixture.check, fixture.Api, fixture.Folder
 
@@ -31,12 +30,10 @@ def encode(step):
     return 200, "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in reply_events(step)).encode()
 
 
-class ResponsesHandler(http.server.BaseHTTPRequestHandler):
+class ResponsesHandler(QuietHandler):
     def __init__(self, mock, *args):
         self.mock = mock
         super().__init__(*args)
-
-    def log_message(self, *a): pass
 
     def do_POST(self):
         status, out = encode(self.mock.take(json.loads(self.rfile.read(int(self.headers["content-length"])))))

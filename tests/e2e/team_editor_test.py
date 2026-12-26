@@ -1,6 +1,6 @@
 """The /team editor: adding, changing and removing teammates, going back, input that can't be saved, and the exact
 bytes written to team.json. argv: serane binary."""
-import os, pathlib, sys, tempfile, time
+import os, pathlib, tempfile, time
 
 from terminal_test import Api, Terminal, check, until
 

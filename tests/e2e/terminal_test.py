@@ -1,6 +1,8 @@
 """Shared helpers for e2e tests: checks, the mock Messages API and a PTY. argv: serane binary."""
 import http.server, json, os, pty, select, struct, sys, termios, fcntl, threading, time
 
+from mock_http import QuietHandler
+
 SERANE = os.path.abspath(sys.argv[1])
 COLS, ROWS, CW, CH = 100, 30, 10, 20
 
@@ -45,9 +47,7 @@ class Api:
         self.bodies = []
         api = self
 
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a): pass
-
+        class Handler(QuietHandler):
             def do_GET(self):
                 body = json.dumps({"data": [{"id": "first"}, {"id": "second"}]}).encode()
                 self.send_response(200)

@@ -1,21 +1,14 @@
 """web_search and web_fetch, with a mock of Exa's server and of the model's API. argv: serane binary."""
-import contextlib, http.server, json, os, subprocess, sys, tempfile, threading
+import contextlib, json, os, subprocess, sys, tempfile, threading
 
-from mock_http import serve
+from mock_http import QuietHandler, serve
+from terminal_test import check
 
 SERANE = os.path.abspath(sys.argv[1])
 KEY = "exa-secret-key"
 
 
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
-
-
-class Quiet(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
-
+class Quiet(QuietHandler):
     def body(self): return json.loads(self.rfile.read(int(self.headers["content-length"])))
 
     def reply(self, text, status=200):

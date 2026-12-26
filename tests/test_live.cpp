@@ -29,20 +29,14 @@
 #include "turn_summary.hpp"
 #include "undo_queue.hpp"
 #include "writing_progress.hpp"
+#include "expect.hpp"
 
 using namespace ax;
 using json::Object;
 using json::Value;
 
 namespace {
-int failures = 0;
-#define CHECK(c)                                                          \
-  do {                                                                    \
-    if (!(c)) {                                                           \
-      std::fprintf(stderr, "%s:%d: CHECK(%s)\n", __FILE__, __LINE__, #c); \
-      ++failures;                                                         \
-    }                                                                     \
-  } while (0)
+using expect::failures;
 #define SAME(a, b)                                                                                       \
   do {                                                                                                   \
     const std::string got_ = (a), want_ = (b);                                                           \

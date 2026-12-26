@@ -2,17 +2,14 @@
 import base64, hashlib, http.server, json, os, pty, re, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
+from terminal_test import check
+from mock_http import QuietHandler
+
 AX = os.path.abspath(sys.argv[1])
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 # name, the prefix of its variables, its default model
 PROVIDERS = [("openai", "OPENAI", "gpt-6.2-sol"), ("vercel", "AI_GATEWAY", "openai/gpt-6.2-sol"),
              ("xai", "XAI", "grok-4.7"), ("opencode", "OPENCODE", "gpt-6.2-sol")]
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 def b64(data):
@@ -110,9 +107,7 @@ def unwrap_request(body):
     return body
 
 
-class MockHandler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
-
+class MockHandler(QuietHandler):
     def answer(self, status, out):
         self.send_response(status)
         self.send_header("content-length", str(len(out)))

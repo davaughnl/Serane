@@ -1,8 +1,8 @@
 """Code mode: MCP calls from commands, with mock servers and a mock API. argv: serane binary, and optionally the tests to run."""
-import http.server, json, os, pty, re, select, shutil, signal, subprocess, sys, tempfile, time
+import json, os, pty, re, select, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import ExitStack
 
-from mock_http import serve
+from mock_http import QuietHandler, serve
 from terminal_test import check, reply
 
 SERANE = os.path.abspath(sys.argv[1])
@@ -15,10 +15,8 @@ def text_of(block):
     return content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(QuietHandler):
     """Sends the owning Api's script, one reply for each request; the last one repeats."""
-
-    def log_message(self, *a): pass
 
     def do_POST(self):
         api = self.api

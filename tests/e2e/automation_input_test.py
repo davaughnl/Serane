@@ -4,9 +4,9 @@ from contextlib import ExitStack
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import cli_test as fixture
+from terminal_test import check
 
 NODE = '''#!/usr/bin/env python3
 import json, os, sys
@@ -63,12 +63,6 @@ def run(exe, script, flag):
     p = subprocess.run(command, cwd=fixture.work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                        timeout=60)
     return api, p.returncode, p.stdout + p.stderr
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 with tempfile.TemporaryDirectory() as folder, ExitStack() as servers:

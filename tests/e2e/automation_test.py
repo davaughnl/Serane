@@ -1,20 +1,15 @@
 """Opt-in integration tests. Uses a mock model, loopback web page and an optional disposable macOS app."""
 from contextlib import ExitStack
-from pathlib import Path
-import http.server
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import cli_test as fixture
-from mock_http import serve
+from mock_http import QuietHandler, serve
 
 
-class Page(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
+class Page(QuietHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
