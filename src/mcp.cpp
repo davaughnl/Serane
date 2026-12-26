@@ -370,17 +370,22 @@ std::vector<McpConfigFile> load_mcp_config(const std::string& cwd, std::vector<s
   return files;
 }
 
-bool project_trusted(const std::string& cwd) {
+// A line of the trusted file is a folder, or a kind of file and then its folder.
+static std::string trust_line(const std::string& cwd, const std::string& kind) {
+  return kind.empty() ? cwd : kind + " " + cwd;
+}
+
+bool project_trusted(const std::string& cwd, const std::string& kind) {
   std::istringstream in(read_text_or_empty(serane_dir() + "/trusted"));
   for (std::string line; std::getline(in, line);)
-    if (line == cwd) return true;
+    if (line == cwd || line == trust_line(cwd, kind)) return true;
   return false;
 }
 
-void trust_project(const std::string& cwd) {
+void trust_project(const std::string& cwd, const std::string& kind) {
   std::error_code ec;
   fs::create_directories(serane_dir(), ec);
-  std::ofstream(serane_dir() + "/trusted", std::ios::app) << cwd << "\n";
+  std::ofstream(serane_dir() + "/trusted", std::ios::app) << trust_line(cwd, kind) << "\n";
 }
 
 // ---------------------------------------------------------------- client
@@ -438,7 +443,14 @@ RpcPeer::Reply McpClient::request(const std::string& method, json::Value params,
                                      {"io.modelcontextprotocol/clientInfo", client_info()},
                                      {"io.modelcontextprotocol/clientCapabilities", Value(Object{})}}));
   }
-  if (!impl_->peer) return http_request(method, params, timeout_ms, cancel);
+  if (!impl_->peer) {
+    bool expired = false;
+    RpcPeer::Reply reply = http_request(method, params, timeout_ms, cancel, expired);
+    // The request wasn't run, so it can be made again in a new session.
+    std::string error;
+    if (expired && initialize(error, cancel)) reply = http_request(method, params, timeout_ms, cancel, expired);
+    return reply;
+  }
   RpcPeer::Reply reply = impl_->peer->call(method, params, timeout_ms, cancel);
   if (!reply.ok && reply.data.is_number() && (reply.code == kCancelled || reply.message == "timed out"))
     impl_->peer->notify("notifications/cancelled", Value(Object{{"requestId", reply.data}, {"reason", reply.message}}));
@@ -447,7 +459,7 @@ RpcPeer::Reply McpClient::request(const std::string& method, json::Value params,
 
 // Streamable HTTP: the answer comes as JSON or as a stream of events.
 RpcPeer::Reply McpClient::http_request(const std::string& method, const Value& params, int timeout_ms,
-                                       const std::atomic<bool>* cancel) {
+                                       const std::atomic<bool>* cancel, bool& expired) {
   const std::lock_guard<std::mutex> lock(impl_->http_mu);
   const int64_t id = impl_->next_id++;
   Value message(Object{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}});
@@ -461,7 +473,10 @@ RpcPeer::Reply McpClient::http_request(const std::string& method, const Value& p
   const HttpResult res = impl_->http.post_stream(
       cfg_.url, headers, message.dump(), [&](std::string_view chunk) { answer.receive(chunk); },
       cancel ? *cancel : kNever, timeout_ms);
-  if (const std::string session = res.header("mcp-session-id"); !session.empty()) impl_->session_id = session;
+  // 404 to a request that names a session means the server has ended it (MCP, Streamable HTTP).
+  expired = res.status == 404 && !impl_->session_id.empty();
+  if (expired) impl_->session_id.clear();
+  else if (const std::string session = res.header("mcp-session-id"); !session.empty()) impl_->session_id = session;
   return answer.finish(res);
 }
 

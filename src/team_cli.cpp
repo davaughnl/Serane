@@ -30,11 +30,11 @@ bool ask_trust(const std::string& project, Term& term) {
 
 // Whether the folder's own team.json counts. Asks, if it has one, isn't trusted yet and `may_ask`.
 bool settle_trust(const std::string& cwd, Term& term, bool may_ask) {
-  if (project_trusted(cwd)) return true;
+  if (project_trusted(cwd, "team")) return true;
   std::error_code ec;
   const std::string project = project_team_file(cwd);
   if (!may_ask || !std::filesystem::exists(project, ec) || !ask_trust(project, term)) return false;
-  trust_project(cwd);
+  trust_project(cwd, "team");
   return true;
 }
 

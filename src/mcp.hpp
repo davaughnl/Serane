@@ -42,8 +42,10 @@ std::vector<McpConfigFile> load_mcp_config(const std::string& cwd, std::vector<s
 std::vector<McpServerConfig> parse_mcp_config(const std::string& text, const std::string& source,
                                               std::string& error);
 
-bool project_trusted(const std::string& cwd);
-void trust_project(const std::string& cwd);
+// Trusting a folder for its MCP servers also covers anything else. Trust given for one `kind` of file, such as
+// "team", covers only that: its question said nothing about servers, which run commands.
+bool project_trusted(const std::string& cwd, const std::string& kind = "");
+void trust_project(const std::string& cwd, const std::string& kind = "");
 
 // A name that can be part of a tool's. It never has "__" in it or "_" at either end, so
 // mcp__<id>__<tool> can't mean the tools of two servers.
@@ -89,8 +91,9 @@ class McpClient {
   std::string with_tail(std::string error, const char* separator) const;
   bool list_tools(std::string& error, const std::atomic<bool>* cancel);
   std::vector<std::string> http_headers(const std::string& version) const;
+  // `expired` is set if the server no longer knows the session the request named.
   RpcPeer::Reply http_request(const std::string& method, const json::Value& params, int timeout_ms,
-                              const std::atomic<bool>* cancel);
+                              const std::atomic<bool>* cancel, bool& expired);
   void notify(const std::string& method, const std::atomic<bool>* cancel);
 
   McpServerConfig cfg_;

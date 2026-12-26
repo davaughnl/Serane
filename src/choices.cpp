@@ -74,7 +74,10 @@ class Picker {
     const bool enter = c == '\r' || c == '\n';
     const bool erase = c == 0x7f || c == '\b';
     const bool printable = static_cast<unsigned char>(c) >= 0x20 && c != 0x7f;
-    if (typing_ && (!text_.empty() || (printable && shortcut(c) < 0))) return type(c, enter, erase, printable);
+    // Where an answer can be typed, a letter chooses nothing before Enter: "add a test first" must not mean "a".
+    // A number still chooses at once, as the hint line says.
+    const bool number = c >= '1' && c <= '9' && shortcut(c) >= 0;
+    if (typing_ && (!text_.empty() || (printable && !number))) return type(c, enter, erase, printable);
     if (choices_.search && ((printable && shortcut(c) < 0) || (erase && !text_.empty()))) {
       retype([&] { erase ? erase_last(text_) : void(text_.push_back(c)); });
       found_ = matching(choices_.items, text_);
@@ -97,7 +100,9 @@ class Picker {
   // What to do instead of the items, as a line of text for one of them.
   bool type(char c, bool enter, bool erase, bool printable) {
     if (enter) {
-      result_ = {choices_.items[static_cast<size_t>(choices_.typed)].command, text_};
+      const long item = answered();
+      if (item >= 0) result_.command = choices_.items[static_cast<size_t>(item)].command;
+      else result_ = {choices_.items[static_cast<size_t>(choices_.typed)].command, text_};
       return false;
     }
     retype([&] {
@@ -107,8 +112,18 @@ class Picker {
         while (ready(10)) read_byte(c);  // the rest of an arrow key's sequence
       } else if (printable) text_.push_back(c);
     });
-    if (selected_ != static_cast<size_t>(choices_.typed)) select(static_cast<size_t>(choices_.typed));
+    const long item = answered();
+    const auto meant = static_cast<size_t>(item >= 0 ? item : choices_.typed);
+    if (selected_ != meant) select(meant);
     return true;
+  }
+
+  // The item that what is typed names by itself, as its key or number, or as yes or no; else -1.
+  long answered() const {
+    const std::string word = lowered(text_);
+    const char c = word == "yes" ? 'y' : word == "no" ? 'n' : word.size() == 1 ? word[0] : 0;
+    const long item = c ? shortcut(c) : -1;
+    return item == choices_.typed ? -1 : item;
   }
 
   // After an Esc: false if it was pressed by itself.

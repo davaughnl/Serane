@@ -126,6 +126,18 @@ def test_install():
     check(code == 1 and not mark.exists(), "git's transport that runs commands is refused", out)
 
 
+def test_install_leaves_history_out():
+    """A clone's .git folder isn't installed, so its size is no reason to refuse the plugin."""
+    write_plugin(ws("src", "kit"))
+    put(ws("src", "kit", ".git", "HEAD"), "ref: refs/heads/main\n")
+    with open(ws("src", "kit", ".git", "pack"), "wb") as pack:
+        pack.truncate(65 << 20)
+    code, out, _ = serane("plugin", "add", "-y", str(ws("src", "kit")))
+    check(code == 0 and home(".serane", "plugins", "kit", "plugin.json").exists(),
+          "a plugin with a long history installs", out)
+    check(not home(".serane", "plugins", "kit", ".git").exists(), "without the history", out)
+
+
 def test_session():
     kit = write_plugin(home(".serane/plugins/kit"))
     skill = kit / "skills/changelog/SKILL.md"
@@ -275,5 +287,5 @@ def run_tests(*tests):
 
 
 if __name__ == "__main__":
-    run_tests(test_install, test_session, test_interactive, test_project, test_answered, test_acp)
+    run_tests(test_install, test_install_leaves_history_out, test_session, test_interactive, test_project, test_answered, test_acp)
     print("all plugin tests passed")

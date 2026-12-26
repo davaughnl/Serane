@@ -380,7 +380,28 @@ def test_agent_cancel():
           "and stops it and deletes its copy", out)
 
 
-for test in (test_undo, test_off_by_default, test_parallel_group, test_rejected_before_start, test_bad_config,
+def test_team_trust_is_not_server_trust():
+    """Saying yes to a project's team.json doesn't let its .mcp.json start programs."""
+    write_team({"roles": {"reviewer": {"description": "Reviews."}}}, pathlib.Path(fixture.ws, ".serane"))
+    in_workspace(".mcp.json").write_text(json.dumps({"mcpServers": {"x": {"command": "touch", "args": ["ran"]}}}))
+    env = fixture.Api(["x"]).env
+    asked = []
+
+    def answer(out, fd):
+        if not asked and b"Trust this folder? [y/N] " in out:
+            asked.append(out)
+            os.write(fd, b"y\n")
+
+    out, code = fixture.on_pty(("team",), env, answer)
+    check(asked and code == 0, "a project's team.json asks for trust", str(out))
+    code, out = serane("team", env=env)
+    check("Trust this folder" not in out and "not trusted" not in out, "and remembers the answer", out)
+    code, out = serane("mcp", env=env)
+    check("folder not trusted yet" in out and not in_workspace("ran").exists(),
+          "the answer about the team doesn't start the project's MCP servers", out)
+
+
+for test in (test_team_trust_is_not_server_trust, test_undo, test_off_by_default, test_parallel_group, test_rejected_before_start, test_bad_config,
              test_project_file_needs_trust, test_team_command, test_approvals_relayed, test_agent_beside_provider,
              test_agent_read_only, test_agent_approvals, test_agent_conflicts, test_agent_problems, test_agent_signed_out,
              test_agent_for_one_task, test_agent_needs_git, test_agent_undo, test_agent_cancel):

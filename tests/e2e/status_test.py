@@ -89,7 +89,7 @@ def first_turn(api, ws, home):
           f"{WHAT}: working, then blocked on an approval", str(seen))
     check(len(s.resumes()) == 1, f"{WHAT}: how to resume is known during the first turn", str(s.resumes()))
     s.settle(1.0)
-    s.type("y")
+    s.type("y\r")
     s.wait(lambda: s.state() == "done", "the end of the turn")
     check(s.statuses()[-2][0] == "working" and s.statuses()[-1][2] == "Made it.", f"{WHAT}: done, with the reply",
           str(s.statuses()))

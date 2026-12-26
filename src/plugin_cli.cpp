@@ -151,8 +151,8 @@ class Install {
   // Puts the plugin at `source`, a folder or a git URL, into the empty staging folder.
   bool stage(const std::string& source) {
     if (is_git_source(source)) return fetch(source, staging_.path, term_, error_);
-    // A folder is checked before it is copied: it could be a large one that isn't a plugin.
-    return read_whole(expand_home(source)) && copy(plugin_.dir, staging_.path, error_);
+    // A folder is checked to be a plugin before it is copied. Its fingerprint is taken of the copy, which leaves .git out.
+    return read_plugin(expand_home(source), cwd_, plugin_, error_, warnings_) && copy(plugin_.dir, staging_.path, error_);
   }
 
   bool agreed() {

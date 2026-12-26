@@ -52,6 +52,8 @@ async function start() {
   if (context) return;
   browser = await chromium.launch({channel:'chrome', headless:process.env.SERANE_BROWSER_VISIBLE !== '1',
     chromiumSandbox:true, timeout:15000});
+  // A Chrome that crashed or was quit takes its tabs along: the next open starts another.
+  browser.on('disconnected', () => { browser = context = undefined; tabs.clear(); });
   context = await browser.newContext({acceptDownloads:false,serviceWorkers:'block',viewport:{width:1280,height:850}});
   context.setDefaultTimeout(5000);
   context.setDefaultNavigationTimeout(15000);
@@ -69,7 +71,9 @@ function current(t) {
 
 // These functions run in the page. Do not expose input values or form credentials.
 function describe(e) {
-  const label = e.getAttribute('aria-label') || e.labels?.[0]?.innerText || e.getAttribute('placeholder') ||
+  // The value of an <input> button is its caption; any other value is what someone typed, and stays unread.
+  const caption = e.tagName==='INPUT' && ['submit','button','reset'].includes(e.type) ? e.value : '';
+  const label = e.getAttribute('aria-label') || e.labels?.[0]?.innerText || caption || e.getAttribute('placeholder') ||
     e.innerText || e.getAttribute('title') || e.getAttribute('alt') || '';
   return [e.getAttribute('role') || (e.tagName==='INPUT' ? e.type : e.tagName.toLowerCase()),
     label.replace(/\s+/g,' ').trim().slice(0,100), e.disabled || e.getAttribute('aria-disabled')==='true' ? 'disabled' : '',

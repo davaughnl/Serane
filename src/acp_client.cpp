@@ -279,8 +279,15 @@ Value acp_mcp_servers(const std::vector<McpServerConfig>& servers, bool http_ok)
     if (s.type == "http") {
       if (http_ok)
         out.push_back(Object{{"type", "http"}, {"name", s.name}, {"url", s.url}, {"headers", name_values(s.headers)}});
-    } else if (const std::string command = which(s.command); !command.empty()) {
-      Array args(s.args.begin(), s.args.end());
+    } else if (std::string command = which(s.command); !command.empty()) {
+      std::vector<std::string> words = s.args;
+      // ACP has no working folder for a server, so one with a folder of its own is started through the shell:
+      // a plugin's relative arguments must not name the project's files.
+      if (!s.cwd.empty()) {
+        words.insert(words.begin(), {"-c", "cd -- \"$1\" && shift && exec \"$@\"", "sh", s.cwd, command});
+        command = "/bin/sh";
+      }
+      Array args(words.begin(), words.end());
       out.push_back(Object{{"name", s.name}, {"command", command}, {"args", std::move(args)}, {"env", name_values(s.env)}});
     }
   }

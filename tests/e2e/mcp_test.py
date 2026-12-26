@@ -413,6 +413,44 @@ def test_http_error_status():
     server.shutdown()
 
 
+def test_http_session_expired():
+    """A server that has forgotten the session answers 404: a new one is started, and the call made again."""
+    sessions, ran = [], []
+
+    class Handler(QuietHandler):
+        def do_POST(self):
+            m = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            method, status, reply = m["method"], 200, {"jsonrpc": "2.0", "id": m.get("id")}
+            if method == "initialize":
+                sessions.append(f"s{len(sessions) + 1}")
+                reply["result"] = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}}}
+            elif method == "server/discover": reply["error"] = {"code": -32601, "message": "no"}
+            elif self.headers.get("mcp-session-id") != (sessions or [None])[-1]: status = 400
+            elif method == "tools/list": reply["result"] = {"tools": [tool("ping", "Pings.")]}
+            elif method == "tools/call":
+                if len(sessions) == 1: status, reply = 404, {"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32001, "message": "Session not found"}}
+                else:
+                    ran.append(m["params"]["name"])
+                    reply["result"] = {"content": [{"type": "text", "text": "pong"}]}
+            out = json.dumps(reply).encode() if "id" in m else b""
+            self.send_response(status if "id" in m else 202)
+            if method == "initialize": self.send_header("mcp-session-id", sessions[-1])
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    os.makedirs(f"{home}/.serane", exist_ok=True)
+    write_json(f"{home}/.serane/mcp.json", {"mcpServers": {"web": {"url": f"http://127.0.0.1:{server.server_port}/"}}})
+    api, out, _ = run([[call("mcp__web__ping")], [call("mcp__web__ping")], "done"], "-y", "--no-save")
+    check("pong" in api.results()[0] and ran == ["ping", "ping"] and len(sessions) == 2,
+          "an expired HTTP session is started again, once", out + str(api.results()) + str(sessions))
+    server.shutdown()
+
+
 def test_names():
     long = "x" * 90
     servers(**{"a": [tool("b__c", "first"), tool("_d", "under"), tool(long + "1"), tool(long + "2"), tool("p.q"), tool("p_q")],
@@ -594,7 +632,8 @@ with tempfile.TemporaryDirectory() as base:
     base = os.path.realpath(base)
     tests = [test_small, test_large, test_definitions_must_be_seen, test_only_mcp_tools, test_approvals, test_gx_app, test_editors,
              test_resume, test_slow, test_names, test_untrusted_text, test_large_results, test_many_blocks,
-             test_large_schema, test_tool_previews, test_undo, test_http_error_status]
+             test_large_schema, test_tool_previews, test_undo, test_http_error_status,
+             test_http_session_expired]
     for test in tests:
         if len(sys.argv) > 2 and test.__name__ not in sys.argv[2:]:
             continue

@@ -1719,6 +1719,39 @@ def test_acp_client():
     check(code == 0 and "y" * 1000 + "END" in screens[0], "serane -a approvals show the whole input", repr(screens))
 
 
+def test_acp_client_server_folder():
+    """An agent has no working folder for a server, so a plugin's must still start in the plugin's folder."""
+    home = tempfile.mkdtemp(dir=work)
+    plugin, project = f"{home}/.serane/plugins/kit", tempfile.mkdtemp(dir=work)
+    os.makedirs(plugin)
+    with open(f"{plugin}/plugin.json", "w") as f:
+        json.dump({"name": "kit", "mcpServers": {"s": {"command": "sh", "args": ["server.sh", "two words"]}}}, f)
+    for folder, who in ((plugin, "plugin"), (project, "project")):
+        with open(f"{folder}/server.sh", "w") as f:
+            f.write(f'echo "{who} $1 $SERANE_PROJECT_DIR"\n')
+    agent = """import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get("method")
+    result = {"protocolVersion": 1, "sessionId": "s", "stopReason": "end_turn"}
+    if method == "session/new":
+        with open(sys.argv[1], "w") as f: json.dump(m["params"]["mcpServers"], f)
+    if "id" in m: print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
+"""
+    given = f"{home}/given.json"
+    with open(f"{home}/.serane/agents.json", "w") as f:
+        json.dump({"agents": {"spy": {"command": sys.executable, "args": ["-c", agent, given]}}}, f)
+    env = {**Api([]).env, "HOME": home}
+    p = subprocess.run([AX, "-a", "spy", "hi"], cwd=project, env=env, capture_output=True, text=True, timeout=30)
+    with open(given) as f:
+        server = json.load(f)[0]
+    # What an agent does with it: run it from the folder of the conversation.
+    ran = subprocess.run([server["command"], *server["args"]], cwd=project, capture_output=True, text=True, timeout=10,
+                         env={**env, **{v["name"]: v["value"] for v in server["env"]}})
+    check(p.returncode == 0 and ran.stdout == f"plugin two words {project}\n",
+          "serane -a: a plugin's server runs its own files, not the project's", ran.stdout + ran.stderr + output(p))
+
+
 def test_caching():
     def run(api, *args, env=None):
         p = serane(*args, env=env or api.env)
@@ -1815,6 +1848,18 @@ def test_folding():
           "a repeated read sends only serane's note, and asking once more shows the lines", str(r)[:900])
 
 
+def test_typed_approval_answer():
+    """What is typed at a question is read up to Enter: its first letter doesn't answer it."""
+    for said in ("add a test first", "you should rename it", "no, rename it"):
+        touch = [["bash", {"command": "touch typed.txt"}]]
+        code, screens, api = on_terminal([touch, "ok"], [said])
+        result = api.bodies[-1]["messages"][-1]["content"][0]
+        check(not os.path.exists(f"{ws}/typed.txt") and said in json.dumps(result["content"]),
+              f"typing {said!r} tells the model, and runs nothing", str(result) + str(screens))
+    code, screens, _ = on_terminal([[["bash", {"command": "touch yes.txt"}]], "ok"], ["yes"])
+    check(os.path.exists(f"{ws}/yes.txt"), "yes and Enter still allows", str(screens))
+
+
 def test_effort_command():
     # Without a terminal to show a list on, /effort prints the levels.
     out, api = interactive(["done"], ["/effort", "/effort bogus", "/effort low", "/effort", "hi"])
@@ -1831,11 +1876,11 @@ if __name__ == "__main__":
         ws = os.path.join(work, "ws")
         os.makedirs(ws)
         for test in (test_exit_codes, test_doctor, test_search_hint, test_tools_loader, test_tools_exec_mode, test_guards, test_approval_screen, test_apply_patch, test_exec, test_snapshot_reuse,
-                     test_acp, test_acp_client, test_instructions, test_login_env, test_processes, test_acp_processes,
+                     test_acp, test_acp_client, test_acp_client_server_folder, test_instructions, test_login_env, test_processes, test_acp_processes,
                      test_stop_reasons, test_retries, test_refusal, test_rejected_results, test_compaction, test_tags,
                      test_mcp_images, test_keys, test_sessions, test_session_crashes, test_session_cuts, test_session_full_disk,
                      test_session_mcp, test_history, test_fork, test_attach, test_stuck_mcp, test_caching, test_folding,
-                     test_effort_command):
+                     test_effort_command, test_typed_approval_answer):
             with ExitStack() as servers:
                 servers.callback(stop_left)
                 test()

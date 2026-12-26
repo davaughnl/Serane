@@ -86,7 +86,7 @@ class TeamDialog {
   // Reads the files again, and gives the session the team they describe.
   bool load() {
     std::string skipped, error;
-    if (!load_team(cfg().cwd, project_trusted(cfg().cwd), team_, skipped, error)) {
+    if (!load_team(cfg().cwd, project_trusted(cfg().cwd, "team"), team_, skipped, error)) {
       term().styled(ansi::red, "error: " + visible(error) + "\n");
       return false;
     }
