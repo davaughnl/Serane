@@ -1,6 +1,6 @@
 """Connecting providers, choosing among all their models, and building a team, from inside a session, in both interfaces.
 Two providers are mocked: Lyber and Groq. argv: serane binary, and optionally one test."""
-import http.server, json, os, pathlib, re, stat, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import http.server, json, os, pathlib, re, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 
 from terminal_test import Terminal, check, until
 
@@ -73,11 +73,6 @@ def stop(t):
     t.send("\x04")
     until(t.exited, "serane to exit", pump=t.pump)
     check(os.WIFEXITED(t.status) and os.WEXITSTATUS(t.status) == 0, "it exits cleanly", str(t.status))
-
-
-def user_texts(body):
-    return json.dumps([m for m in body["messages"] if m["role"] == "user"])
-
 
 
 def unready_role(tmp):
@@ -188,7 +183,6 @@ def browser(tmp):
     check(True, "a sign-in that is stopped or declined leaves the session usable")
     t.keys("\r", "/exit\n")
     until(t.exited, "serane to exit", pump=t.pump)
-
 
 
 if __name__ == "__main__":

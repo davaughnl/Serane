@@ -3,14 +3,9 @@ import http.server, json, os, random, shutil, stat, subprocess, sys, tempfile, t
 from contextlib import ExitStack
 
 from mock_http import serve
+from terminal_test import check, reply
 
 AX = os.path.abspath(sys.argv[1])
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 class Api:
@@ -27,18 +22,7 @@ class Api:
                 api.bodies.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
                 n = len(api.bodies)
                 step = script[min(n, len(script)) - 1]
-                if isinstance(step, str):
-                    blocks = [({"type": "text", "text": ""}, {"type": "text_delta", "text": step})]
-                else:
-                    blocks = [({"type": "tool_use", "id": f"t{n}_{i}", "name": name, "input": {}},
-                               {"type": "input_json_delta", "partial_json": json.dumps(arg)}) for i, (name, arg) in enumerate(step)]
-                events = [("message_start", {"message": {"usage": {"input_tokens": 1}}})]
-                for i, (block, delta) in enumerate(blocks):
-                    events += [("content_block_start", {"index": i, "content_block": block}),
-                               ("content_block_delta", {"index": i, "delta": delta}), ("content_block_stop", {"index": i})]
-                events += [("message_delta", {"delta": {"stop_reason": "end_turn" if isinstance(step, str) else "tool_use"},
-                                              "usage": {"output_tokens": 1}}), ("message_stop", {})]
-                out = "".join(f"event: {e}\ndata: {json.dumps({'type': e, **d})}\n\n" for e, d in events).encode()
+                out = reply(step, n)
                 self.send_response(200)
                 self.send_header("content-length", str(len(out)))
                 self.end_headers()
@@ -117,12 +101,6 @@ def has(path): return os.path.lexists(os.path.join(ws, path))
 def git(*args, cwd=None):
     return subprocess.run(["git", *args], cwd=cwd or ws, env={"PATH": os.environ["PATH"], "HOME": home, "GIT_CONFIG_NOSYSTEM": "1"},
                           capture_output=True, text=True, check=True).stdout
-
-
-def repo(cwd=None):
-    git("init", "-q", cwd=cwd)
-    git("config", "user.name", "t", cwd=cwd)
-    git("config", "user.email", "t@example.com", cwd=cwd)
 
 
 def tree(skip=(".git",)):

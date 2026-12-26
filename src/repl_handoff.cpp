@@ -5,38 +5,50 @@
 #include "provider.hpp"
 
 namespace ax {
+namespace {
+
+// The first word of `rest`, which is left holding what follows it.
+std::string take_word(std::string& rest) {
+  constexpr const char* kSpace = " \t\n";
+  const size_t end = rest.find_first_of(kSpace);
+  std::string word = rest.substr(0, end);
+  const size_t next = end == std::string::npos ? end : rest.find_first_not_of(kSpace, end);
+  rest.erase(0, next);
+  return word;
+}
+
+std::string handed_off_note(const Handoff& handoff, const Config& next, bool with_message, const std::string& from) {
+  return "Handed off " + std::to_string(handoff.turns) + (handoff.turns == 1 ? " turn" : " turns") + " (about " +
+         fmt_tokens(static_cast<int64_t>(handoff.text.size() / 4)) + " tokens), sent to " + next.provider +
+         " with your " + (with_message ? "" : "next ") + "message. To go back: /resume " + from + "\n";
+}
+
+}  // namespace
 
 bool Repl::handoff_command(const std::string& input) {
-  const size_t space = input.find_first_of(" \t\n");
-  if (input.substr(0, space) != "/handoff") return false;
-  const size_t start = space == std::string::npos ? space : input.find_first_not_of(" \t\n", space);
-  if (start == std::string::npos) {
+  std::string rest = input;
+  if (take_word(rest) != "/handoff") return false;
+  if (rest.empty()) {
     list_handoffs();
     return true;
   }
-  const size_t end = input.find_first_of(" \t\n", start);
-  const std::string target = input.substr(start, end == std::string::npos ? end : end - start);
-  const size_t message = end == std::string::npos ? end : input.find_first_not_of(" \t\n", end);
+  const std::string target = take_word(rest);
   const size_t colon = target.find(':');  // model ids can have more of them
-  hand_off(target.substr(0, colon), colon == std::string::npos ? "" : target.substr(colon + 1),
-           message == std::string::npos ? "" : input.substr(message));
+  hand_off(target.substr(0, colon), colon == std::string::npos ? "" : target.substr(colon + 1), rest);
   return true;
 }
 
 void Repl::list_handoffs() {
-  const std::string& now = agent_->config().provider;
+  const std::string& current = agent_->config().provider;
   Choices choices{"Hand off to"};
   choices.subtitle = "Another model takes over with an account of this conversation. For a certain one: /handoff <provider>:<model>.";
   for (const Provider* p : ready_providers())
-    if (p->id != now) choices.items.push_back({p->id, p->label, "/handoff " + p->id});
-  if (choices.items.empty()) {
-    term_.out("no other provider is set up; /handoff " + now + ":<model> hands off to another of its models\n");
-  } else if (present_choices) {
-    present_choices(std::move(choices));
-  } else {
-    for (const Choice& c : choices.items) term_.out(c.label + "  " + c.detail + "\n");
-    term_.out("hand off with /handoff <provider>[:<model>] [message]\n");
-  }
+    if (p->id != current) choices.items.push_back({p->id, p->label, "/handoff " + p->id});
+  if (choices.items.empty())
+    return term_.out("no other provider is set up; /handoff " + current + ":<model> hands off to another of its models\n");
+  if (present_choices) return present_choices(std::move(choices));
+  for (const Choice& c : choices.items) term_.out(c.label + "  " + c.detail + "\n");
+  term_.out("hand off with /handoff <provider>[:<model>] [message]\n");
 }
 
 void Repl::hand_off(const std::string& provider, const std::string& model, const std::string& message) {
@@ -50,9 +62,9 @@ void Repl::hand_off(const std::string& provider, const std::string& model, const
   Config next;
   Handoff handoff;
   std::string error;
-  if (!handoff_config(agent_->config(), provider, model, next, error) ||
-      !make_handoff(source, handoff_room(configured_model_info(next.provider, next.model).context_window), handoff, error))
-    return warn(error);
+  if (!handoff_config(agent_->config(), provider, model, next, error)) return warn(error);
+  const auto window = configured_model_info(next.provider, next.model).context_window;
+  if (!make_handoff(source, handoff_room(window), handoff, error)) return warn(error);
   // The link says which turns the new conversation has, since this one can still go on without it.
   if (source.turns == HandoffSource::kAll) handoff.source.turns = handoff.own_turns;
 
@@ -60,9 +72,7 @@ void Repl::hand_off(const std::string& provider, const std::string& model, const
   message_ = message;
 
   print_start();
-  term_.styled(ansi::dim, "Handed off " + std::to_string(handoff.turns) + (handoff.turns == 1 ? " turn" : " turns") + " (about " +
-                              fmt_tokens(static_cast<int64_t>(handoff.text.size() / 4)) + " tokens), sent to " + next.provider +
-                              " with your " + (message.empty() ? "next " : "") + "message. To go back: /resume " + source.id + "\n");
+  term_.styled(ansi::dim, handed_off_note(handoff, next, !message.empty(), source.id));
   if (!handoff.left_out.empty())
     term_.styled(ansi::yellow, "  turns " + handoff.left_out + " don't fit; repeat anything important from them\n");
 }

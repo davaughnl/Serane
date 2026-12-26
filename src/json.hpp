@@ -30,8 +30,7 @@ class Value {
   Value() = default;
   Value(std::nullptr_t) {}
   Value(bool b) : type_(Type::Bool), b_(b) {}
-  template <class T,
-            std::enable_if_t<std::is_arithmetic_v<T> && !std::is_same_v<T, bool>, int> = 0>
+  template <class T, std::enable_if_t<std::is_arithmetic_v<T>, int> = 0>  // bool takes the constructor above
   Value(T n) : type_(Type::Number), n_(static_cast<double>(n)) {}
   Value(const char* s) : type_(Type::String), s_(s) {}
   Value(std::string s) : type_(Type::String), s_(std::move(s)) {}

@@ -3,108 +3,127 @@
 #include "mentions.hpp"
 
 #include <unistd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
-#include <stdexcept>
 #include <thread>
 
+#include "expect.hpp"
+
 using namespace ax;
+using expect::has;
+using expect::ok;
+using expect::require;
 namespace fs = std::filesystem;
 
-static void check(bool ok, const std::string& message) {
-  if (!ok) throw std::runtime_error(message);
-}
-static void put(const fs::path& path, const std::string& text) {
-  fs::create_directories(path.parent_path());
-  std::ofstream(path, std::ios::binary) << text;
+namespace {
+
+// The files every case looks at, made once and removed at exit.
+const std::string& folder() {
+  struct Folder {
+    std::string dir;
+    Folder() {
+      char name[] = "/tmp/serane_mentions_XXXXXX";
+      dir = fs::canonical(mkdtemp(name)).string();
+      const std::pair<const char*, std::string> files[] = {{"src/main.cpp", "int main() {}\n"},
+                                                           {"src/ui/view.cpp", "// view\n"},
+                                                           {"README.md", "# hello\n"},
+                                                           {"my notes.txt", "spaced\n"},
+                                                           {"logo.png", std::string("\x89PNG\0\0data", 10)}};
+      for (const auto& [rel, text] : files) {
+        const fs::path path = fs::path(dir) / rel;
+        fs::create_directories(path.parent_path());
+        std::ofstream(path, std::ios::binary) << text;
+      }
+    }
+    ~Folder() {
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+    }
+  };
+  static const Folder made;
+  return made.dir;
 }
 
-struct Folder {
-  std::string dir;
-  Folder() {
-    char name[] = "/tmp/serane_mentions_XXXXXX";
-    dir = fs::canonical(mkdtemp(name)).string();
-    put(fs::path(dir) / "src/main.cpp", "int main() {}\n");
-    put(fs::path(dir) / "src/ui/view.cpp", "// view\n");
-    put(fs::path(dir) / "README.md", "# hello\n");
-    put(fs::path(dir) / "my notes.txt", "spaced\n");
-    put(fs::path(dir) / "logo.png", std::string("\x89PNG\0\0data", 10));
+// The names a message mentions.
+std::vector<std::string> named(const std::string& message) {
+  std::vector<std::string> names;
+  for (const auto& m : find_mentions(message, folder())) names.push_back(m.rel);
+  return names;
+}
+
+void finds_mentions() {
+  using Names = std::vector<std::string>;
+  ok(named("look at @src/main.cpp, and @README.md.") == Names{"src/main.cpp", "README.md"}, "punctuation trimmed");
+  const auto quoted = find_mentions("@src/ and @\"my notes.txt\" and @src/ again", folder());
+  require(quoted.size() == 2, "folders, quoted paths, each once");
+  ok(quoted[0].dir && quoted[1].rel == "my notes.txt", "a folder is marked, a quoted path read whole");
+  ok(named("mail me@README.md or @missing.txt").empty(), "emails and missing files aren't mentions");
+  ok(named("(@README.md)").size() == 1, "an @ after a bracket counts");
+  const auto found = find_mentions("@src/main.cpp", folder());
+  require(found.size() == 1, "one mention");
+  ok(found[0].path == folder() + "/src/main.cpp" && !found[0].dir, "with its full path, as a file");
+}
+
+void describes_them() {
+  const std::string text = describe_mentions(find_mentions("@src/main.cpp @src @logo.png", folder()));
+  for (const char* part : {"--- src/main.cpp ---\nint main() {}\n--- end of src/main.cpp ---",
+                           "--- folder src ---\nmain.cpp\nui/\n", "logo.png: not text"})
+    ok(has(text, part), part);
+  ok(describe_mentions({}).empty(), "nothing for no mentions");
+}
+
+void partial_words() {
+  const auto at_end = partial_mention("see @src/ma", 11);
+  ok(at_end.found() && at_end.at == 4 && at_end.query == "src/ma" && at_end.end == 11, "word at the cursor");
+  const auto inside = partial_mention("see @src/ma rest", 8);
+  ok(inside.found() && inside.query == "src" && inside.end == 11, "cursor inside the word");
+  ok(!partial_mention("see me@x", 8).found(), "an @ inside a word");
+  ok(!partial_mention("see @src ", 9).found(), "after the word");
+  ok(mention_text("a b.txt") == "@\"a b.txt\"" && mention_text("a.txt") == "@a.txt", "quoting");
+}
+
+void ranks_paths() {
+  const std::vector<std::string> files{"src/ui/view.cpp", "src/view_model.cpp", "docs/review.md", "src/main.cpp",
+                                       "README.md"};
+  // The query, how many to ask for, how many must come back, and what they must start with.
+  struct Ranking {
+    const char* query;
+    size_t limit, count;
+    std::vector<std::string> first;
+  };
+  const Ranking rankings[] = {
+      {"view", 10, 3, {"src/ui/view.cpp", "src/view_model.cpp", "docs/review.md"}},  // name prefix, name, anywhere
+      {"", 3, 3, {"src/", "docs/", "README.md"}},                 // top level first when nothing is typed
+      {"smc", 10, 2, {"src/main.cpp", "src/view_model.cpp"}}};    // letters in order, shorter first
+  for (const Ranking& want : rankings) {
+    const auto got = rank_paths(files, want.query, want.limit);
+    require(got.size() >= want.count && (std::string(want.query) == "view" || got.size() == want.count), want.query);
+    ok(std::equal(want.first.begin(), want.first.end(), got.begin()), want.query);
   }
-  ~Folder() {
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-  }
-};
-
-static void finds_mentions(const Folder& f) {
-  auto m = find_mentions("look at @src/main.cpp, and @README.md.", f.dir);
-  check(m.size() == 2, "two mentions, punctuation trimmed");
-  check(m[0].rel == "src/main.cpp" && m[0].path == f.dir + "/src/main.cpp" && !m[0].dir, "first mention");
-  check(m[1].rel == "README.md", "trailing full stop trimmed");
-
-  m = find_mentions("@src/ and @\"my notes.txt\" and @src/ again", f.dir);
-  check(m.size() == 2 && m[0].dir && m[1].rel == "my notes.txt", "folders, quoted paths, each once");
-
-  check(find_mentions("mail me@README.md or @missing.txt", f.dir).empty(), "emails and missing files aren't mentions");
-  check(find_mentions("(@README.md)", f.dir).size() == 1, "an @ after a bracket counts");
+  const auto inside = rank_paths(files, "src/", 10);
+  ok(std::find(inside.begin(), inside.end(), "src/") == inside.end() && inside.size() == 4,
+     "a chosen folder offers what's in it");
 }
 
-static void describes_them(const Folder& f) {
-  const std::string d = describe_mentions(find_mentions("@src/main.cpp @src @logo.png", f.dir));
-  check(d.find("--- src/main.cpp ---\nint main() {}\n--- end of src/main.cpp ---") != std::string::npos, "file text");
-  check(d.find("--- folder src ---\nmain.cpp\nui/\n") != std::string::npos, "folder listing");
-  check(d.find("logo.png: not text") != std::string::npos, "binary files left out");
-  check(describe_mentions({}).empty(), "nothing for no mentions");
-}
-
-static void partial_words() {
-  auto p = partial_mention("see @src/ma", 11);
-  check(p.found() && p.at == 4 && p.query == "src/ma" && p.end == 11, "word at the cursor");
-  p = partial_mention("see @src/ma rest", 8);
-  check(p.found() && p.query == "src" && p.end == 11, "cursor inside the word");
-  check(!partial_mention("see me@x", 8).found(), "an @ inside a word");
-  check(!partial_mention("see @src ", 9).found(), "after the word");
-  check(mention_text("a b.txt") == "@\"a b.txt\"" && mention_text("a.txt") == "@a.txt", "quoting");
-}
-
-static void ranks_paths() {
-  const std::vector<std::string> files{"src/ui/view.cpp", "src/view_model.cpp", "docs/review.md", "src/main.cpp", "README.md"};
-  auto r = rank_paths(files, "view", 10);
-  check(r.size() >= 3 && r[0] == "src/ui/view.cpp" && r[1] == "src/view_model.cpp" && r[2] == "docs/review.md",
-        "name prefix, then name, then anywhere");
-  r = rank_paths(files, "", 3);
-  check(r.size() == 3 && r[0] == "src/" && r[1] == "docs/" && r[2] == "README.md", "top level first when nothing is typed");
-  r = rank_paths(files, "src/", 10);
-  check(std::find(r.begin(), r.end(), "src/") == r.end() && r.size() == 4, "a chosen folder offers what's in it");
-  r = rank_paths(files, "smc", 10);
-  check(r.size() == 2 && r[0] == "src/main.cpp" && r[1] == "src/view_model.cpp", "letters in order, shorter first");
-}
-
-static void indexes_files(const Folder& f) {
-  FileIndex index(f.dir);
+void indexes_files() {
+  FileIndex index(folder());
   std::atomic<bool> ready{false};
-  check(!index.files([&] { ready = true; }), "nothing until the first listing");
+  ok(!index.files([&] { ready = true; }), "nothing until the first listing");
   for (int i = 0; i < 500 && !ready; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
   const auto files = index.files(nullptr);
-  check(ready && files && files->size() == 5, "lists the folder's files");
+  ok(ready && files && files->size() == 5, "lists the folder's files");
 }
 
+}  // namespace
+
 int main() {
-  try {
-    Folder f;
-    finds_mentions(f);
-    describes_them(f);
-    partial_words();
-    ranks_paths();
-    indexes_files(f);
-    std::cout << "all mention tests passed\n";
-    return 0;
-  } catch (const std::exception& e) {
-    std::cerr << "FAIL: " << e.what() << '\n';
-    return 1;
-  }
+  return expect::run("mention", {{"finds mentions", finds_mentions},
+                                 {"describes them", describes_them},
+                                 {"partial words", partial_words},
+                                 {"ranks paths", ranks_paths},
+                                 {"indexes files", indexes_files}});
 }

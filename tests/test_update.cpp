@@ -22,11 +22,19 @@ int failures = 0;
   } while (0)
 
 void versions() {
-  CHECK(release_version("v0.2.4") == "0.2.4" && release_version("1.10") == "1.10");
+  const std::pair<const char*, const char*> releases[] = {{"v0.2.4", "0.2.4"}, {"1.10", "1.10"}};
+  for (const auto& [tag, version] : releases) CHECK(release_version(tag) == version);
   for (const char* bad : {"", "v", "latest", "1.", ".1", "1..2", "1.2-rc1", "1.2;ls", "-1.2", "99999999999.1"})
     CHECK(release_version(bad).empty());
-  CHECK(newer("0.2.10", "0.2.9") && newer("1.0", "0.9.9") && newer("0.2.3.1", "0.2.3"));
-  CHECK(!newer("0.2.3", "0.2.3") && !newer("0.2", "0.2.0") && !newer("0.2.2", "0.2.3") && !newer("", "0.2.3"));
+
+  struct Order {
+    const char *a, *b;
+    bool first_is_newer;
+  };
+  const Order orders[] = {{"0.2.10", "0.2.9", true},  {"1.0", "0.9.9", true},    {"0.2.3.1", "0.2.3", true},
+                          {"0.2.3", "0.2.3", false},  {"0.2", "0.2.0", false},   {"0.2.2", "0.2.3", false},
+                          {"", "0.2.3", false}};
+  for (const Order& o : orders) CHECK(newer(o.a, o.b) == o.first_is_newer);
 }
 
 void touch(const fs::path& p) {
@@ -36,30 +44,31 @@ void touch(const fs::path& p) {
 
 void installations(const fs::path& root) {
   using Kind = Installation::Kind;
+  const auto at = [&](const char* relative) { return (root / relative).string(); };
+  const auto find = [&](const char* program, const std::string& path) { return find_installation(at(program), path); };
+  for (const char* file : {"share/0.2.3/bin/serane", "copy/serane", "build/serane", "brew/Cellar/serane/0.2.3/bin/serane"})
+    touch(root / file);
+
   // install.sh: a link on PATH to <home>/current/bin/serane.
-  touch(root / "share/0.2.3/bin/serane");
   fs::create_symlink("0.2.3", root / "share/current");
   fs::create_directories(root / "bin");
   fs::create_symlink(root / "share/current/bin/serane", root / "bin/serane");
-  Installation i = find_installation((root / "bin/serane").string(), "/nowhere::" + (root / "bin").string());
-  CHECK(i.kind == Kind::Script && i.home == (root / "share").string() && i.command == (root / "bin/serane").string());
-  CHECK(find_installation((root / "bin/serane").string(), "/nowhere").kind == Kind::Other);
+  Installation i = find("bin/serane", "/nowhere::" + at("bin"));
+  CHECK(i.kind == Kind::Script && i.home == at("share") && i.command == at("bin/serane"));
+  CHECK(find("bin/serane", "/nowhere").kind == Kind::Other);
 
   // A copy on PATH, as cmake --install makes.
-  touch(root / "copy/serane");
-  i = find_installation((root / "copy/serane").string(), (root / "copy").string());
-  CHECK(i.kind == Kind::Script && i.home.empty() && i.command == (root / "copy/serane").string());
+  i = find("copy/serane", at("copy"));
+  CHECK(i.kind == Kind::Script && i.home.empty() && i.command == at("copy/serane"));
 
   // A build folder, also when a folder on PATH links to it, or has another serane.
-  touch(root / "build/serane");
   fs::create_directories(root / "links");
   fs::create_symlink(root / "build/serane", root / "links/serane");
-  CHECK(find_installation((root / "build/serane").string(), (root / "links").string() + ":" + (root / "copy").string()).kind == Kind::Other);
+  CHECK(find("build/serane", at("links") + ":" + at("copy")).kind == Kind::Other);
 
   // Homebrew.
-  touch(root / "brew/Cellar/serane/0.2.3/bin/serane");
-  i = find_installation((root / "brew/Cellar/serane/0.2.3/bin/serane").string(), "");
-  CHECK(i.kind == Kind::Homebrew && i.brew == (root / "brew/bin/brew").string() && i.command == (root / "brew/bin/serane").string());
+  i = find("brew/Cellar/serane/0.2.3/bin/serane", "");
+  CHECK(i.kind == Kind::Homebrew && i.brew == at("brew/bin/brew") && i.command == at("brew/bin/serane"));
 
   CHECK(find_installation("", "/bin").kind == Kind::Other);
 }

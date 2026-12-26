@@ -57,45 +57,47 @@ bool open_terminal(int& master, int& slave, std::string& path) {
   master = posix_openpt(O_RDWR | O_NOCTTY);
   if (master < 0) return false;
   char name[256];
-  if (grantpt(master) == 0 && unlockpt(master) == 0 && ptsname_r(master, name, sizeof name) == 0) {
-    fcntl(master, F_SETFD, FD_CLOEXEC);
-    slave = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
-    if (slave >= 0) {
-      winsize ws{};
-      ws.ws_row = 40;
-      ws.ws_col = 120;
-      ioctl(slave, TIOCSWINSZ, &ws);
-      path = name;
-      return true;
-    }
+  const bool named = grantpt(master) == 0 && unlockpt(master) == 0 && ptsname_r(master, name, sizeof name) == 0;
+  if (named) fcntl(master, F_SETFD, FD_CLOEXEC);
+  slave = named ? open(name, O_RDWR | O_NOCTTY | O_CLOEXEC) : -1;
+  if (slave < 0) {
+    close(master);
+    return false;
   }
-  close(master);
+  winsize ws{.ws_row = 40, .ws_col = 120, .ws_xpixel = 0, .ws_ypixel = 0};
+  ioctl(slave, TIOCSWINSZ, &ws);
+  path = name;
+  return true;
+}
+
+// Parameters. Each returns false with `e` set if the value has the wrong type; null counts as left out.
+namespace {
+
+const Value* given(const Value& in, const char* key) {
+  const Value* v = in.find(key);
+  return v && !v->is_null() ? v : nullptr;
+}
+
+bool wrong_type(const char* key, const char* expected, ToolResult& e) {
+  e = err(std::string("parameter '") + key + "' must be " + expected);
   return false;
 }
 
-// Parameters. Each returns false with `e` set if the value has the wrong type.
+}  // namespace
+
 bool get_wait(const Value& in, long fallback, long& out, ToolResult& e) {
-  const Value* v = in.find("wait_ms");
   out = fallback;
-  if (!v || v->is_null()) return true;
-  if (!v->is_number() || !std::isfinite(v->as_num())) {
-    e = err("parameter 'wait_ms' must be a number");
-    return false;
-  }
+  const Value* v = given(in, "wait_ms");
+  if (!v) return true;
+  if (!v->is_number() || !std::isfinite(v->as_num())) return wrong_type("wait_ms", "a number", e);
   out = static_cast<long>(std::clamp(v->as_num(), 0.0, static_cast<double>(kMaxWaitMs)));
   return true;
 }
 
 bool get_flag(const Value& in, const char* key, bool& out, ToolResult& e) {
-  const Value* v = in.find(key);
-  out = false;
-  if (!v || v->is_null()) return true;
-  if (!v->is_bool()) {
-    e = err(std::string("parameter '") + key + "' must be true or false");
-    return false;
-  }
-  out = v->as_bool();
-  return true;
+  const Value* v = given(in, key);
+  out = v && v->as_bool();
+  return !v || v->is_bool() || wrong_type(key, "true or false", e);
 }
 
 int get_id(const Value& in) {

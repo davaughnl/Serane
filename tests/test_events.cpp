@@ -1,6 +1,8 @@
+// The event bus, and how notes are fitted into the budget of one batch of tool results.
 #include "events.hpp"
 #include "notes.hpp"
 
+#include <cstdint>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -8,39 +10,59 @@
 
 using namespace ax;
 
-static void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
-static bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+namespace {
 
-static void bus_order_seq_and_cause() {
+void check(bool ok, const char* message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+const std::string kSuffix(NoteBudget::kSuffix);
+
+// Writes down what the handlers it subscribes were given.
+struct Recorder {
   EventBus bus;
   std::vector<std::string> seen;
   std::vector<uint64_t> causes;
-  bus.subscribe(EventKind::FileChanged, [&](const Event& e) { seen.push_back("a:" + e.path); causes.push_back(e.cause); });
-  bus.subscribe(EventKind::FileChanged, [&](const Event& e) { seen.push_back("b:" + e.path); });
-  bus.subscribe(EventKind::ReadStale, [&](const Event& e) { seen.push_back("stale:" + e.path); });
 
-  const uint64_t first = bus.publish({EventKind::FileChanged, "/x"});
-  check(first == 1 && causes.back() == 0, "seq starts at 1; no call, no cause");
+  void watch(EventKind kind, const std::string& label, bool keep_cause = false) {
+    bus.subscribe(kind, [this, label, keep_cause](const Event& e) {
+      seen.push_back(label + e.path);
+      if (keep_cause) causes.push_back(e.cause);
+    });
+  }
+};
+
+void bus_order_seq_and_cause() {
+  Recorder log;
+  log.watch(EventKind::FileChanged, "a:", true);
+  log.watch(EventKind::FileChanged, "b:");
+  log.watch(EventKind::ReadStale, "stale:");
+  EventBus& bus = log.bus;
+  const auto changed = [&](const char* path) { return bus.publish({EventKind::FileChanged, path}); };
+
+  const uint64_t first = changed("/x");
+  check(first == 1 && log.causes.back() == 0, "seq starts at 1; no call, no cause");
   const uint64_t call = bus.begin_call("bash");
-  bus.publish({EventKind::FileChanged, "/y"});
+  changed("/y");
   bus.publish({EventKind::ReadStale, "/z"});
-  check(causes.back() == call, "events during a call name it as cause");
+  check(log.causes.back() == call, "events during a call name it as cause");
   bus.end_call();
-  bus.publish({EventKind::FileChanged, "/w"});
-  check(causes.back() == 0, "cause ends with the call");
-  check((seen == std::vector<std::string>{"a:/x", "b:/x", "a:/y", "b:/y", "stale:/z", "a:/w", "b:/w"}),
-        "handlers run in subscription order, per kind");
+  changed("/w");
+  check(log.causes.back() == 0, "cause ends with the call");
+
+  const std::vector<std::string> expected = {"a:/x", "b:/x", "a:/y", "b:/y", "stale:/z", "a:/w", "b:/w"};
+  check(log.seen == expected, "handlers run in subscription order, per kind");
   check(bus.count(EventKind::FileChanged) == 3 && bus.count(EventKind::ToolCall) == 1, "counts per kind");
   check(bus.last_seq() == 5, "seq increases for every event");
 
-  Event explicit_cause{EventKind::FileChanged, "/v"};
-  explicit_cause.cause = 42;
+  Event own{EventKind::FileChanged, "/v"};
+  own.cause = 42;
   bus.begin_call("process");
-  bus.publish(explicit_cause);
-  check(causes.back() == 42, "an event that names its cause keeps it");
+  bus.publish(own);
+  check(log.causes.back() == 42, "an event that names its cause keeps it");
 }
 
-static void bus_cycle_is_bounded() {
+void bus_cycle_is_bounded() {
   EventBus bus;
   int handled = 0;
   bus.subscribe(EventKind::FileChanged, [&](const Event& e) {
@@ -52,75 +74,78 @@ static void bus_cycle_is_bounded() {
   check(bus.count(EventKind::FileChanged) == 9, "the event past the limit is still counted");
 }
 
-static void sink_fits_in_order() {
+void sink_fits_in_order() {
   NoteSink sink;
+  const auto skip = [&](const char* text) { sink.add(NoteKind::CheckSkip, text, "skip:zig"); };
   sink.add(NoteKind::Changes, "[serane] 1 file changed: a.txt");
   sink.add(NoteKind::CheckError, "a.json: parse error");
   sink.add(NoteKind::Info, "");
-  sink.add(NoteKind::CheckSkip, "x.zig: unsupported", "skip:zig");
-  sink.add(NoteKind::CheckSkip, "y.zig: unsupported", "skip:zig");
+  skip("x.zig: unsupported");
+  skip("y.zig: unsupported");
   check(sink.notes().size() == 3, "empty notes and repeated keys are dropped");
-  const std::string out = sink.take(1000, NoteBudget::kSuffix);
-  check(out == "[serane] 1 file changed: a.txt\na.json: parse error\nx.zig: unsupported", "fitting notes keep the order added");
+  check(sink.take(1000, NoteBudget::kSuffix) == "[serane] 1 file changed: a.txt\na.json: parse error\nx.zig: unsupported",
+        "fitting notes keep the order added");
   check(sink.empty(), "take empties the sink");
-  sink.add(NoteKind::CheckSkip, "x.zig: unsupported", "skip:zig");
+  skip("x.zig: unsupported");
   check(!sink.empty(), "keys are forgotten after take");
 }
 
-static void sink_over_budget_keeps_errors() {
+void sink_over_budget_keeps_errors() {
   NoteSink sink;
-  const std::string changes = "[serane] 300 files changed: " + std::string(3000, 'c');
   const std::string error = "broken.json: line 3: expected ',' or '}'";
-  sink.add(NoteKind::Changes, changes);
+  sink.add(NoteKind::Changes, "[serane] 300 files changed: " + std::string(3000, 'c'));
   sink.add(NoteKind::CheckError, error);
-  const size_t budget = 1000;
-  const std::string out = sink.take(budget, NoteBudget::kSuffix);
-  check(out.size() <= budget, "never over budget");
-  check(has(out, error), "the syntax error survives an overflow that used to drop it");
-  check(out.find("[serane] 300 files") < out.find(error), "kept notes stay in the order added");
-  check(out.ends_with(NoteBudget::kSuffix), "a cut batch says so");
+  const std::string out = sink.take(1000, NoteBudget::kSuffix);
+  const size_t at = out.find(error);
+  check(out.size() <= 1000, "never over budget");
+  check(at != std::string::npos, "the syntax error survives an overflow that used to drop it");
+  check(out.find("[serane] 300 files") < at, "kept notes stay in the order added");
+  check(out.ends_with(kSuffix), "a cut batch says so");
+}
 
-  // One note over budget is cut as before: its start, then the suffix.
-  sink.add(NoteKind::Changes, std::string(500, 'z'));
-  const std::string one = sink.take(200, NoteBudget::kSuffix);
-  check(one == std::string(200 - NoteBudget::kSuffix.size(), 'z') + std::string(NoteBudget::kSuffix), "single note clip");
-
-  sink.add(NoteKind::Changes, std::string(500, 'z'));
-  check(sink.take(10, NoteBudget::kSuffix) == std::string(NoteBudget::kSuffix.substr(0, 10)), "tiny budget: only the suffix fits");
+// One note over budget is cut as before: its start, then the suffix.
+void sink_clips_a_single_note() {
+  NoteSink sink;
+  const auto clipped = [&](const std::string& note, size_t budget) {
+    sink.add(NoteKind::Changes, note);
+    return sink.take(budget, NoteBudget::kSuffix);
+  };
+  const std::string zs(500, 'z');
+  check(clipped(zs, 200) == std::string(200 - kSuffix.size(), 'z') + kSuffix, "single note clip");
+  check(clipped(zs, 10) == kSuffix.substr(0, 10), "tiny budget: only the suffix fits");
 
   // UTF-8 is never split.
   std::string accents;
   for (int i = 0; i < 300; ++i) accents += "\xC3\xA9";
-  sink.add(NoteKind::Changes, accents);
-  const std::string utf8 = sink.take(NoteBudget::kSuffix.size() + 101, NoteBudget::kSuffix);
-  check(utf8.size() == NoteBudget::kSuffix.size() + 100, "clip stops before a continuation byte");
+  check(clipped(accents, kSuffix.size() + 101).size() == kSuffix.size() + 100, "clip stops before a continuation byte");
 }
 
-static void budget_reserves_for_checks() {
+void budget_reserves_for_checks() {
+  const auto others = NoteBudget::kBatch - NoteBudget::kCheckReserve;
   NoteBudget budget;
-  check(budget.available(true) == NoteBudget::kBatch && budget.available(false) == NoteBudget::kBatch - NoteBudget::kCheckReserve,
+  check(budget.available(true) == NoteBudget::kBatch && budget.available(false) == others,
         "other notes leave the check reserve");
   NoteSink sink;
-  sink.add(NoteKind::Changes, std::string(9000, 'c'));
-  const std::string first = budget.spend(sink, false);
-  check(first.size() == NoteBudget::kBatch - NoteBudget::kCheckReserve, "non-check notes stop at the reserve");
+  const auto spend = [&](NoteKind kind, const std::string& note, bool is_check) {
+    sink.add(kind, note);
+    return budget.spend(sink, is_check);
+  };
+  check(spend(NoteKind::Changes, std::string(9000, 'c'), false).size() == others, "non-check notes stop at the reserve");
   check(budget.available(false) == 0 && budget.available(true) == NoteBudget::kCheckReserve, "the reserve is left");
-  sink.add(NoteKind::Changes, "more");
-  check(budget.spend(sink, false).empty() && sink.empty(), "nothing more fits; the sink is emptied anyway");
-  sink.add(NoteKind::CheckError, std::string(3000, 'e'));
-  const std::string checks = budget.spend(sink, true);
+  check(spend(NoteKind::Changes, "more", false).empty() && sink.empty(), "nothing more fits; the sink is emptied anyway");
+  const std::string checks = spend(NoteKind::CheckError, std::string(3000, 'e'), true);
   check(checks.size() == NoteBudget::kCheckReserve && budget.remaining() == 0, "checks use the reserve");
   budget.reset();
   check(budget.remaining() == NoteBudget::kBatch, "reset starts a new batch");
 }
 
+}  // namespace
+
 int main() {
   try {
-    bus_order_seq_and_cause();
-    bus_cycle_is_bounded();
-    sink_fits_in_order();
-    sink_over_budget_keeps_errors();
-    budget_reserves_for_checks();
+    for (auto* test : {bus_order_seq_and_cause, bus_cycle_is_bounded, sink_fits_in_order, sink_over_budget_keeps_errors,
+                       sink_clips_a_single_note, budget_reserves_for_checks})
+      test();
     std::cout << "all event tests passed\n";
     return 0;
   } catch (const std::exception& e) {

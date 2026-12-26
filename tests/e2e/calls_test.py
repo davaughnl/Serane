@@ -1,18 +1,13 @@
 """Code mode: MCP calls from commands, with mock servers and a mock API. argv: serane binary, and optionally the tests to run."""
-import http.server, json, os, pty, re, select, shutil, signal, socket, subprocess, sys, tempfile, time
+import http.server, json, os, pty, re, select, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import ExitStack
 
 from mock_http import serve
+from terminal_test import check, reply
 
 SERANE = os.path.abspath(sys.argv[1])
 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(sig, signal.SIG_DFL)
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 class Api:
@@ -29,18 +24,7 @@ class Api:
                 api.bodies.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
                 n = len(api.bodies)
                 step = script[min(n, len(script)) - 1]
-                if isinstance(step, str):
-                    blocks = [({"type": "text", "text": ""}, {"type": "text_delta", "text": step})]
-                else:
-                    blocks = [({"type": "tool_use", "id": f"t{n}_{i}", "name": name, "input": {}},
-                               {"type": "input_json_delta", "partial_json": json.dumps(arg)}) for i, (name, arg) in enumerate(step)]
-                events = [("message_start", {"message": {"usage": {"input_tokens": 1}}})]
-                for i, (block, delta) in enumerate(blocks):
-                    events += [("content_block_start", {"index": i, "content_block": block}),
-                               ("content_block_delta", {"index": i, "delta": delta}), ("content_block_stop", {"index": i})]
-                events += [("message_delta", {"delta": {"stop_reason": "end_turn" if isinstance(step, str) else "tool_use"},
-                                              "usage": {"output_tokens": 1}}), ("message_stop", {})]
-                out = "".join(f"event: {e}\ndata: {json.dumps({'type': e, **d})}\n\n" for e, d in events).encode()
+                out = reply(step, n)
                 self.send_response(200)
                 self.send_header("content-length", str(len(out)))
                 self.end_headers()
@@ -49,7 +33,7 @@ class Api:
                 except OSError:
                     pass
 
-        self.env = { "SERANE_APPROVALS": "ask","PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_API_KEY": "test", "TMPDIR": tmp, "PY": sys.executable,
+        self.env = {"SERANE_APPROVALS": "ask", "PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_API_KEY": "test", "TMPDIR": tmp, "PY": sys.executable,
                     "ANTHROPIC_BASE_URL": serve(servers, Handler)}
 
     def results(self, body=-1):

@@ -1,18 +1,16 @@
 // The orchestrator's side of the `task` tool: checks the call, runs the group, and reports what changed.
 #include "agent.hpp"
-#include "task_group.hpp"
 #include "tags.hpp"
+#include "task_group.hpp"
 
 namespace ax {
-using json::Value;
 
 ToolResult Agent::run_tasks(const json::Value& input) {
   if (!cfg_.team || cfg_.policy)
-    return {"Not run: team mode is off in this session. Do the work yourself, or ask the user to start serane with --team.", true,
-            Value()};
+    return {"Not run: team mode is off in this session. Do the work yourself, or ask the user to start serane with --team.", true};
   TaskRequest request;
   std::string error;
-  if (!parse_task_request(input, *cfg_.team, cfg_.cwd, request, error)) return {"Not run: " + error, true, Value()};
+  if (!parse_task_request(input, *cfg_.team, cfg_.cwd, request, error)) return {"Not run: " + error, true};
   // Children write through their own agents, so watch the project as for a command that changes it.
   feedback_.before("task", input, cfg_.feedback, false, true, cancel_);
   Usage used;

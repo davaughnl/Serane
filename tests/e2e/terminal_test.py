@@ -1,4 +1,4 @@
-"""Shared PTY helpers for text-interface e2e tests. argv: serane binary."""
+"""Shared helpers for e2e tests: checks, the mock Messages API and a PTY. argv: serane binary."""
 import http.server, json, os, pty, select, struct, sys, termios, fcntl, threading, time
 
 SERANE = os.path.abspath(sys.argv[1])
@@ -20,6 +20,22 @@ def until(cond, what, seconds=15, pump=None):
             pump(0.05)
         else:
             time.sleep(0.02)
+
+
+def reply(step, n):
+    """Reply n of a mock Messages API as an event stream: text, or a list of [tool, input] calls."""
+    if isinstance(step, str):
+        blocks = [({"type": "text", "text": ""}, {"type": "text_delta", "text": step})]
+    else:
+        blocks = [({"type": "tool_use", "id": f"t{n}_{i}", "name": name, "input": {}},
+                   {"type": "input_json_delta", "partial_json": json.dumps(arg)}) for i, (name, arg) in enumerate(step)]
+    events = [("message_start", {"message": {"usage": {"input_tokens": 1}}})]
+    for i, (block, delta) in enumerate(blocks):
+        events += [("content_block_start", {"index": i, "content_block": block}),
+                   ("content_block_delta", {"index": i, "delta": delta}), ("content_block_stop", {"index": i})]
+    stop = "end_turn" if isinstance(step, str) else "tool_use"
+    events += [("message_delta", {"delta": {"stop_reason": stop}, "usage": {"output_tokens": 1}}), ("message_stop", {})]
+    return "".join(f"event: {e}\ndata: {json.dumps({'type': e, **d})}\n\n" for e, d in events).encode()
 
 
 class Api:
@@ -45,19 +61,7 @@ class Api:
                 step = script[min(len(api.bodies), len(script)) - 1]
                 self.send_response(200)
                 self.end_headers()
-                n = len(api.bodies)
-                if isinstance(step, str):
-                    blocks = [({"type": "text", "text": ""}, {"type": "text_delta", "text": step})]
-                else:
-                    blocks = [({"type": "tool_use", "id": f"t{n}_{i}", "name": name, "input": {}},
-                               {"type": "input_json_delta", "partial_json": json.dumps(arg)}) for i, (name, arg) in enumerate(step)]
-                events = [("message_start", {"message": {"usage": {"input_tokens": 1}}})]
-                for i, (block, delta) in enumerate(blocks):
-                    events += [("content_block_start", {"index": i, "content_block": block}),
-                               ("content_block_delta", {"index": i, "delta": delta}), ("content_block_stop", {"index": i})]
-                stop = "end_turn" if isinstance(step, str) else "tool_use"
-                events += [("message_delta", {"delta": {"stop_reason": stop}, "usage": {"output_tokens": 1}}), ("message_stop", {})]
-                self.wfile.write("".join(f"event: {e}\ndata: {json.dumps({'type': e, **d})}\n\n" for e, d in events).encode())
+                self.wfile.write(reply(step, len(api.bodies)))
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
@@ -72,7 +76,7 @@ class Terminal:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.environ.clear()
-            os.environ.update({ "SERANE_APPROVALS": "ask","PATH": "/usr/bin:/bin", "HOME": home, "TERM": "xterm-256color", "NO_MOTION": "1", "ANTHROPIC_API_KEY": "test",
+            os.environ.update({"SERANE_APPROVALS": "ask", "PATH": "/usr/bin:/bin", "HOME": home, "TERM": "xterm-256color", "NO_MOTION": "1", "ANTHROPIC_API_KEY": "test",
                                "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server.server_port}"})
             if env is not None:
                 for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"): del os.environ[k]
@@ -98,7 +102,6 @@ class Terminal:
             if not data:
                 return
             self.raw += data
-
 
     def exited(self):
         pid, status = os.waitpid(self.pid, os.WNOHANG)

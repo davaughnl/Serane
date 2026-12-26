@@ -2,14 +2,10 @@
 that speaks both WebSocket and HTTP. argv: ax binary."""
 import base64, hashlib, json, os, socketserver, struct, subprocess, sys, tempfile, threading, time
 
+from terminal_test import check
+
 AX = os.path.abspath(sys.argv[1])
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 def events(step, n):

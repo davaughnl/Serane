@@ -25,7 +25,31 @@ class Quiet(http.server.BaseHTTPRequestHandler):
         self.wfile.write(text.encode())
 
 
-def run(script, *args, prompt="hi", exa=None, env=None):
+def sse(events):
+    return "".join(f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n" for kind, data in events)
+
+
+def model_reply(step, n):
+    """The model's n-th reply: the text of `step`, or the tool calls it lists."""
+    if isinstance(step, str):
+        blocks, stop = [({"type": "text", "text": ""}, {"type": "text_delta", "text": step})], "end_turn"
+    else:
+        stop = "tool_use"
+        blocks = [({"type": "tool_use", "id": f"t{n}_{i}", "name": name, "input": {}},
+                   {"type": "input_json_delta", "partial_json": json.dumps(arg)}) for i, (name, arg) in enumerate(step)]
+    events = [("message_start", {"message": {"usage": {"input_tokens": 1}}})]
+    for i, (block, delta) in enumerate(blocks):
+        events += [("content_block_start", {"index": i, "content_block": block}),
+                   ("content_block_delta", {"index": i, "delta": delta}), ("content_block_stop", {"index": i})]
+    events += [("message_delta", {"delta": {"stop_reason": stop}, "usage": {"output_tokens": 1}}), ("message_stop", {})]
+    return sse(events)
+
+
+def found(params):
+    return 200, "Title: Docs\nURL: https://docs.example.com/page\nHighlights: useful", False
+
+
+def run(script, *args, prompt="hi", exa=found, env=None):
     """Runs a prompt; the model makes the calls in script[i] in its reply i. Returns the model's requests, Exa's requests
     as (headers, params), the output and the exit code."""
     bodies, asked = [], []
@@ -34,36 +58,25 @@ def run(script, *args, prompt="hi", exa=None, env=None):
         def do_POST(self):
             bodies.append(self.body())
             n = len(bodies)
-            step = script[n - 1] if n <= len(script) else "done"
-            if isinstance(step, str):
-                blocks, stop = [({"type": "text", "text": ""}, {"type": "text_delta", "text": step})], "end_turn"
-            else:
-                stop = "tool_use"
-                blocks = [({"type": "tool_use", "id": f"t{n}_{i}", "name": name, "input": {}},
-                           {"type": "input_json_delta", "partial_json": json.dumps(arg)}) for i, (name, arg) in enumerate(step)]
-            events = [("message_start", {"message": {"usage": {"input_tokens": 1}}})]
-            for i, (block, delta) in enumerate(blocks):
-                events += [("content_block_start", {"index": i, "content_block": block}),
-                           ("content_block_delta", {"index": i, "delta": delta}), ("content_block_stop", {"index": i})]
-            events += [("message_delta", {"delta": {"stop_reason": stop}, "usage": {"output_tokens": 1}}), ("message_stop", {})]
-            self.reply("".join(f"event: {e}\ndata: {json.dumps({'type': e, **d})}\n\n" for e, d in events))
+            self.reply(model_reply(script[n - 1] if n <= len(script) else "done", n))
 
     class Exa(Quiet):
         def do_POST(self):
             params = self.body()["params"]
             asked.append(({k.lower(): v for k, v in self.headers.items()}, params))
-            status, text, failed = exa(params) if exa else (200, "Title: Docs\nURL: https://docs.example.com/page\nHighlights: useful", False)
+            status, text, failed = exa(params)
             if status != 200: return self.reply(text, status)
             result = {"content": [{"type": "text", "text": text}], **({"isError": True} if failed else {})}
             self.reply("event: message\ndata: " + json.dumps({"result": result, "jsonrpc": "2.0", "id": 1}) + "\n\n")
 
     with contextlib.ExitStack() as stack:
         tmp = stack.enter_context(tempfile.TemporaryDirectory())
-        os.makedirs(tmp + "/home"), os.makedirs(tmp + "/ws")
-        p = subprocess.run([SERANE, "--no-save", "--no-undo", *args, prompt], cwd=tmp + "/ws", capture_output=True, text=True, timeout=60,
-                           stdin=subprocess.DEVNULL,
-                           env={"PATH": os.environ["PATH"], "HOME": tmp + "/home", "ANTHROPIC_API_KEY": "test",
-                                "ANTHROPIC_BASE_URL": serve(stack, Model), "EXA_MCP_URL": serve(stack, Exa), **(env or {})})
+        home, ws = os.path.join(tmp, "home"), os.path.join(tmp, "ws")
+        os.makedirs(home), os.makedirs(ws)
+        environment = {"PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_API_KEY": "test",
+                       "ANTHROPIC_BASE_URL": serve(stack, Model), "EXA_MCP_URL": serve(stack, Exa), **(env or {})}
+        p = subprocess.run([SERANE, "--no-save", "--no-undo", *args, prompt], cwd=ws, capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL, env=environment)
     return bodies, asked, p.stdout + p.stderr, p.returncode
 
 

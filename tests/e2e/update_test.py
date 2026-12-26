@@ -1,16 +1,12 @@
 """Updating serane from a local release server. argv: serane binary."""
-import fcntl, hashlib, http.server, io, json, os, platform, pty, re, select, shutil, struct, subprocess, sys, tarfile
+import fcntl, hashlib, http.server, io, json, os, pty, select, shutil, struct, subprocess, sys, tarfile
 import tempfile, termios, threading, time
+
+from terminal_test import check
 
 SERANE = os.path.abspath(sys.argv[1])
 NEW = "99.0.1"
 COLS, ROWS, CW, CH = 100, 30, 10, 20
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 class Releases:

@@ -18,18 +18,38 @@ def check(ok, message):
 
 
 class Session:
-    """serane in interactive mode with stdin kept open, so it waits at the prompt instead of exiting."""
+    """serane in interactive mode with stdin kept open, so it waits at the prompt instead of exiting.
+    Leaving the block closes stdin, waits for serane to exit and puts what it printed in `output`."""
 
     def __init__(self, script, *flags, env=None):
         self.api = fixture.Api(script)
-        command = [fixture.AX, "-y", "--no-undo", "--no-instructions", "--no-save", "--no-color", *flags]
+        self.command = [fixture.AX, "-y", "--no-undo", "--no-instructions", "--no-save", "--no-color", *flags]
+        self.env = {**self.api.env, **(env or {})}
         self.out_path = pathlib.Path(fixture.work, "out.txt")
-        self.out = open(self.out_path, "w")
-        self.proc = subprocess.Popen(command, cwd=fixture.ws, env={**self.api.env, **(env or {})},
-                                     stdin=subprocess.PIPE, stdout=self.out, stderr=subprocess.STDOUT, text=True)
+        self.output = ""
 
-    def send(self, line):
-        self.proc.stdin.write(line + "\n")
+    def __enter__(self):
+        self.out = open(self.out_path, "w")
+        self.proc = subprocess.Popen(self.command, cwd=fixture.ws, env=self.env, stdin=subprocess.PIPE,
+                                     stdout=self.out, stderr=subprocess.STDOUT, text=True)
+        return self
+
+    def __exit__(self, failed, *_):
+        if failed:
+            self.proc.kill()
+            return
+        self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            raise
+        self.out.close()
+        self.output = self.out_path.read_text()
+
+    def send(self, *lines):
+        for line in lines:
+            self.proc.stdin.write(line + "\n")
         self.proc.stdin.flush()
 
     def wait_for(self, n, timeout=15):
@@ -42,23 +62,19 @@ class Session:
         time.sleep(seconds)
         check(len(self.api.bodies) == n, f"nothing more than {n} requests after {seconds} s (got {len(self.api.bodies)})")
 
-    def prompt(self, i):
-        """What the user message of request i says (the last one in it)."""
-        last = [m for m in self.api.bodies[i]["messages"] if m["role"] == "user"][-1]
-        return json.dumps(last["content"])
+    def prompt_has(self, request, message, *parts, without=()):
+        """Checks what the last user message of a request says."""
+        last = [m for m in self.api.bodies[request]["messages"] if m["role"] == "user"][-1]
+        said = json.dumps(last["content"])
+        check(all(p in said for p in parts) and not any(p in said for p in without), message)
 
-    def tools(self, i=0):
-        return [t["name"] for t in self.api.bodies[i].get("tools", [])]
 
-    def finish(self):
-        self.proc.stdin.close()
-        try:
-            self.proc.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            raise
-        self.out.close()
-        return self.out_path.read_text()
+def offers_wake(body):
+    return "wake" in [t["name"] for t in body.get("tools", [])]
+
+
+def wake(**rule):
+    return [["wake", rule]]
 
 
 def background(command):
@@ -66,89 +82,80 @@ def background(command):
 
 
 def test_process_exit():
-    s = Session([background("sleep 1; exit 3"), [["wake", {"process": 1, "note": "fix the failures"}]], "waiting", "done"])
-    s.send("start the build")
-    s.wait_for(1)
-    check("wake" in s.tools(), "interactive sessions offer the wake tool")
-    s.wait_for(4)
-    prompt = s.prompt(3)
-    check("Woken by your wake rules" in prompt and "exit 3" in prompt and "fix the failures" in prompt,
-          "the process ending wakes the idle session, with the exit and the note")
-    out = s.finish()
-    check("woken: " in out, "the terminal shows that the turn was woken")
+    script = [background("sleep 1; exit 3"), wake(process=1, note="fix the failures"), "waiting", "done"]
+    with Session(script) as s:
+        s.send("start the build")
+        s.wait_for(1)
+        check(offers_wake(s.api.bodies[0]), "interactive sessions offer the wake tool")
+        s.wait_for(4)
+        s.prompt_has(3, "the process ending wakes the idle session, with the exit and the note",
+                     "Woken by your wake rules", "exit 3", "fix the failures")
+    check("woken: " in s.output, "the terminal shows that the turn was woken")
 
 
 def test_output():
-    s = Session([background("sleep 1; echo ready-now; sleep 30"),
-                 [["wake", {"process": 1, "output": "ready-now"}]], "waiting", "done"])
-    s.send("start the server")
-    s.wait_for(4)
-    check('printed \\"ready-now\\"' in s.prompt(3), "printed text wakes the session")
-    s.finish()
+    script = [background("sleep 1; echo ready-now; sleep 30"), wake(process=1, output="ready-now"), "waiting", "done"]
+    with Session(script) as s:
+        s.send("start the server")
+        s.wait_for(4)
+        s.prompt_has(3, "printed text wakes the session", 'printed \\"ready-now\\"')
 
 
 def test_timer():
-    s = Session([[["wake", {"after_s": 1, "note": "look again"}]], "later", "done"])
-    s.send("remind me")
-    s.wait_for(3)
-    check("the time came" in s.prompt(2) and "look again" in s.prompt(2), "after_s wakes once it is due")
-    s.stays(3, 2)
-    s.finish()
+    with Session([wake(after_s=1, note="look again"), "later", "done"]) as s:
+        s.send("remind me")
+        s.wait_for(3)
+        s.prompt_has(2, "after_s wakes once it is due", "the time came", "look again")
+        s.stays(3, 2)
 
 
 def test_files():
     if sys.platform != "darwin":
         return
     subprocess.run(["git", "init", "-q", "."], cwd=fixture.ws, check=True)
-    s = Session([[["wake", {"files": "*.txt", "note": "rerun"}]],
-                 [["write_file", {"path": "own.txt", "content": "mine"}]], "watching", "done"])
-    s.send("watch the files")
-    s.wait_for(3)
-    s.stays(3, 3.5)  # the model's own write during its turn doesn't count, even after the quiet period
-    pathlib.Path(fixture.ws, "ext.txt").write_text("theirs")
-    s.wait_for(4, timeout=10)
-    prompt = s.prompt(3)
-    check("ext.txt" in prompt and "own.txt" not in prompt and "rerun" in prompt,
-          "a file changed outside serane while it was idle wakes it, listing only that file")
-    s.finish()
+    own_write = [["write_file", {"path": "own.txt", "content": "mine"}]]
+    with Session([wake(files="*.txt", note="rerun"), own_write, "watching", "done"]) as s:
+        s.send("watch the files")
+        s.wait_for(3)
+        s.stays(3, 3.5)  # the model's own write during its turn doesn't count, even after the quiet period
+        pathlib.Path(fixture.ws, "ext.txt").write_text("theirs")
+        s.wait_for(4, timeout=10)
+        s.prompt_has(3, "a file changed outside serane while it was idle wakes it, listing only that file",
+                     "ext.txt", "rerun", without=("own.txt",))
 
 
 def test_chain_limit():
-    s = Session([[["wake", {"every_s": 1}]], "again"], "--max-wakes", "2", env={"SERANE_WAKE_MIN_EVERY_S": "1"})
-    s.send("tick")
-    s.wait_for(4)  # the user's turn (2 requests), then 2 woken turns
-    s.stays(4, 2.5)
-    s.send("go on")
-    s.wait_for(5)
-    check("These wake rules fired before the user's message" in s.prompt(4),
-          "rules that fired while paused reach the model with the user's next message")
-    s.wait_for(6, timeout=5)
-    out = s.finish()
-    check("wake rules fired, but 2" in out, "serane says the rules paused at the chain limit")
+    with Session([wake(every_s=1), "again"], "--max-wakes", "2", env={"SERANE_WAKE_MIN_EVERY_S": "1"}) as s:
+        s.send("tick")
+        s.wait_for(4)  # the user's turn (2 requests), then 2 woken turns
+        s.stays(4, 2.5)
+        s.send("go on")
+        s.wait_for(5)
+        s.prompt_has(4, "rules that fired while paused reach the model with the user's next message",
+                     "These wake rules fired before the user's message")
+        s.wait_for(6, timeout=5)
+    check("wake rules fired, but 2" in s.output, "serane says the rules paused at the chain limit")
 
 
 def test_wakes_off():
-    s = Session([[["wake", {"after_s": 2}]], "later"])
-    s.send("remind me")
-    s.wait_for(2)
-    s.send("/wakes")
-    s.send("/wakes off")
-    s.stays(2, 3)
-    out = s.finish()
-    check("1: in " in out, "/wakes lists the rules")
-    check("cancelled 1 wake rules" in out, "/wakes off cancels them")
+    with Session([wake(after_s=2), "later"]) as s:
+        s.send("remind me")
+        s.wait_for(2)
+        s.send("/wakes", "/wakes off")
+        s.stays(2, 3)
+    check("1: in " in s.output, "/wakes lists the rules")
+    check("cancelled 1 wake rules" in s.output, "/wakes off cancels them")
 
 
 def test_no_wake():
-    s = Session(["hello"], "--no-wake")
-    s.send("hi")
-    s.wait_for(1)
-    check("wake" not in s.tools(), "--no-wake doesn't offer the tool")
-    s.send("/wakes")
-    check("wakes are off" in s.finish(), "/wakes says they are off")
-    code, out, api = fixture.one_shot(["hello"], "--no-save")
-    check(code == 0 and "wake" not in [t["name"] for t in api.bodies[0].get("tools", [])],
-          "one-shot runs don't offer the tool")
+    with Session(["hello"], "--no-wake") as s:
+        s.send("hi")
+        s.wait_for(1)
+        check(not offers_wake(s.api.bodies[0]), "--no-wake doesn't offer the tool")
+        s.send("/wakes")
+    check("wakes are off" in s.output, "/wakes says they are off")
+    code, _, api = fixture.one_shot(["hello"], "--no-save")
+    check(code == 0 and not offers_wake(api.bodies[0]), "one-shot runs don't offer the tool")
 
 
 for test in (test_process_exit, test_output, test_timer, test_files, test_chain_limit, test_wakes_off, test_no_wake):
