@@ -24,10 +24,6 @@ bool signed_in(const Provider& p) {
   return c != Connection::None && c != Connection::NotNeeded;
 }
 
-}  // namespace
-
-namespace {
-
 struct Registry {
   std::vector<Provider> list = {
       {"anthropic", "Claude API", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "https://api.anthropic.com", "", Api::AnthropicMessages,
@@ -168,6 +164,8 @@ const std::string& provider_config_error() { return registry().error; }
 namespace {
 bool use_provider(Config& cfg, const Provider* p, const std::string& model, const std::string& new_key, std::string& error,
                   bool need_key);
+// Nothing that could end a header line early.
+bool header_safe(const std::string& value) { return value.find_first_of(std::string_view("\r\n\0", 3)) == std::string::npos; }
 }
 
 bool check_key(const Provider& p, const std::string& key, const Config& base, std::string& error) {
@@ -222,6 +220,9 @@ bool use_provider(Config& cfg, const Provider* p, const std::string& model, cons
   cfg.completions = p->completions;
   cfg.messages = p->messages;
   cfg.provider_headers.clear();
+  cfg.api_key.clear();
+  cfg.auth_token.clear();
+  cfg.get_token = nullptr;
   if (relayed()) {  // the relay adds the rest: the address, the headers and the credentials
     if (p->id != relay_provider()) {
       error = p->label + " isn't available here: `serane ssh` uses the provider it was started with";
@@ -230,9 +231,6 @@ bool use_provider(Config& cfg, const Provider* p, const std::string& model, cons
     cfg.base_url = std::string(kRelayOrigin) + "/model";
     cfg.models_url = std::string(kRelayOrigin) + "/models";
     cfg.model = !model.empty() ? model : p->models[0].id;
-    cfg.api_key.clear();
-    cfg.auth_token.clear();
-    cfg.get_token = nullptr;
     cfg.websocket = false;
     return true;
   }
@@ -244,7 +242,7 @@ bool use_provider(Config& cfg, const Provider* p, const std::string& model, cons
       return false;
     }
     const std::string resolved = from_env ? from_env : value;
-    if (resolved.find_first_of("\r\n") != std::string::npos || resolved.find('\0') != std::string::npos) {
+    if (!header_safe(resolved)) {
       error = "invalid header value for " + p->label + "'s " + name + " header";
       return false;
     }
@@ -258,9 +256,6 @@ bool use_provider(Config& cfg, const Provider* p, const std::string& model, cons
     while (!cfg.base_url.empty() && cfg.base_url.back() == '/') cfg.base_url.pop_back();
   }
   cfg.model = !model.empty() ? model : env("SERANE_MODEL") ? env("SERANE_MODEL") : p->models[0].id;
-  cfg.api_key.clear();
-  cfg.auth_token.clear();
-  cfg.get_token = nullptr;
   if (cfg.provider == "chatgpt") {
     cfg.base_url = chatgpt_base_url();
     cfg.get_token = chatgpt_token;
@@ -276,7 +271,7 @@ bool use_provider(Config& cfg, const Provider* p, const std::string& model, cons
   else cfg.api_key = saved_key(p->key_env);
   const bool public_list = cfg.provider == "vercel" || cfg.provider.rfind("opencode", 0) == 0;
   const std::string& key = cfg.api_key.empty() ? cfg.auth_token : cfg.api_key;
-  if (key.find_first_of("\r\n") != std::string::npos || key.find('\0') != std::string::npos) {
+  if (!header_safe(key)) {
     error = "invalid API credential for " + p->label;
     return false;
   }

@@ -25,14 +25,17 @@ constexpr int kDefaultFrames = 8, kMaxFrames = 16;
 
 ToolResult fail(std::string text) { return {std::move(text), true}; }
 
-unsigned be16(std::string_view d, size_t at) {
-  return (static_cast<unsigned char>(d[at]) << 8) | static_cast<unsigned char>(d[at + 1]);
+// The `n` bytes at `at` as a number.
+unsigned big_endian(std::string_view d, size_t at, int n) {
+  unsigned value = 0;
+  for (int i = 0; i < n; ++i) value = value << 8 | static_cast<unsigned char>(d[at + i]);
+  return value;
 }
-unsigned le16(std::string_view d, size_t at) {
-  return static_cast<unsigned char>(d[at]) | (static_cast<unsigned char>(d[at + 1]) << 8);
+unsigned little_endian(std::string_view d, size_t at, int n) {
+  unsigned value = 0;
+  while (n--) value = value << 8 | static_cast<unsigned char>(d[at + n]);
+  return value;
 }
-unsigned le24(std::string_view d, size_t at) { return le16(d, at) | (static_cast<unsigned char>(d[at + 2]) << 16); }
-unsigned be32(std::string_view d, size_t at) { return (be16(d, at) << 16) | be16(d, at + 2); }
 
 const char* image_mime(std::string_view d) {
   if (d.starts_with("\x89PNG")) return "image/png";
@@ -74,6 +77,12 @@ std::string seconds(double s) {
 
 std::string pixels(int w, int h) { return std::to_string(w) + "x" + std::to_string(h); }
 
+// The ffmpeg filter that scales to fit within side x side.
+std::string fit(int side) {
+  const std::string s = std::to_string(side);
+  return "scale=w=" + s + ":h=" + s + ":force_original_aspect_ratio=decrease";
+}
+
 ToolResult image_result(const std::string& text, const std::string& data, const char* mime) {
   ToolResult res;
   res.text = text;
@@ -86,17 +95,14 @@ ToolResult image_result(const std::string& text, const std::string& data, const 
 
 // Scales `in` to fit within side x side pixels, as PNG or JPEG. False if no tool could.
 bool shrink(const Tools& tools, const std::string& in, const fs::path& out, int side, bool jpeg, const ToolContext& ctx) {
-  const std::string s = std::to_string(side);
   if (tools.has(tools.ffmpeg)) {
-    std::vector<std::string> argv{tools.ffmpeg, "-v", "error", "-nostdin", "-i", in, "-frames:v", "1", "-vf",
-                                  "scale=w=" + s + ":h=" + s + ":force_original_aspect_ratio=decrease"};
+    std::vector<std::string> argv{tools.ffmpeg, "-v", "error", "-nostdin", "-i", in, "-frames:v", "1", "-vf", fit(side)};
     if (jpeg) argv.insert(argv.end(), {"-q:v", "3"});
     argv.insert(argv.end(), {"-y", out.string()});
     if (run_ok(argv, ctx)) return true;
   }
-  if (tools.has(tools.sips))
-    return run_ok({tools.sips, "-Z", s, "-s", "format", jpeg ? "jpeg" : "png", in, "--out", out.string()}, ctx);
-  return false;
+  return tools.has(tools.sips) && run_ok({tools.sips, "-Z", std::to_string(side), "-s", "format", jpeg ? "jpeg" : "png",
+                                          in, "--out", out.string()}, ctx);
 }
 
 ToolResult read_image(const std::string& full, const std::string& shown, const ToolContext& ctx) {
@@ -121,9 +127,11 @@ ToolResult read_image(const std::string& full, const std::string& shown, const T
     if (!shrink(tools, full, out, kMaxImageSide, jpeg, ctx)) break;
     std::string small;
     if (!read_all(out.string(), small, error)) return fail(error);
+    if (small.size() > kMaxSendBytes) {
+      if (!jpeg) continue;
+      return fail(shown + " is still too large to show after scaling it down");
+    }
     int sw = 0, sh = 0;
-    if (small.size() > kMaxSendBytes && !jpeg) continue;
-    if (small.size() > kMaxSendBytes) return fail(shown + " is still too large to show after scaling it down");
     image_size(small, sw, sh);
     std::string text = shown + " (" + size + ", shown at " + pixels(sw, sh) + ")";
     if (animated_gif) text += ", first frame of an animated GIF";
@@ -174,7 +182,7 @@ ToolResult read_video(const std::string& full, const std::string& shown, const V
   VideoInfo info;
   std::string error;
   if (!probe(tools, full, ctx, info, error)) return fail(shown + ": " + error);
-  const double length = info.duration > 0 ? info.duration : 0;
+  const double length = std::max(0., info.duration);
   const double start = std::max(0., in["start"].as_num(0));
   double end = in.find("end") ? in["end"].as_num() : length;
   if (length > 0) end = std::min(end, length);
@@ -183,9 +191,8 @@ ToolResult read_video(const std::string& full, const std::string& shown, const V
   const int frames = std::clamp(static_cast<int>(in["frames"].as_num(kDefaultFrames)), 1, kMaxFrames);
   if (frames > 1 && end <= start) return fail("end must be after start");
 
-  const int cols = frames == 1 ? 1 : std::min(frames, 4), rows = (frames + cols - 1) / cols;
-  const int cell = kMaxImageSide / std::max(cols, rows);
-  const std::string box = frames == 1 ? std::to_string(kMaxImageSide) : std::to_string(cell);
+  const int cols = std::min(frames, 4), rows = (frames + cols - 1) / cols;
+  const std::string scale = fit(kMaxImageSide / std::max(cols, rows));
   TempDir dir;
   if (dir.path.empty()) return fail("couldn't make a temporary folder for the frames");
   std::vector<double> at;
@@ -194,9 +201,8 @@ ToolResult read_video(const std::string& full, const std::string& shown, const V
     const double t = frames == 1 ? start : start + (k + 0.5) * (end - start) / frames;
     char name[32];
     std::snprintf(name, sizeof name, "f%02zu.png", at.size());
-    if (!run_ok({tools.ffmpeg, "-v", "error", "-nostdin", "-ss", seconds(t), "-i", full, "-frames:v", "1", "-vf",
-                 "scale=w=" + box + ":h=" + box + ":force_original_aspect_ratio=decrease", "-y",
-                 (dir.path / name).string()}, ctx) || !fs::exists(dir.path / name))
+    if (!run_ok({tools.ffmpeg, "-v", "error", "-nostdin", "-ss", seconds(t), "-i", full, "-frames:v", "1", "-vf", scale,
+                 "-y", (dir.path / name).string()}, ctx) || !fs::exists(dir.path / name))
       continue;
     at.push_back(t);
   }
@@ -245,23 +251,23 @@ MediaKind media_kind(std::string_view head, const std::string& path) {
 bool image_size(std::string_view d, int& width, int& height) {
   width = height = 0;
   if (d.starts_with("\x89PNG") && d.size() >= 24) {
-    width = static_cast<int>(be32(d, 16));
-    height = static_cast<int>(be32(d, 20));
+    width = static_cast<int>(big_endian(d, 16, 4));
+    height = static_cast<int>(big_endian(d, 20, 4));
   } else if (d.starts_with("GIF8") && d.size() >= 10) {
-    width = static_cast<int>(le16(d, 6));
-    height = static_cast<int>(le16(d, 8));
+    width = static_cast<int>(little_endian(d, 6, 2));
+    height = static_cast<int>(little_endian(d, 8, 2));
   } else if (d.size() >= 30 && d.starts_with("RIFF") && d.substr(8, 4) == "WEBP") {
     const auto chunk = d.substr(12, 4);
     if (chunk == "VP8 ") {
-      width = static_cast<int>(le16(d, 26) & 0x3FFF);
-      height = static_cast<int>(le16(d, 28) & 0x3FFF);
+      width = static_cast<int>(little_endian(d, 26, 2) & 0x3FFF);
+      height = static_cast<int>(little_endian(d, 28, 2) & 0x3FFF);
     } else if (chunk == "VP8L") {
-      const auto b = [&](size_t i) { return static_cast<unsigned>(static_cast<unsigned char>(d[21 + i])); };
-      width = static_cast<int>(1 + (((b(1) & 0x3F) << 8) | b(0)));
-      height = static_cast<int>(1 + (((b(3) & 0xF) << 10) | (b(2) << 2) | ((b(1) & 0xC0) >> 6)));
+      const unsigned bits = little_endian(d, 21, 4);  // 14 bits of width - 1, then 14 of height - 1
+      width = static_cast<int>(1 + (bits & 0x3FFF));
+      height = static_cast<int>(1 + (bits >> 14 & 0x3FFF));
     } else if (chunk == "VP8X") {
-      width = static_cast<int>(1 + le24(d, 24));
-      height = static_cast<int>(1 + le24(d, 27));
+      width = static_cast<int>(1 + little_endian(d, 24, 3));
+      height = static_cast<int>(1 + little_endian(d, 27, 3));
     }
   } else if (d.starts_with("\xFF\xD8")) {
     size_t at = 2;
@@ -269,11 +275,11 @@ bool image_size(std::string_view d, int& width, int& height) {
       if (static_cast<unsigned char>(d[at]) != 0xFF) return false;
       const unsigned char marker = static_cast<unsigned char>(d[at + 1]);
       if (marker == 0xFF) { ++at; continue; }
-      const size_t length = be16(d, at + 2);
+      const size_t length = big_endian(d, at + 2, 2);
       const bool frame = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
       if (frame) {
-        height = static_cast<int>(be16(d, at + 5));
-        width = static_cast<int>(be16(d, at + 7));
+        height = static_cast<int>(big_endian(d, at + 5, 2));
+        width = static_cast<int>(big_endian(d, at + 7, 2));
         break;
       }
       at += 2 + length;
@@ -286,19 +292,11 @@ std::string base64(std::string_view data) {
   static constexpr char kDigits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   std::string out;
   out.reserve((data.size() + 2) / 3 * 4);
-  size_t i = 0;
-  for (; i + 2 < data.size(); i += 3) {
-    const unsigned n = (static_cast<unsigned char>(data[i]) << 16) | (static_cast<unsigned char>(data[i + 1]) << 8) |
-                       static_cast<unsigned char>(data[i + 2]);
-    out += {kDigits[n >> 18], kDigits[(n >> 12) & 63], kDigits[(n >> 6) & 63], kDigits[n & 63]};
-  }
-  if (i < data.size()) {
-    unsigned n = static_cast<unsigned char>(data[i]) << 16;
-    if (i + 1 < data.size()) n |= static_cast<unsigned char>(data[i + 1]) << 8;
-    out += kDigits[n >> 18];
-    out += kDigits[(n >> 12) & 63];
-    out += i + 1 < data.size() ? kDigits[(n >> 6) & 63] : '=';
-    out += '=';
+  for (size_t i = 0; i < data.size(); i += 3) {
+    const size_t bytes = std::min<size_t>(3, data.size() - i);
+    const unsigned n = big_endian(data, i, static_cast<int>(bytes)) << (8 * (3 - bytes));
+    out += {kDigits[n >> 18], kDigits[(n >> 12) & 63], bytes > 1 ? kDigits[(n >> 6) & 63] : '=',
+            bytes > 2 ? kDigits[n & 63] : '='};
   }
   return out;
 }

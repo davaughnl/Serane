@@ -1,5 +1,4 @@
-// Child processes and newline-delimited JSON-RPC 2.0 peers.
-// Shared by the MCP stdio transport and both sides of ACP.
+// Child processes and newline-delimited JSON-RPC 2.0, for MCP over stdio and both sides of ACP.
 #pragma once
 
 #include <sys/types.h>

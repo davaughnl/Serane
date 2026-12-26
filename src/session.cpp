@@ -200,14 +200,12 @@ bool apply(const Value& r, SavedSession& s) {
   } else if (type == "feedback") {
     if (!r["state"].is_array() || r["state"].size() > 32) return false;
     s.feedback = r["state"];
-  } else if (type == "resume") {
+  } else if (type == "resume" || type == "settings") {
+    const bool resume = type == "resume";
+    if (!resume && (!r["model"].is_string() || !r["effort"].is_string())) return false;
     s.model = r["model"].as_str();
     s.effort = r["effort"].as_str();
-    s.gap = r["gap"].as_bool();
-  } else if (type == "settings") {
-    if (!r["model"].is_string() || !r["effort"].is_string()) return false;
-    s.model = r["model"].as_str();
-    s.effort = r["effort"].as_str();
+    if (resume) s.gap = r["gap"].as_bool();
   } else {
     return false;
   }
@@ -286,18 +284,12 @@ void follow(const Value& r, int64_t start, const std::string& code, Chat& chat) 
   if (chat.turns.empty()) return;
   auto& items = chat.turns.back().items;
   if (kind == "message") {
-    Chat::Item item;
-    item.kind = Chat::Item::Message;
-    item.text = text_of(r["add"].at(0)["content"], code);
-    items.push_back(std::move(item));
+    items.push_back({.kind = Chat::Item::Message, .text = text_of(r["add"].at(0)["content"], code)});
     return;
   }
   if (kind == "unsent") {
-    for (size_t i = items.size(); i-- > 0;)
-      if (items[i].kind == Chat::Item::Message) {
-        items.erase(items.begin() + static_cast<std::ptrdiff_t>(i));
-        break;
-      }
+    const auto last = std::find_if(items.rbegin(), items.rend(), [](const Chat::Item& i) { return i.kind == Chat::Item::Message; });
+    if (last != items.rend()) items.erase(std::next(last).base());
     return;
   }
   for (const Value& m : r["add"].items())
@@ -307,8 +299,7 @@ void follow(const Value& r, int64_t start, const std::string& code, Chat& chat) 
       if (type == "tool_result") {
         add_result(b, code, chat);
       } else if (type == "compaction") {
-        item.kind = Chat::Item::Summary;
-        items.push_back(std::move(item));
+        items.push_back({.kind = Chat::Item::Summary});
       } else if (type == "tool_use") {
         item.kind = Chat::Item::Call;
         item.id = b["id"].as_str();
@@ -367,9 +358,8 @@ bool load(int fd, int64_t limit, SavedSession& s, Chat* chat, int64_t& end, std:
   };
   if (!read_lines(fd, kMaxRecord, limit, use, end)) problem = std::strerror(errno);
   else if (problem.empty() && count < 2) problem = "it has no conversation";
-  if (problem.empty()) return true;
-  error = problem;
-  return false;
+  if (!problem.empty()) error = problem;
+  return problem.empty();
 }
 
 constexpr int64_t kNoLimit = INT64_MAX;
@@ -394,8 +384,8 @@ bool SessionLog::start(std::string& tmp, std::string& error) {
   return false;
 }
 
-bool SessionLog::publish(const std::string& tmp, int64_t size, std::string& error) {
-  if (sync_fd(fd_) && rename(tmp.c_str(), path_.c_str()) == 0) {
+bool SessionLog::publish(const std::string& tmp, int64_t size, bool written, std::string& error) {
+  if (written && sync_fd(fd_) && rename(tmp.c_str(), path_.c_str()) == 0) {
     size_ = size;
     return true;
   }
@@ -427,12 +417,7 @@ bool SessionLog::create(const SavedSession& s, std::string& error) {
                                         {"tools", s.tools}})
                                .dump() + "\n";
   if (!start(tmp, error)) return false;
-  if (!write_at(fd_, text, 0)) {
-    error = "cannot write " + path_ + ": " + std::strerror(errno);
-    discard(tmp);
-    return false;
-  }
-  return publish(tmp, static_cast<int64_t>(text.size()), error);
+  return publish(tmp, static_cast<int64_t>(text.size()), write_at(fd_, text, 0), error);
 }
 
 bool SessionLog::open(const std::string& id, SavedSession& s, std::string& error) {
@@ -516,7 +501,7 @@ bool SessionLog::fork(const std::string& id, size_t turns, bool ours, SavedSessi
   if (!ok) return fail("cannot copy session " + id + ": " + std::strerror(errno));
   if (!load(fd_, kNoLimit, s, nullptr, end, problem) || end != size)
     return fail("cannot copy session " + id + (problem.empty() ? "" : ": " + problem));
-  if (!publish(tmp, size, problem)) return fail(problem);
+  if (!publish(tmp, size, true, problem)) return fail(problem);
   s.gap = s.gap || (incomplete && whole);
   close(from);
   return true;

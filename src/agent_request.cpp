@@ -198,15 +198,14 @@ bool Agent::headers(bool compact_now, const std::string& rejected_token, std::ve
     if (!add_credentials(cfg_, rejected_token, out, token, error)) return false;
     // The server needn't send the tool definitions back with every response.
     if (cfg_.provider == "chatgpt") out.push_back("x-codex-exclude: tools");
-    if (cfg_.provider == "chatgpt" && retention() != "none") {
+    if (retention() == "none") return true;
+    if (cfg_.provider == "chatgpt") {
       out.push_back("session-id: " + session_);
       out.push_back("x-client-request-id: " + session_);
     }
-    if (info_.cache.style == CacheInfo::Style::OpenCode && retention() != "none")
-      out.push_back("x-opencode-session: " + session_);
+    if (info_.cache.style == CacheInfo::Style::OpenCode) out.push_back("x-opencode-session: " + session_);
     // Keeps a conversation on the server, or the provider, that holds its cache.
-    if (info_.cache.style == CacheInfo::Style::Vercel && retention() != "none")
-      out.push_back("x-session-affinity: " + session_);
+    if (info_.cache.style == CacheInfo::Style::Vercel) out.push_back("x-session-affinity: " + session_);
     return true;
   }
   out.push_back("anthropic-version: 2026-10-21");
@@ -289,7 +288,8 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
       const double rate = acc.usage.output / acc.completion_seconds;
       if (std::isfinite(rate)) generation_rate_sum_ += rate, ++generation_requests_;
     }
-    if (acc.done && acc.error_type.empty()) request_started_ = started;  // a cache entry lasts from the start
+    const bool complete = acc.done && acc.error_type.empty();
+    if (complete) request_started_ = started;  // a cache entry lasts from the start
 
     totals_ += acc.usage;  // even if it was cut off
     totals_ += acc.compaction_usage;
@@ -298,14 +298,14 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
       used += acc.compaction_usage;
       ++requests_;
       const auto elapsed = std::chrono::steady_clock::now() - started;
-      note_usage(used, compact_now, acc.done && acc.error_type.empty(), r.error.empty() ? r.status : 0,
+      note_usage(used, compact_now, complete, r.error.empty() ? r.status : 0,
                  body.size(), std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
     }
-    if (r.aborted && !(acc.done && acc.error_type.empty() && !cancel_->load())) {
+    if (r.aborted && !(complete && !cancel_->load())) {
       interrupted_ = !cancel_->load();
       return false;
     }
-    if (acc.done && acc.error_type.empty()) {  // whatever happened to the connection after that
+    if (complete) {  // whatever happened to the connection after that
       if (own_summary) {
         // From here on, treat it like the Messages API's summaries.
         std::string text;
@@ -333,21 +333,20 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
         rejected_token = token;  // get another one, once
         continue;
       }
-      if (r.status == 400 && sent_long_cache &&
-          (r.error_body.find("prompt_cache_retention") != std::string::npos ||
-           r.error_body.find("prompt_cache_options") != std::string::npos || r.error_body.find("ttl") != std::string::npos)) {
+      const char* dropped = nullptr;  // something optional was refused: go on without it
+      auto refused = [&r](const char* what) { return r.status == 400 && r.error_body.find(what) != std::string::npos; };
+      if (sent_long_cache && (refused("prompt_cache_retention") || refused("prompt_cache_options") || refused("ttl"))) {
         // Not every model or gateway takes it. Without it the cache still works, for less time.
         long_cache_ = false;
-        body = build_body(count, compact_now);
-        parsed = Value();
-        fe_->notice(Frontend::Level::Info, "this model doesn't take the long prompt cache lifetime; using the default");
-        continue;
-      }
-      if (r.status == 400 && wants_summaries() && r.error_body.find("reasoning.summary") != std::string::npos) {
+        dropped = "this model doesn't take the long prompt cache lifetime; using the default";
+      } else if (wants_summaries() && refused("reasoning.summary")) {
         summaries_refused_ = true;  // OpenAI only gives them to verified organizations
+        dropped = "OpenAI doesn't give this account reasoning summaries, so the model's thinking isn't shown";
+      }
+      if (dropped) {
         body = build_body(count, compact_now);
         parsed = Value();
-        fe_->notice(Frontend::Level::Info, "OpenAI doesn't give this account reasoning summaries, so the model's thinking isn't shown");
+        fe_->notice(Frontend::Level::Info, dropped);
         continue;
       }
       if (r.status == 400 || r.status == 413) {

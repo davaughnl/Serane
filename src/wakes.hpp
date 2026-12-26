@@ -1,6 +1,5 @@
-// Waking an idle agent (SPEC.md, "Wakes"): the model asks, with the `wake` tool, to be woken when a
-// background process ends or prints something, when files change, or at a time. While serane waits for
-// the user's next message, a rule that fires starts a turn by itself.
+// Waking an idle agent (SPEC.md, "Wakes"): with the `wake` tool the model asks to be woken when a background
+// process ends or prints something, when files change, or at a time, and a firing rule starts a turn.
 //
 // Sources call in from any thread (process reader threads, the FSEvents queue): everything is behind
 // one mutex, and a rule that fires writes a byte to a pipe the idle prompt polls. Deadlines (timers,
@@ -80,6 +79,7 @@ class WakeHub {
   };
   std::string describe(const Rule& r) const;
   void fire(const std::string& line, const Rule& r);  // with mu_ held; removes the rule unless it repeats
+  void forget_changes();  // the file changes seen so far
   void signal();
   int64_t now() const { return clock_(); }
 

@@ -1,7 +1,6 @@
-// Finding a newer release of serane, and installing it the way this one was installed.
-//
-// The check asks where <releases>/latest redirects to, at most once in a few hours, and remembers the answer in
-// ~/.serane/update.json. SERANE_UPDATE_CHECK=off turns it off; /update still works then.
+// Finds newer releases and installs them the way this serane was installed. The check follows where
+// <releases>/latest redirects, at most every few hours, and is cached in ~/.serane/update.json.
+// SERANE_UPDATE_CHECK=off stops the check; /update still works.
 #pragma once
 
 #include <atomic>

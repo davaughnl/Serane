@@ -5,16 +5,17 @@
 #include "util.hpp"
 #include "workspace.hpp"
 
+#include <fnmatch.h>
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <cctype>
-#include <filesystem>
-#include <fnmatch.h>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
-#include <sys/stat.h>
 
 namespace ax {
 namespace {
@@ -147,13 +148,10 @@ ToolResult select_symbol(const Value& in, View data, long& offset, long& limit) 
 
 namespace {
 
-// Repeat searches reuse the last snapshot instead of spawning `git ls-files` and lstat-ing every
-// file again. The cached file list is trusted only while every guard stamp is unchanged: each
-// directory (creating, deleting or renaming anything in it moves its stamp, so new files in
-// existing empty folders are caught too), the git index and ignore files (what git lists can
-// change without any directory moving). Content edits don't move guards, but search reads file
-// contents live and refreshes candidate stamps, so results are never stale. One entry: searches
-// in another folder simply replace it.
+// Repeat searches reuse the last snapshot instead of running `git ls-files` and lstat-ing every file again.
+// The list is trusted only while every guard stamp is unchanged: each directory (creating, deleting or renaming
+// in it moves its stamp), the git index and ignore files (they change what git lists without any directory
+// moving). Content edits don't move guards, but search reads contents live. One entry is kept.
 struct SearchCache {
   std::string cwd;
   std::shared_ptr<const Snapshot> snap;
@@ -165,13 +163,13 @@ FileStamp lstat_stamp(const std::filesystem::path& path) {
   if (lstat(path.c_str(), &st) != 0) return {};
   FileStamp s;
   s.mode = static_cast<uint32_t>(st.st_mode);
-#if defined(__APPLE__)
-  s.mtime_ns = static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
-  s.ctime_ns = static_cast<int64_t>(st.st_ctimespec.tv_sec) * 1000000000 + st.st_ctimespec.tv_nsec;
+#ifdef __APPLE__
+  const timespec &modified = st.st_mtimespec, &changed = st.st_ctimespec;
 #else
-  s.mtime_ns = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
-  s.ctime_ns = static_cast<int64_t>(st.st_ctim.tv_sec) * 1000000000 + st.st_ctim.tv_nsec;
+  const timespec &modified = st.st_mtim, &changed = st.st_ctim;
 #endif
+  s.mtime_ns = static_cast<int64_t>(modified.tv_sec) * 1000000000 + modified.tv_nsec;
+  s.ctime_ns = static_cast<int64_t>(changed.tv_sec) * 1000000000 + changed.tv_nsec;
   s.size = static_cast<int64_t>(st.st_size);
   s.inode = static_cast<uint64_t>(st.st_ino);
   s.device = static_cast<uint64_t>(st.st_dev);
@@ -202,12 +200,11 @@ std::map<std::string, FileStamp> guards_for(const std::string& cwd, const Snapsh
     }
   }
   // Tracked files can live in folders the walk skips (.github/workflows): guard their folders too.
-  for (const auto& [path, stamp] : snap.files) {
-    (void)stamp;
+  for (const auto& entry : snap.files) {
     if (guards.size() > kMaxGuards) return {};
-    for (fs::path dir = fs::path(path).parent_path(); !dir.empty(); dir = dir.parent_path())
-      guard(dir.string());
-    if (fs::path(path).filename() == ".gitignore") guard(path);
+    const fs::path path = entry.first;
+    for (fs::path dir = path.parent_path(); !dir.empty(); dir = dir.parent_path()) guard(dir.string());
+    if (path.filename() == ".gitignore") guard(entry.first);
   }
   // What git lists also depends on its index and ignore rules, which move no directory stamp.
   for (const char* meta : {".git", ".git/index", ".git/info/exclude", ".git/config"}) guard(meta);
@@ -216,7 +213,7 @@ std::map<std::string, FileStamp> guards_for(const std::string& cwd, const Snapsh
     if (stamp.mtime_ns > snapshot_start_ns) return {};
   std::ifstream dotgit(fs::path(cwd) / ".git");  // a worktree: ".git" is a file naming the real folder
   std::string line;
-  if (std::getline(dotgit, line) && line.rfind("gitdir: ", 0) == 0) {
+  if (std::getline(dotgit, line) && line.starts_with("gitdir: ")) {
     fs::path gitdir = line.substr(8);
     if (gitdir.is_relative()) gitdir = fs::path(cwd) / gitdir;
     guards.emplace(".git/index", lstat_stamp(gitdir / "index"));
@@ -228,12 +225,10 @@ Snapshot cached_snapshot(const std::string& cwd, const std::atomic<bool>* cancel
   static std::mutex mu;
   static SearchCache cache;
   std::lock_guard<std::mutex> lock(mu);
-  if (cache.snap && cache.cwd == cwd) {
-    bool fresh = true;
-    for (const auto& [rel, stamp] : cache.guards)
-      if (lstat_stamp(std::filesystem::path(cwd) / rel) != stamp) { fresh = false; break; }
-    if (fresh) return *cache.snap;
-  }
+  if (cache.snap && cache.cwd == cwd && std::all_of(cache.guards.begin(), cache.guards.end(), [&](const auto& guard) {
+        return lstat_stamp(std::filesystem::path(cwd) / guard.first) == guard.second;
+      }))
+    return *cache.snap;
   const int64_t start_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                std::chrono::system_clock::now().time_since_epoch())
                                .count();
@@ -326,9 +321,7 @@ ToolResult search_workspace(const Value& in, const ToolContext& ctx) {
       const auto full = std::filesystem::path(ctx.cwd) / path;
       // Ripgrep's line numbers only fit the version it read. Skip a file that has changed since, and count
       // its matches as seen so next_offset still lines up with ripgrep's. Text mode reads the current file.
-      auto pass = [&] {
-        if (regex) found += loc->second.size();
-      };
+      auto pass = [&] { if (regex) found += loc->second.size(); };
       if (regex && stamp_of(full.string()) != stamp) {
         pass();
         if (changed.size() < 8) changed.emplace_back(path);

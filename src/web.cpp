@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <cstdlib>
-#include <vector>
 
 #include "credentials.hpp"
 #include "http.hpp"
@@ -27,10 +25,10 @@ ToolResult failed(std::string why) { return {std::move(why), true, Value()}; }
 
 // `urls` as a list; a plain string is one address.
 std::vector<std::string> urls_of(const Value& input) {
-  std::vector<std::string> out;
   const Value& urls = input["urls"];
-  if (urls.is_string()) out.push_back(urls.as_str());
-  else if (urls.is_array())
+  if (urls.is_string()) return {urls.as_str()};
+  std::vector<std::string> out;
+  if (urls.is_array())
     for (const Value& u : urls.items()) out.push_back(u.as_str());
   return out;
 }
@@ -90,8 +88,8 @@ class Exa : public WebBackend {
   }
 
   std::string address() const override {
-    const char* other = std::getenv("EXA_MCP_URL");
-    return other && *other ? other : "https://mcp.exa.ai/mcp";
+    const std::string other = env_value("EXA_MCP_URL");
+    return other.empty() ? "https://mcp.exa.ai/mcp" : other;
   }
 
   std::vector<std::string> headers(const std::string& key) const override {
@@ -173,8 +171,9 @@ const WebBackend& web_backend() {
 }
 
 std::string web_key() {
-  const char* key = std::getenv(web_backend().key_env());
-  return key && *key ? key : saved_key(web_backend().key_env());
+  const char* name = web_backend().key_env();
+  const std::string key = env_value(name);
+  return key.empty() ? saved_key(name) : key;
 }
 
 bool is_web_tool(const std::string& name) { return name == "web_search" || name == "web_fetch"; }
@@ -207,7 +206,7 @@ std::string web_problem(const std::string& name, const Value& input) {
   if (!input.is_object()) return "the input must be an object";
   if (name == "web_search") {
     const std::string& query = input["query"].as_str();
-    if (query.find_first_not_of(" \t\r\n") == std::string::npos) return "\"query\" must say what to search for";
+    if (blank(query)) return "\"query\" must say what to search for";
     if (query.size() > kMaxQuery || input["objective"].as_str().size() > kMaxQuery)
       return "\"query\" and \"objective\" can have at most " + std::to_string(kMaxQuery) + " bytes each";
     if (!whole("num_results", 1, kMaxResults)) return "\"num_results\" must be a whole number from 1 to " + std::to_string(kMaxResults);

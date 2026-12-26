@@ -11,6 +11,7 @@
 #include <set>
 
 #include "path_policy.hpp"
+#include "util.hpp"
 
 namespace fs = std::filesystem;
 
@@ -73,29 +74,30 @@ bool expand(const std::string& word, const std::vector<std::string>& dirs, std::
   return true;
 }
 
-// Entries the command removes, renames or replaces.
-bool all_removable(const std::vector<std::string>& words, const std::vector<std::string>& dirs, const std::string& root) {
+// Whether there are words, every path each stands for is known, and `allowed` holds for all of them.
+template <class Allowed>
+bool every_path(const std::vector<std::string>& words, const std::vector<std::string>& dirs, bool globs, Allowed allowed) {
   if (words.empty()) return false;
   for (const std::string& word : words) {
     std::vector<std::string> paths;
-    if (word.empty() || word[0] == '~' || !expand(word, dirs, paths)) return false;
+    if (word.empty() || word[0] == '~' || (!globs && has_glob(word)) || !expand(word, dirs, paths)) return false;
     for (const std::string& p : paths)
-      if (!removable_path(p, root)) return false;
+      if (!allowed(word, p)) return false;
   }
   return true;
 }
 
-// Files the command writes into, keeping their identity: another name for one (a hard link) changes too.
+// Entries the command removes, renames or replaces.
+bool all_removable(const std::vector<std::string>& words, const std::vector<std::string>& dirs, const std::string& root) {
+  return every_path(words, dirs, true, [&](const std::string&, const std::string& p) { return removable_path(p, root); });
+}
+
+// Files written in place: another name for one (a hard link) changes too.
 bool all_writable(const std::vector<std::string>& words, const std::vector<std::string>& dirs, const std::string& root,
                   bool temp) {
-  if (words.empty()) return false;
-  for (const std::string& word : words) {
-    std::vector<std::string> paths;
-    if (word.empty() || word[0] == '~' || has_glob(word) || !expand(word, dirs, paths)) return false;
-    for (const std::string& p : paths)
-      if (!ordinary_write(p, root) && !(temp && word[0] == '/' && temp_path(p))) return false;
-  }
-  return true;
+  return every_path(words, dirs, false, [&](const std::string& word, const std::string& p) {
+    return ordinary_write(p, root) || (temp && word[0] == '/' && temp_path(p));
+  });
 }
 
 // Words that may name a path, such as git's, must stay in root from every folder.
@@ -107,7 +109,7 @@ bool in_root(const std::string& word, const std::vector<std::string>& dirs, cons
   if (ec) return false;
   for (const std::string& dir : dirs) {
     const fs::path full = fs::weakly_canonical(word[0] == '/' ? fs::path(word) : fs::path(dir) / word, ec);
-    if (ec || std::mismatch(r.begin(), r.end(), full.begin(), full.end()).first != r.end()) return false;
+    if (ec || !path_inside(full, r)) return false;
   }
   return true;
 }
@@ -115,7 +117,7 @@ bool in_root(const std::string& word, const std::vector<std::string>& dirs, cons
 bool chmod_mode(const std::string& m) {
   if (m.size() == 3 && std::all_of(m.begin(), m.end(), [](char c) { return c >= '0' && c <= '7'; })) return true;
   size_t i = 0;
-  for (;;) {  // [ugoa]*[-+=][rwxX]*, separated by commas: no setuid, setgid or sticky bits
+  for (;;) {  // [ugoa]*[-+=][rwxX]*, comma-separated: no setuid, setgid or sticky bits
     while (i < m.size() && std::strchr("ugoa", m[i])) ++i;
     if (i == m.size() || !std::strchr("-+=", m[i])) return false;
     ++i;
@@ -145,7 +147,7 @@ bool sed_in_place(const std::vector<std::string>& w, const std::vector<std::stri
       // BSD sed: the next word is the backup suffix, even when it's empty.
       if (++i >= w.size() || !plain_suffix(w[i])) return false;
 #endif
-    } else if (s.rfind("-i", 0) == 0 || s.rfind("--in-place=", 0) == 0) {
+    } else if (s.starts_with("-i") || s.starts_with("--in-place=")) {
       in_place = true;
       if (!plain_suffix(s.substr(s[1] == 'i' ? 2 : 11))) return false;  // a backup somewhere else
     } else if (s == "--in-place") {
@@ -162,11 +164,10 @@ bool sed_in_place(const std::vector<std::string>& w, const std::vector<std::stri
     if (i >= w.size()) return false;
     scripts.push_back(w[i++]);
   }
-  for (const std::string& script : scripts)
-    if (!sed_edit_script(script)) return false;
-  std::vector<std::string> files(w.begin() + static_cast<long>(i), w.end());
-  for (const std::string& f : files)
-    if (!f.empty() && f[0] == '-') return false;  // GNU sed takes options after the files too
+  if (!std::all_of(scripts.begin(), scripts.end(), sed_edit_script)) return false;
+  const std::vector<std::string> files(w.begin() + static_cast<long>(i), w.end());
+  // GNU sed takes options after the files too.
+  if (std::any_of(files.begin(), files.end(), [](const std::string& f) { return f.starts_with('-'); })) return false;
   return all_writable(files, dirs, root, false);
 }
 
@@ -180,15 +181,11 @@ bool git_change(const std::vector<std::string>& w, const std::vector<std::string
   bool message = false;  // the next word is a commit or tag message
   for (size_t i = 2; i < w.size(); ++i) {
     const std::string& word = w[i];
-    if (message) {
-      message = false;
+    if (message || word == "-m" || word == "--message") {
+      message = !message;
       continue;
     }
-    if (word == "-m" || word == "--message") {
-      message = true;
-      continue;
-    }
-    if (word.rfind("--message=", 0) == 0) continue;
+    if (word.starts_with("--message=")) continue;
     const std::string name = word.substr(0, word.find('='));
     // Options that run a program, write outside the folder, reach the network or wait for an editor.
     static const std::set<std::string> never = {"--exec", "--upload-pack", "--receive-pack", "--git-dir", "--work-tree",
@@ -197,7 +194,7 @@ bool git_change(const std::vector<std::string>& w, const std::vector<std::string
     if (never.count(name) || word == "-c" || word == "-e" || word == "-p" || word == "-x" || word == "-X" ||
         word == "-i")
       return false;
-    if ((sub == "merge" || sub == "rebase" || sub == "cherry-pick" || sub == "revert") && word.rfind("-s", 0) == 0)
+    if ((sub == "merge" || sub == "rebase" || sub == "cherry-pick" || sub == "revert") && word.starts_with("-s"))
       return false;  // a merge strategy is a program
     if (sub == "clean" && word[0] == '-' && word[1] != '-' && word.find_first_of("xXi") != std::string::npos)
       return false;  // ignored files (-x, -X) or interactive
@@ -276,20 +273,20 @@ bool workspace_change(const std::vector<std::string>& w, const std::vector<std::
   if (w.empty() || dirs.empty()) return false;
   const std::string& prog = w[0];
   std::vector<std::string> ops;
+  auto operands = [&](const Options& ok) { return operands_of(w, 1, ok, ops); };
   if (prog == "rm")
-    return operands_of(w, 1, {"rRfdv", {"--recursive", "--force", "--dir", "--verbose"}}, ops) && all_removable(ops, dirs, root);
-  if (prog == "rmdir") return operands_of(w, 1, {"pv", {"--parents", "--verbose"}}, ops) && all_removable(ops, dirs, root);
+    return operands({"rRfdv", {"--recursive", "--force", "--dir", "--verbose"}}) && all_removable(ops, dirs, root);
+  if (prog == "rmdir") return operands({"pv", {"--parents", "--verbose"}}) && all_removable(ops, dirs, root);
   if (prog == "mv")
-    return operands_of(w, 1, {"fvn", {"--force", "--verbose", "--no-clobber"}}, ops) && ops.size() >= 2 &&
-           all_removable(ops, dirs, root);
+    return operands({"fvn", {"--force", "--verbose", "--no-clobber"}}) && ops.size() >= 2 && all_removable(ops, dirs, root);
   if (prog == "cp") {
     // Not -L or -H: they copy what links lead to, which may be outside.
-    if (!operands_of(w, 1, {"rRpafvnP", {"--recursive", "--force", "--verbose", "--no-clobber", "--preserve", "--archive"}}, ops) ||
+    if (!operands({"rRpafvnP", {"--recursive", "--force", "--verbose", "--no-clobber", "--preserve", "--archive"}}) ||
         ops.size() < 2)
       return false;
     const std::vector<std::string> sources(ops.begin(), ops.end() - 1);
     std::vector<std::string> dest;
-    if (!expand(ops.back(), dirs, dest) || has_glob(ops.back())) return false;
+    if (has_glob(ops.back()) || !expand(ops.back(), dirs, dest)) return false;
     for (const std::string& d : dest) {
       struct stat st {};
       // A file that is there is written in place, keeping its identity; anything else is a new entry.
@@ -299,10 +296,10 @@ bool workspace_change(const std::vector<std::string>& w, const std::vector<std::
     return all_removable(sources, dirs, root);
   }
   if (prog == "chmod") {
-    if (!operands_of(w, 1, {"Rvf", {"--recursive", "--verbose"}}, ops) || ops.size() < 2 || !chmod_mode(ops[0])) return false;
+    if (!operands({"Rvf", {"--recursive", "--verbose"}}) || ops.size() < 2 || !chmod_mode(ops[0])) return false;
     return all_removable(std::vector<std::string>(ops.begin() + 1, ops.end()), dirs, root);
   }
-  if (prog == "tee") return operands_of(w, 1, {"ai", {"--append"}}, ops) && all_writable(ops, dirs, root, true);
+  if (prog == "tee") return operands({"ai", {"--append"}}) && all_writable(ops, dirs, root, true);
   if (prog == "sed") return sed_in_place(w, dirs, root);
   if (prog == "git") return git_change(w, dirs, root);
   return false;

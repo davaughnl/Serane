@@ -59,9 +59,8 @@ class HttpClient {
   HttpResult perform(const std::string& url, const std::vector<std::string>& headers, const std::string* body,
                      const std::function<void(std::string_view)>& on_data, const std::atomic<bool>& cancel, long timeout_ms,
                      const std::atomic<bool>* cancel_too = nullptr);
-  // Waits for connect_early()'s request, briefly if it's stuck, and keeps others from starting until end().
+  // Waits for connect_early()'s request, briefly if it's stuck, and keeps others from starting while busy_.
   void begin();
-  void end();
   CURL* curl_;
 
   std::mutex mu_;  // for the rest

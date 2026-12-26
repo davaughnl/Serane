@@ -1,5 +1,4 @@
-// What plugins can do in a session besides skills, prompts and hooks (docs/plugins.md): commands their server answers,
-// and asking about the processes the model started.
+// Plugin commands answered by a server, and plugins asking about the model's processes (docs/plugins.md).
 #include "mcp.hpp"
 #include "plugins.hpp"
 #include "repl.hpp"
@@ -15,7 +14,7 @@ void Repl::set_agent(std::unique_ptr<Agent> next) {
     std::lock_guard<std::mutex> g(agent_mu_);
     agent_.swap(next);
   }
-  // `next`, the one before, ends here: without the lock, since that can take a while.
+  // The old agent, now in `next`, ends here without the lock, since that can take a while.
 }
 
 // Plugins ask on their connections' threads, at any time.

@@ -262,15 +262,18 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
 }
 
 std::string Agent::run_turn(json::Array user_content) {
+  auto not_started = [this](const char* reason) {
+    TurnStats stats;
+    stats.stop_reason = reason;
+    fe_->turn_end(stats);
+    return stats.stop_reason;
+  };
   if (cfg_.api == Api::OpenAICompletions &&
       std::any_of(user_content.begin(), user_content.end(), [](const Value& b) { return b["type"].as_str() == "image"; })) {
     const auto* model = find_provider_model(cfg_.provider, cfg_.model);
     if (!model || !model->images) {
       fe_->notice(Frontend::Level::Error, "This model accepts text only. Choose a vision model to send an image.");
-      TurnStats stats;
-      stats.stop_reason = "error";
-      fe_->turn_end(stats);
-      return stats.stop_reason;
+      return not_started("error");
     }
   }
   // While a turn runs, events are its own doing or are reported in it; afterwards serane is idle again.
@@ -299,18 +302,10 @@ std::string Agent::run_turn(json::Array user_content) {
   cancel_->store(false);
   if (!prepare_tools()) {
     fe_->notice(Frontend::Level::Warn, "Your message was not added to the conversation.");
-    TurnStats stats;
-    stats.stop_reason = cancel_->load() ? "cancelled" : "error";
-    fe_->turn_end(stats);
-    return stats.stop_reason;
+    return not_started(cancel_->load() ? "cancelled" : "error");
   }
   std::string hook_notes;
-  if (!accept_prompt(user_content, hook_notes)) {
-    TurnStats stats;
-    stats.stop_reason = cancel_->load() ? "cancelled" : "blocked";
-    fe_->turn_end(stats);
-    return stats.stop_reason;
-  }
+  if (!accept_prompt(user_content, hook_notes)) return not_started(cancel_->load() ? "cancelled" : "blocked");
   std::string title;
   for (const Value& b : user_content)
     if (title.empty()) title = b["text"].as_str().substr(0, 400);
@@ -563,7 +558,5 @@ std::string Agent::run_turn(json::Array user_content) {
   start_warming();
   return stats.stop_reason;
 }
-
-// ------------------------------------------------------------ cache warming
 
 }  // namespace ax

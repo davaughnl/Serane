@@ -1,5 +1,7 @@
 #include "chatgpt.hpp"
 #include "digest.hpp"
+#include "media.hpp"
+#include "util.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -16,6 +18,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <cstring>
 #include <ctime>
 #include <mutex>
@@ -46,10 +49,10 @@ constexpr int64_t kRefreshEarly = 300;  // seconds
 constexpr int kLoginWaitMs = 10 * 60 * 1000;
 constexpr long kHttpMs = 30000;
 
-// Tests use a local server in place of OpenAI's. Nothing but this machine is accepted.
+// Tests stand in for OpenAI with a local server. Only this machine is accepted.
 std::string test_server() {
-  const char* url = std::getenv("SERANE_TEST_CHATGPT");
-  return url && std::strncmp(url, "http://127.0.0.1:", 17) == 0 ? url : "";
+  const std::string url = env_value("SERANE_TEST_CHATGPT");
+  return url.starts_with("http://127.0.0.1:") ? url : "";
 }
 
 std::string issuer() {
@@ -61,8 +64,8 @@ int64_t now_s() { return static_cast<int64_t>(std::time(nullptr)); }
 
 std::string random_bytes(size_t n) {
   std::random_device rnd;
-  std::string out;
-  for (size_t i = 0; i < n; ++i) out.push_back(static_cast<char>(rnd() & 0xFF));
+  std::string out(n, '\0');
+  for (char& c : out) c = static_cast<char>(rnd());
   return out;
 }
 
@@ -70,14 +73,9 @@ std::string new_host_id() {
   std::string b = random_bytes(16);
   b[6] = static_cast<char>((b[6] & 0x0F) | 0x40);  // UUID version 4
   b[8] = static_cast<char>((b[8] & 0x3F) | 0x80);
-  std::string out = "urn:uuid:";
-  char hex[3];
-  for (size_t i = 0; i < b.size(); ++i) {
-    if (i == 4 || i == 6 || i == 8 || i == 10) out += "-";
-    std::snprintf(hex, sizeof hex, "%02x", static_cast<unsigned char>(b[i]));
-    out += hex;
-  }
-  return out;
+  std::string id = hex_encode(b);
+  for (int at : {20, 16, 12, 8}) id.insert(at, 1, '-');
+  return "urn:uuid:" + id;
 }
 
 std::string url_encode(const std::string& s) {
@@ -120,16 +118,14 @@ bool has_scope(const std::string& scopes, const std::string& scope) {
   return (" " + scopes + " ").find(" " + scope + " ") != std::string::npos;
 }
 
-// ------------------------------------------------------------ storage
-
 // {"host_id", "client_id", "need_consent", "session": {...}}. The host and client ids
-// outlive the session, so signing in again doesn't register ax again.
+// outlive the session, so signing in again doesn't register serane again.
 class Store {
  public:
   Store() : dir_(expand_home("~/.serane")) {
     if (dir_[0] != '/') return;
     mkdir(dir_.c_str(), 0700);
-    // Refresh tokens can be used once, so only one ax may use one at a time.
+    // Refresh tokens can be used once, so only one serane may use one at a time.
     lock_ = open((dir_ + "/chatgpt.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     while (lock_ >= 0 && flock(lock_, LOCK_EX | LOCK_NB) != 0) {
       if ((errno != EINTR && errno != EWOULDBLOCK) || g_cancel.load()) {
@@ -175,8 +171,6 @@ class Store {
   int lock_ = -1;
 };
 
-// ---------------------------------------------------------- requests
-
 // Posts to one of the sign-in endpoints. False if the request failed or was refused; `code` is then the OAuth
 // error, or "" if the server couldn't be reached or had a problem of its own.
 bool post(const std::string& path, const Params& params, Value& reply, std::string& code, std::string& error) {
@@ -201,7 +195,7 @@ bool post(const std::string& path, const Params& params, Value& reply, std::stri
   return false;
 }
 
-// Puts a token reply in the session, all at once. False if it isn't complete.
+// Leaves the session untouched unless the reply is complete.
 bool take_tokens(const Value& reply, Value& session, std::string& error) {
   if (reply["access_token"].as_str().empty() || reply["refresh_token"].as_str().empty()) {
     error = "the sign-in server didn't send the tokens";
@@ -221,12 +215,10 @@ bool revoke(const std::string& refresh_token, const std::string& client_id, std:
     if (post("/api/accounts/oauth/revoke",
              {{"token", refresh_token}, {"token_type_hint", "refresh_token"}, {"client_id", client_id}}, reply, code, error))
       return true;
-    if (!code.empty() || g_cancel.load()) return false;
+    if (!code.empty() || g_cancel.load()) break;
   }
   return false;
 }
-
-// ---------------------------------------------------------- callback
 
 int listen_local(int& port) {
   const int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -299,8 +291,7 @@ bool wait_for_callback(int server, const std::string& state, Value& params, std:
       }
     }
     const bool ours = got["state"].as_str() == state;
-    if (ours) respond(fd, "200 OK", "You can close this tab and go back to serane.");
-    else respond(fd, "404 Not Found", "Not found.");
+    respond(fd, ours ? "200 OK" : "404 Not Found", ours ? "You can close this tab and go back to serane." : "Not found.");
     close(fd);
     if (ours) {
       params = std::move(got);
@@ -310,8 +301,6 @@ bool wait_for_callback(int server, const std::string& state, Value& params, std:
   error = "interrupted";
   return false;
 }
-
-// -------------------------------------------------------------- RS256
 
 using Big = std::vector<uint32_t>;  // little-endian, always the same length as the modulus
 
@@ -387,14 +376,10 @@ bool rsa_sha256_ok(std::string n_bytes, const std::string& e_bytes, const std::s
 static const char kBase64Url[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 std::string base64url(std::string_view data) {
-  std::string out;
-  uint32_t buf = 0;
-  int bits = 0;
-  for (unsigned char c : data) {
-    buf = (buf << 8 | c) & 0xFFFF;
-    for (bits += 8; bits >= 6; bits -= 6) out.push_back(kBase64Url[buf >> (bits - 6) & 63]);
-  }
-  if (bits) out.push_back(kBase64Url[buf << (6 - bits) & 63]);
+  std::string out = base64(data);
+  std::erase(out, '=');
+  std::ranges::replace(out, '+', '-');
+  std::ranges::replace(out, '/', '_');
   return out;
 }
 
@@ -428,11 +413,10 @@ bool check_id_token(const std::string& token, const json::Value& jwks, const std
   bool ok = false;
   for (const Value& key : jwks["keys"].items()) {
     std::string n, e;
-    if (header["alg"].as_str() != "RS256" || key["kty"].as_str() != "RSA" || key["kid"].as_str() != header["kid"].as_str() ||
-        (key["use"].is_string() && key["use"].as_str() != "sig") || !base64url_decode(key["n"].as_str(), n) ||
-        !base64url_decode(key["e"].as_str(), e))
-      continue;
-    ok = ok || rsa_sha256_ok(n, e, sig, token.substr(0, b));
+    ok = ok || (header["alg"].as_str() == "RS256" && key["kty"].as_str() == "RSA" &&
+                key["kid"].as_str() == header["kid"].as_str() &&
+                (!key["use"].is_string() || key["use"].as_str() == "sig") && base64url_decode(key["n"].as_str(), n) &&
+                base64url_decode(key["e"].as_str(), e) && rsa_sha256_ok(n, e, sig, token.substr(0, b)));
   }
   if (!ok) {
     error = "the ID token's signature isn't valid";
@@ -475,7 +459,7 @@ bool chatgpt_token(std::string& token, std::string& error, const std::string& re
   }
   token = session["access_token"].as_str();
   const int64_t left = static_cast<int64_t>(session["expires_at"].as_num()) - now_s();
-  // Another ax may have replaced the rejected token already.
+  // Another serane may have replaced the rejected token already.
   if (left > kRefreshEarly && (rejected.empty() || token != rejected)) return true;
 
   Value reply;
@@ -484,15 +468,16 @@ bool chatgpt_token(std::string& token, std::string& error, const std::string& re
             {{"grant_type", "refresh_token"}, {"client_id", store.data["client_id"].as_str()},
              {"refresh_token", session["refresh_token"].as_str()}, {"resource", kResource}},
             reply, code, error)) {
-    for (const char* dead : {"invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
-                             "refresh_token_invalidated", "refresh_token_reused"})
-      if (code == dead) {
-        store.data.set("session", Value());
-        std::string ignored;
-        store.save(ignored);
-        error = "your ChatGPT sign-in has ended; run `serane login` to sign in again";
-        return false;
-      }
+    static constexpr std::string_view kDead[] = {"invalid_grant",         "invalid_refresh_token",
+                                                 "token_expired",         "refresh_token_expired",
+                                                 "refresh_token_invalidated", "refresh_token_reused"};
+    if (std::ranges::find(kDead, code) != std::end(kDead)) {
+      store.data.set("session", Value());
+      std::string ignored;
+      store.save(ignored);
+      error = "your ChatGPT sign-in has ended; run `serane login` to sign in again";
+      return false;
+    }
     if (left > 0 && rejected.empty()) {  // it still works for now
       error.clear();
       return true;
@@ -583,6 +568,12 @@ bool chatgpt_sign_in(const std::function<void(const std::string&)>& show_url, st
   }
   Value session(Object{});
   if (!take_tokens(reply, session, error)) return fail(error);
+  // Fails the sign-in after the tokens were issued, so they are revoked first.
+  auto abandon = [&](const std::string& reason) {
+    std::string ignored;
+    revoke(session["refresh_token"].as_str(), client_id, ignored);
+    return fail(reason);
+  };
   HttpClient http;
   std::string keys;
   const HttpResult r = http.fetch(issuer() + "/.well-known/jwks.json", {}, nullptr, keys, g_cancel, kHttpMs);
@@ -591,11 +582,7 @@ bool chatgpt_sign_in(const std::function<void(const std::string&)>& show_url, st
   } else if (check_id_token(session["id_token"].as_str(), jwks, issuer(), client_id, nonce, now_s(), claims, error)) {
     error.clear();
   }
-  if (!error.empty()) {
-    std::string ignored;
-    revoke(session["refresh_token"].as_str(), client_id, ignored);
-    return fail(error);
-  }
+  if (!error.empty()) return abandon(error);
 
   const bool allowed = has_scope(session["scope"].as_str(), kPlanScope);
   {
@@ -608,17 +595,10 @@ bool chatgpt_sign_in(const std::function<void(const std::string&)>& show_url, st
     store.data.set("client_id", client_id);
     store.data.set("need_consent", !allowed);
     store.data.set("session", allowed ? session : Value());
-    if (!store.save(error)) {
-      std::string ignored;
-      revoke(session["refresh_token"].as_str(), client_id, ignored);
-      return fail(error);
-    }
+    if (!store.save(error)) return abandon(error);
   }
-  std::string ignored;
-  if (!allowed) {
-    revoke(session["refresh_token"].as_str(), client_id, ignored);
-    return fail("you signed in, but didn't let serane use your ChatGPT plan. Run `serane login` to allow it, or use an API key");
-  }
+  if (!allowed)
+    return abandon("you signed in, but didn't let serane use your ChatGPT plan. Run `serane login` to allow it, or use an API key");
   const std::string& email = claims["email"].as_str();
   done = "Signed in to ChatGPT" + (email.empty() ? "" : " as " + visible(email)) + ".\n";
   if (first) done += "You're using your ChatGPT plan: requests count towards its limits, not an OpenAI API bill.\n";

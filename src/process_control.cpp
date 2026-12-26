@@ -70,8 +70,6 @@ void Processes::stop_procs(const std::vector<std::shared_ptr<Proc>>& procs, int 
   }
 }
 
-// ---------------------------------------------------------------- all commands
-
 namespace {
 
 // Types into a terminal. Returns an error, or "".
@@ -205,11 +203,7 @@ namespace {
     if (n < 0 && errno == EINTR) continue;
     if (n <= 0) _exit(0);
     const size_t keep = std::min(static_cast<size_t>(n), room);
-    for (size_t done = 0; log >= 0 && done < keep;) {
-      const ssize_t w = write(log, buf + done, keep - done);
-      if (w > 0) done += static_cast<size_t>(w);
-      else if (w == 0 || errno != EINTR) break;
-    }
+    if (log >= 0) write_fd(log, {buf, keep});
     room -= keep;  // past the limit it is still read, only not kept
   }
 }
@@ -217,13 +211,8 @@ namespace {
 }  // namespace
 
 std::vector<std::string> Processes::leave_running() {
-  std::vector<std::shared_ptr<Proc>> procs;
-  {
-    std::lock_guard<std::mutex> g(mu_);
-    procs = procs_;
-  }
   std::vector<std::string> out;
-  for (const auto& p : procs) {
+  for (const auto& p : snapshot()) {
     int fd = -1;
     {
       std::unique_lock<std::mutex> lk(p->mu);
@@ -235,9 +224,7 @@ std::vector<std::string> Processes::leave_running() {
         close(fd);
         continue;
       }
-      std::string rest;
-      p->cleaner.flush(rest);
-      p->add(rest);
+      p->flush_line();
     }
     if (p->reader.joinable()) p->reader.join();
     const pid_t drainer = fork();
@@ -252,8 +239,7 @@ std::vector<std::string> Processes::leave_running() {
       std::lock_guard<std::mutex> g(logs_->mu);
       logs_->kept.insert(log);
     }
-    out.push_back("process " + std::to_string(p->id) + " (" + short_command(p->command) + ")" +
-                  (log.empty() ? "" : ", output in " + log) + ", stop it with: kill -- -" + std::to_string(p->pid));
+    out.push_back(p->label() + (log.empty() ? "" : ", output in " + log) + ", stop it with: kill -- -" + std::to_string(p->pid));
     std::lock_guard<std::mutex> g(mu_);
     procs_.erase(std::remove(procs_.begin(), procs_.end(), p), procs_.end());
   }
@@ -261,11 +247,7 @@ std::vector<std::string> Processes::leave_running() {
 }
 
 size_t Processes::stop_all() {
-  std::vector<std::shared_ptr<Proc>> procs;
-  {
-    std::lock_guard<std::mutex> g(mu_);
-    procs = procs_;
-  }
+  const auto procs = snapshot();
   stop_procs(procs, kStopGraceMs);
   size_t running = 0;
   for (const auto& p : procs) {

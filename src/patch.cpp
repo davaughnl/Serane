@@ -9,6 +9,7 @@
 
 #include "digest.hpp"
 #include "file_io.hpp"
+#include "util.hpp"
 #include "workspace.hpp"
 
 namespace fs = std::filesystem;
@@ -21,19 +22,11 @@ constexpr std::string_view kBegin = "*** Begin Patch", kEnd = "*** End Patch", k
                            kDelete = "*** Delete File: ", kUpdate = "*** Update File: ", kMove = "*** Move to: ",
                            kEndOfFile = "*** End of File";
 
-std::string_view trim(std::string_view s) {
-  const char* ws = " \t\r\n\f\v";
-  const size_t a = s.find_first_not_of(ws);
-  if (a == std::string_view::npos) return {};
-  return s.substr(a, s.find_last_not_of(ws) - a + 1);
-}
+constexpr const char* kSpace = " \t\r\n\f\v";
 
-std::string_view trim_end(std::string_view s) {
-  const size_t e = s.find_last_not_of(" \t\r\n\f\v");
-  return e == std::string_view::npos ? std::string_view{} : s.substr(0, e + 1);
-}
+std::string_view trim(std::string_view s) { return trimmed_view(s, kSpace); }
 
-bool starts(std::string_view s, std::string_view prefix) { return s.substr(0, prefix.size()) == prefix; }
+std::string_view trim_end(std::string_view s) { return s.substr(0, s.find_last_not_of(kSpace) + 1); }
 
 // "@@ -12,5 +12,6 @@ ...": a unified diff's line numbers, not a line of the file.
 bool unified_header(std::string_view line) {
@@ -49,19 +42,16 @@ bool unified_header(std::string_view line) {
 }
 
 bool is_file_header(std::string_view line) {
-  return starts(line, kAdd) || starts(line, kDelete) || starts(line, kUpdate) || trim(line) == kEnd;
+  return line.starts_with(kAdd) || line.starts_with(kDelete) || line.starts_with(kUpdate) || trim(line) == kEnd;
 }
 
 std::vector<std::string> split_lines(std::string_view text) {
   std::vector<std::string> out;
-  size_t pos = 0;
-  while (pos <= text.size()) {
-    size_t nl = text.find('\n', pos);
-    if (nl == std::string_view::npos) nl = text.size();
-    std::string_view line = text.substr(pos, nl - pos);
-    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+  for (size_t pos = 0, end = 0; pos <= text.size(); pos = end + 1) {
+    end = std::min(text.find('\n', pos), text.size());
+    std::string_view line = text.substr(pos, end - pos);
+    if (line.ends_with('\r')) line.remove_suffix(1);
     out.emplace_back(line);
-    pos = nl + 1;
   }
   return out;
 }
@@ -123,6 +113,14 @@ const char* kFormat =
     "'*** Update File: <path>' (optionally '*** Move to: <path>'), then sections that start with '@@' or "
     "'@@ <a line to find first>', with lines starting with ' ' (unchanged), '-' (removed) or '+' (added).";
 
+// The files of an apply_patch call; none if it doesn't parse.
+std::vector<PatchFile> parsed(const json::Value& input) {
+  std::vector<PatchFile> files;
+  std::string error;
+  if (!parse_patch(patch_text(input), files, error)) files.clear();
+  return files;
+}
+
 }  // namespace
 
 bool parse_patch(const std::string& text, std::vector<PatchFile>& files, std::string& error) {
@@ -150,29 +148,29 @@ bool parse_patch(const std::string& text, std::vector<PatchFile>& files, std::st
   for (size_t i = 1; i < end;) {
     const std::string& line = lines[i];
     PatchFile f;
-    if (starts(line, kAdd)) {
+    if (line.starts_with(kAdd)) {
       f.kind = PatchFile::Kind::Add;
       f.path = trim(std::string_view(line).substr(kAdd.size()));
       for (++i; i < end; ++i) {
-        if (starts(lines[i], "+")) {
+        if (lines[i].starts_with("+")) {
           f.content += lines[i].substr(1) + "\n";
           continue;
         }
         // A blank line the model didn't mark with +, when more of the file follows.
         size_t next = i;
         while (next < end && trim(lines[next]).empty()) ++next;
-        if (next == i || next >= end || !starts(lines[next], "+")) break;
+        if (next == i || next >= end || !lines[next].starts_with("+")) break;
         for (; i < next; ++i) f.content += "\n";
         --i;
       }
-    } else if (starts(line, kDelete)) {
+    } else if (line.starts_with(kDelete)) {
       f.kind = PatchFile::Kind::Delete;
       f.path = trim(std::string_view(line).substr(kDelete.size()));
       ++i;
-    } else if (starts(line, kUpdate)) {
+    } else if (line.starts_with(kUpdate)) {
       const size_t header = i;
       f.path = trim(std::string_view(line).substr(kUpdate.size()));
-      if (++i < end && starts(lines[i], kMove)) f.move_to = trim(std::string_view(lines[i++]).substr(kMove.size()));
+      if (++i < end && lines[i].starts_with(kMove)) f.move_to = trim(std::string_view(lines[i++]).substr(kMove.size()));
       PatchChunk* chunk = nullptr;
       for (; i < end && !is_file_header(lines[i]); ++i) {
         const std::string& l = lines[i];
@@ -181,7 +179,7 @@ bool parse_patch(const std::string& text, std::vector<PatchFile>& files, std::st
           chunk->end_of_file = true;
           continue;
         }
-        if (l == "@@" || starts(l, "@@ ")) {
+        if (l == "@@" || l.starts_with("@@ ")) {
           chunk = &f.chunks.emplace_back();
           if (l.size() > 3 && !unified_header(l)) chunk->context = l.substr(3);
           continue;
@@ -190,17 +188,11 @@ bool parse_patch(const std::string& text, std::vector<PatchFile>& files, std::st
         if (chunk->end_of_file) return fail(i, "a change after '*** End of File'; start another section with '@@'.");
         const char kind = l.empty() ? ' ' : l[0];
         const std::string rest = l.empty() ? "" : l.substr(1);
-        if (kind == ' ') {
-          chunk->context_at.emplace_back(chunk->old_lines.size(), chunk->new_lines.size());
-          chunk->old_lines.push_back(rest);
-          chunk->new_lines.push_back(rest);
-        } else if (kind == '-') {
-          chunk->old_lines.push_back(rest);
-        } else if (kind == '+') {
-          chunk->new_lines.push_back(rest);
-        } else {
+        if (kind == ' ') chunk->context_at.emplace_back(chunk->old_lines.size(), chunk->new_lines.size());
+        else if (kind != '-' && kind != '+')
           return fail(i, "'" + clip(l) + "' in the changes to " + f.path + " doesn't start with ' ', '-', '+' or '@@'.");
-        }
+        if (kind != '+') chunk->old_lines.push_back(rest);
+        if (kind != '-') chunk->new_lines.push_back(rest);
       }
       const bool changes = std::any_of(f.chunks.begin(), f.chunks.end(),
                                        [](const PatchChunk& c) { return c.old_lines != c.new_lines; });
@@ -219,10 +211,9 @@ bool parse_patch(const std::string& text, std::vector<PatchFile>& files, std::st
 
 bool apply_chunks(const std::string& original, const std::vector<PatchChunk>& chunks, const std::string& path,
                   std::string& out, std::string& error) {
-  const bool crlf = original.find("\r\n") != std::string::npos;
   const bool ends_with_newline = original.empty() || original.back() == '\n';
   std::vector<std::string> lines = original.empty() ? std::vector<std::string>{} : split_lines(original);
-  if (!original.empty() && original.back() == '\n') lines.pop_back();
+  if (!original.empty() && ends_with_newline) lines.pop_back();
 
   using Replacement = std::tuple<size_t, size_t, std::vector<std::string>>;  // start, how many lines, new lines
   std::vector<Replacement> replacements;
@@ -260,27 +251,28 @@ bool apply_chunks(const std::string& original, const std::vector<PatchChunk>& ch
     }
     // Unchanged lines stay as they are in the file, even if they only matched loosely.
     size_t old_from = 0, new_from = 0;
+    auto replace_up_to = [&](size_t old_to, size_t new_to) {
+      if (old_from != old_to || new_from != new_to)
+        replacements.emplace_back(*found + old_from, old_to - old_from,
+                                  std::vector<std::string>(replacement.begin() + new_from, replacement.begin() + new_to));
+    };
     for (const auto& [old_at, new_at] : c.context_at) {
       if (old_at >= pattern.size() || new_at >= replacement.size()) break;
-      if (old_from != old_at || new_from != new_at)
-        replacements.emplace_back(*found + old_from, old_at - old_from,
-                                  std::vector<std::string>(replacement.begin() + new_from, replacement.begin() + new_at));
+      replace_up_to(old_at, new_at);
       old_from = old_at + 1;
       new_from = new_at + 1;
     }
-    if (old_from != pattern.size() || new_from != replacement.size())
-      replacements.emplace_back(*found + old_from, pattern.size() - old_from,
-                                std::vector<std::string>(replacement.begin() + new_from, replacement.end()));
+    replace_up_to(pattern.size(), replacement.size());
     at = *found + pattern.size();
   }
   std::stable_sort(replacements.begin(), replacements.end(),
                    [](const Replacement& a, const Replacement& b) { return std::get<0>(a) < std::get<0>(b); });
   for (auto it = replacements.rbegin(); it != replacements.rend(); ++it) {
     const auto& [start, count, with] = *it;
-    lines.erase(lines.begin() + static_cast<long>(start), lines.begin() + static_cast<long>(start + count));
-    lines.insert(lines.begin() + static_cast<long>(start), with.begin(), with.end());
+    const auto from = lines.begin() + static_cast<long>(start);
+    lines.insert(lines.erase(from, from + static_cast<long>(count)), with.begin(), with.end());
   }
-  const std::string eol = crlf ? "\r\n" : "\n";
+  const std::string eol = original.find("\r\n") != std::string::npos ? "\r\n" : "\n";
   out.clear();
   for (size_t i = 0; i < lines.size(); ++i) {
     out += lines[i];
@@ -297,11 +289,8 @@ const std::string& patch_text(const json::Value& input) {
 }
 
 std::vector<std::string> patch_paths(const json::Value& input) {
-  std::vector<PatchFile> files;
-  std::string error;
   std::vector<std::string> out;
-  if (!parse_patch(patch_text(input), files, error)) return out;
-  for (const PatchFile& f : files) {
+  for (const PatchFile& f : parsed(input)) {
     out.push_back(f.path);
     if (!f.move_to.empty()) out.push_back(f.move_to);
   }
@@ -309,22 +298,17 @@ std::vector<std::string> patch_paths(const json::Value& input) {
 }
 
 std::vector<std::string> patch_added_paths(const json::Value& input) {
-  std::vector<PatchFile> files;
-  std::string error;
   std::vector<std::string> out;
-  if (!parse_patch(patch_text(input), files, error)) return out;
-  for (const PatchFile& f : files)
+  for (const PatchFile& f : parsed(input))
     if (f.kind == PatchFile::Kind::Add) out.push_back(f.path);
   return out;
 }
 
 std::vector<PatchPreview> patch_previews(const json::Value& input, const std::string& cwd) {
-  std::vector<PatchFile> files;
-  std::string error;
   std::vector<PatchPreview> out;
-  if (!parse_patch(patch_text(input), files, error)) return out;
+  std::string error;
   const ToolContext ctx{cwd, nullptr};
-  for (const PatchFile& f : files) {
+  for (const PatchFile& f : parsed(input)) {
     PatchPreview p;
     const std::string from = resolve_tool_path(ctx, f.path);
     p.path = f.move_to.empty() ? from : resolve_tool_path(ctx, f.move_to);

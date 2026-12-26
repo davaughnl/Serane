@@ -1,4 +1,4 @@
-// /model, /login and /logout: the models of every connected provider in one list, and connecting more of them.
+// /model, /login and /logout: one list of every connected provider's models, and connecting providers.
 #include <algorithm>
 #include <charconv>
 

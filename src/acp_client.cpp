@@ -1,30 +1,26 @@
 // `serane -a <agent>`: Serane's terminal UI in front of another ACP agent. The agent
 // brings its own model access (Claude, ChatGPT or Gemini sign-in), so this works
 // with existing subscriptions and no API key.
-#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
-#include <vector>
 #include <filesystem>
 #include <functional>
-#include <fstream>
 #include <map>
 #include <mutex>
-#include <sstream>
+#include <optional>
 
-#include "choices.hpp"
 #include "acp.hpp"
+#include "choices.hpp"
 #include "composer.hpp"
+#include "file_io.hpp"
 #include "term_ui.hpp"
 #include "undo.hpp"
-#include "file_io.hpp"
 
 namespace fs = std::filesystem;
 
@@ -36,24 +32,36 @@ using json::Array;
 using json::Object;
 using json::Value;
 
+size_t line_count(const std::string& s) {
+  return static_cast<size_t>(std::count(s.begin(), s.end(), '\n')) + (!s.empty() && s.back() != '\n');
+}
+
 // Text shown for a tool call's content when it finishes.
 std::string content_text(const Value& content) {
   std::string out;
   for (const Value& c : content.items()) {
-    const std::string& t = c["type"].as_str();
-    if (t == "content" && c["content"]["type"].as_str() == "text") {
+    const std::string& type = c["type"].as_str();
+    if (type == "content" && c["content"]["type"].as_str() == "text")
       out += c["content"]["text"].as_str() + "\n";
-    } else if (t == "diff") {
-      auto lines = [](const std::string& s) {
-        size_t n = 0;
-        for (char ch : s) n += ch == '\n';
-        return n + (!s.empty() && s.back() != '\n');
-      };
-      out += "diff " + c["path"].as_str() + " (+" + std::to_string(lines(c["newText"].as_str())) + " -" +
-             std::to_string(lines(c["oldText"].as_str())) + ")\n";
-    } else if (t == "terminal") {
+    else if (type == "diff")
+      out += "diff " + c["path"].as_str() + " (+" + std::to_string(line_count(c["newText"].as_str())) + " -" +
+             std::to_string(line_count(c["oldText"].as_str())) + ")\n";
+    else if (type == "terminal")
       out += "[terminal " + c["terminalId"].as_str() + "]\n";
-    }
+  }
+  return out;
+}
+
+Value text_block(const std::string& text) { return Object{{"type", "text"}, {"text", text}}; }
+
+// The lines from `first` (from 1), at most `limit` of them (0: all).
+std::string slice_lines(const std::string& data, long first, long limit) {
+  std::string out;
+  long n = 1, taken = 0;
+  for (size_t pos = 0, end = 0; pos < data.size(); pos = end, ++n) {
+    const size_t newline = data.find('\n', pos);
+    end = newline == std::string::npos ? data.size() : newline + 1;
+    if (n >= first && (limit <= 0 || taken < limit)) out.append(data, pos, end - pos), ++taken;
   }
   return out;
 }
@@ -147,27 +155,12 @@ struct Client {
       std::error_code ec;
       if (data.empty() && !fs::exists(path, ec)) return peer.respond_error(id, -32002, "file not found: " + path);
       long line = static_cast<long>(p["line"].as_num(0)), limit = static_cast<long>(p["limit"].as_num(0));
-      if (line > 1 || limit > 0) {
-        std::string out;
-        long n = 1, taken = 0;
-        size_t pos = 0;
-        while (pos < data.size()) {
-          size_t nl = data.find('\n', pos);
-          size_t end = nl == std::string::npos ? data.size() : nl + 1;
-          if (n >= (line > 0 ? line : 1) && (limit <= 0 || taken < limit)) {
-            out.append(data, pos, end - pos);
-            ++taken;
-          }
-          ++n;
-          pos = end;
-        }
-        data = std::move(out);
-      }
-      peer.respond(id, Value(Object{{"content", data}}));
+      if (line > 1 || limit > 0) data = slice_lines(data, std::max(line, 1L), limit);
+      peer.respond(id, Object{{"content", data}});
     } else {
       std::string error;
       if (!write_all(path, p["content"].as_str(), error)) return peer.respond_error(id, -32603, error);
-      peer.respond(id, Value(Object{}));
+      peer.respond(id, Object{});
     }
   }
 
@@ -194,6 +187,11 @@ struct Client {
     }
   }
 
+  void select(const Value& id, const Value& option) {
+    peer.respond(id, Object{{"outcome", Object{{"outcome", "selected"}, {"optionId", option}}}});
+  }
+  void refuse(const Value& id) { peer.respond(id, Object{{"outcome", Object{{"outcome", "cancelled"}}}}); }
+
   // Runs on the main thread so Ctrl-C reaches the prompt.
   void ask_permission(const Value& id, const Value& p, bool auto_allow) {
     Value call;
@@ -205,43 +203,37 @@ struct Client {
     for (const auto& [k, v] : p["toolCall"].members())
       if (!v.is_null()) call.set(k, v);
     const Value& opts = p["options"];
-    auto choose_kind = [&](const char* kind) -> bool {
-      for (size_t i = 0; i < opts.size(); ++i)
-        if (opts.at(i)["kind"].as_str() == kind) {
-          peer.respond(id, Value(Object{{"outcome", Value(Object{{"outcome", "selected"}, {"optionId", opts.at(i)["optionId"]}})}}));
-          return true;
-        }
+    const auto choose_kind = [&](const char* kind) {
+      for (const Value& option : opts.items())
+        if (option["kind"].as_str() == kind) return select(id, option["optionId"]), true;
       return false;
     };
-    auto cancelled = [&] { peer.respond(id, Value(Object{{"outcome", Value(Object{{"outcome", "cancelled"}})}})); };
     std::string title = call["title"].as_str();
     if (auto_allow) {
       term.styled(ansi::dim, "  auto-allowed (-y): " + title + "\n");
-      if (!choose_kind("allow_once") && !choose_kind("allow_always")) cancelled();
+      if (!choose_kind("allow_once") && !choose_kind("allow_always")) refuse(id);
       return;
     }
     term.styled(ansi::yellow, "  allow " + (title.empty() ? std::string("this action") : title) + "?\n");
     show_details(call);
     if (!can_ask_user()) {
       term.styled(ansi::yellow, "  rejected: approval needs a terminal (stdin is not a TTY); pass -y to allow\n");
-      if (!choose_kind("reject_once")) cancelled();
+      if (!choose_kind("reject_once")) refuse(id);
       return;
     }
     discard_pending_input();
     Choices choices{"  choose"};
     for (size_t i = 0; i < opts.size(); ++i) choices.items.push_back({opts.at(i)["name"].as_str(), "", std::to_string(i)});
     const std::string pick = choose_in_terminal(term, choices);
-    if (pick.empty()) return cancelled();  // esc or ctrl-c
-    peer.respond(id, Value(Object{{"outcome", Value(Object{{"outcome", "selected"},
-                                                           {"optionId", opts.at(std::stoul(pick))["optionId"]}})}}));
+    if (pick.empty()) return refuse(id);  // esc or ctrl-c
+    select(id, opts.at(std::stoul(pick))["optionId"]);
   }
 
   bool auto_allow = false;  // -y
   bool cancelling = false;  // the turn has been cancelled, so nothing more may be approved
   Composer* composer = nullptr;
 
-  // Drains queued permission requests; returns true if any were handled.
-
+  // Handles one queued permission request; false if there is none.
   bool pump() {
     std::pair<Value, Value> item;
     {
@@ -251,7 +243,7 @@ struct Client {
       permissions.pop_front();
     }
     if (cancelling) {
-      peer.respond(item.first, Value(Object{{"outcome", Value(Object{{"outcome", "cancelled"}})}}));
+      refuse(item.first);
       return true;
     }
     // What is typed into the message box must not be an answer.
@@ -264,24 +256,23 @@ struct Client {
 };
 
 Value acp_mcp_servers(const std::vector<McpServerConfig>& servers, bool http_ok) {
+  const auto pairs = [](const EnvList& values) {
+    Array out;
+    for (const auto& [name, value] : values) out.push_back(Object{{"name", name}, {"value", value}});
+    return out;
+  };
   Array out;
-  for (const auto& s : servers) {
-    Array kv;
+  for (const McpServerConfig& s : servers) {
     if (s.type == "http") {
-      if (!http_ok) continue;
-      for (const auto& [k, v] : s.headers) kv.push_back(Value(Object{{"name", k}, {"value", v}}));
-      out.push_back(Value(Object{{"type", "http"}, {"name", s.name}, {"url", s.url}, {"headers", Value(std::move(kv))}}));
-    } else {
-      std::string cmd = which(s.command);
-      if (cmd.empty()) continue;
-      Array args;
-      for (const auto& a : s.args) args.push_back(a);
-      for (const auto& [k, v] : s.env) kv.push_back(Value(Object{{"name", k}, {"value", v}}));
-      out.push_back(Value(Object{{"name", s.name}, {"command", cmd}, {"args", Value(std::move(args))},
-                                 {"env", Value(std::move(kv))}}));
+      if (http_ok) out.push_back(Object{{"type", "http"}, {"name", s.name}, {"url", s.url}, {"headers", pairs(s.headers)}});
+      continue;
     }
+    const std::string command = which(s.command);
+    if (command.empty()) continue;
+    Array args(s.args.begin(), s.args.end());
+    out.push_back(Object{{"name", s.name}, {"command", command}, {"args", std::move(args)}, {"env", pairs(s.env)}});
   }
-  return Value(std::move(out));
+  return out;
 }
 
 int run_interactive(const std::vector<std::string>& argv, const EnvList& env) {
@@ -362,14 +353,11 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   };
 
   term.styled(ansi::dim, "starting " + spec->label + "…\n");
-  RpcPeer::Reply init = peer.call(
-      "initialize",
-      acp_initialize_params(true),
-      180000, &g_cancel);
+  RpcPeer::Reply init = peer.call("initialize", acp_initialize_params(true), 180000, &g_cancel);
   if (!init.ok) return fail("initialize: " + (init.message.empty() ? std::string("no response") : init.message));
   bool mcp_http = init.result["agentCapabilities"]["mcpCapabilities"]["http"].as_bool(false);
 
-  Value new_params(Object{{"cwd", cwd}, {"mcpServers", acp_mcp_servers(mcp_servers, mcp_http)}});
+  const Value new_params = Object{{"cwd", cwd}, {"mcpServers", acp_mcp_servers(mcp_servers, mcp_http)}};
   RpcPeer::Reply sess = peer.call("session/new", new_params, 120000, &g_cancel);
   // Offers the agent's sign-in methods; returns "" on success, else why it failed.
   // Agents can report an expired login at session/new or only once a prompt runs.
@@ -402,7 +390,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
       for (const auto& [k, v] : m["env"].members()) env.emplace_back(k, v.as_str());
       if (run_interactive(cmd, env) != 0) return "sign-in did not complete";
     } else {
-      RpcPeer::Reply a = peer.call("authenticate", Value(Object{{"methodId", m["id"]}}), 600000, &g_cancel);
+      RpcPeer::Reply a = peer.call("authenticate", Object{{"methodId", m["id"]}}, 600000, &g_cancel);
       if (!a.ok) return "authenticate: " + a.message;
     }
     term.styled(ansi::green, "signed in\n");
@@ -452,10 +440,9 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   std::function<void(const std::string&, bool)> run_prompt = [&](const std::string& text, bool retried) {
     save_files({"", "", "changes serane didn't make"}, nullptr);
     Array content;
-    if (!note.empty()) content.push_back(Value(Object{{"type", "text"}, {"text", "[Note from serane, not the user: " + note + "]"}}));
-    content.push_back(Value(Object{{"type", "text"}, {"text", text}}));
-    int64_t id = peer.begin("session/prompt",
-                            Value(Object{{"sessionId", sid}, {"prompt", Value(std::move(content))}}));
+    if (!note.empty()) content.push_back(text_block("[Note from serane, not the user: " + note + "]"));
+    content.push_back(text_block(text));
+    const int64_t id = peer.begin("session/prompt", Object{{"sessionId", sid}, {"prompt", std::move(content)}});
     bool sent_cancel = false, stopped = false;
     last_stop = "error";
     cl.cancelling = false;
@@ -469,7 +456,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
       // Agents can't take a message during a turn, so sending one now ends the turn.
       if ((cancel || composer.send_now) && !sent_cancel) {
         cl.cancelling = true;
-        peer.notify("session/cancel", Value(Object{{"sessionId", sid}}));
+        peer.notify("session/cancel", Object{{"sessionId", sid}});
         sent_cancel = true;
       }
       if (peer.wait(id, 50, r)) break;
@@ -480,7 +467,7 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
     const std::string& reason = r.result["stopReason"].as_str();
     const bool sign_in_again = !r.ok && r.code == -32000 && !retried;
     if (!sign_in_again && (stopped || !r.ok || (reason != "end_turn" && !(reason == "cancelled" && sent_cancel)))) composer.stopped();
-    if (!r.ok && r.code == -32000 && !retried) {
+    if (sign_in_again) {
       {
         std::lock_guard<std::mutex> g(cl.mu);
         cl.end_stream();
@@ -516,8 +503,8 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
   auto set_option = [&](const std::string& category, const std::string& value) {
     for (const Value& o : config_opts.items()) {
       if (o["category"].as_str() != category) continue;
-      RpcPeer::Reply r = peer.call("session/set_config_option",
-                                   Value(Object{{"sessionId", sid}, {"configId", o["id"]}, {"value", value}}), 30000);
+      const Value params = Object{{"sessionId", sid}, {"configId", o["id"]}, {"value", value}};
+      RpcPeer::Reply r = peer.call("session/set_config_option", params, 30000);
       if (!r.ok) {
         term.styled(ansi::red, "error: " + r.message + "\n");
       } else {
@@ -578,23 +565,27 @@ int run_acp_client(const std::string& agent_id, const Config& cfg, const std::st
         if (!news.empty()) note += (note.empty() ? "" : " ") + news;
         continue;
       }
-      if (input.rfind("/mode", 0) == 0 && (input.size() == 5 || input[5] == ' ')) {
-        std::string m = input.size() > 6 ? input.substr(6) : "";
-        if (m.empty()) {
+      // What follows `name` if that is the command typed, else nothing.
+      const auto argument = [&](const std::string& name) -> std::optional<std::string> {
+        if (input == name) return "";
+        if (input.rfind(name + " ", 0) == 0) return input.substr(name.size() + 1);
+        return std::nullopt;
+      };
+      if (const auto m = argument("/mode")) {
+        if (m->empty()) {
           for (const Value& x : modes["availableModes"].items())
             term.out(std::string(x["id"].as_str() == modes["currentModeId"].as_str() ? "  * " : "    ") +
                      x["id"].as_str() + "\n");
         } else {
-          RpcPeer::Reply rr = peer.call("session/set_mode", Value(Object{{"sessionId", sid}, {"modeId", m}}), 30000);
-          if (rr.ok) modes.set("currentModeId", m);
-          term.styled(rr.ok ? ansi::dim : ansi::red, rr.ok ? "mode: " + m + "\n" : "error: " + rr.message + "\n");
+          RpcPeer::Reply rr = peer.call("session/set_mode", Object{{"sessionId", sid}, {"modeId", *m}}, 30000);
+          if (rr.ok) modes.set("currentModeId", *m);
+          term.styled(rr.ok ? ansi::dim : ansi::red, rr.ok ? "mode: " + *m + "\n" : "error: " + rr.message + "\n");
         }
         continue;
       }
-      if (input.rfind("/model", 0) == 0 && (input.size() == 6 || input[6] == ' ')) {
-        std::string m = input.size() > 7 ? input.substr(7) : "";
-        if (m.empty()) list_options("model");
-        else if (!set_option("model", m)) term.styled(ansi::yellow, spec->label + " does not offer model selection\n");
+      if (const auto m = argument("/model")) {
+        if (m->empty()) list_options("model");
+        else if (!set_option("model", *m)) term.styled(ansi::yellow, spec->label + " does not offer model selection\n");
         continue;
       }
       run_prompt(input, false);

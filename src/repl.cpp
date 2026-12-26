@@ -49,6 +49,15 @@ std::vector<CommandInfo>& command_list() {
   };
   return c;
 }
+// Saved conversations to pick from: choosing one runs `command` with its id. `except` is left out.
+Choices session_choices(const char* title, const std::vector<SessionInfo>& sessions, const std::string& command,
+                        const std::string& except = "-") {
+  Choices choices{title};
+  for (const auto& s : sessions)
+    if (s.id != except)
+      choices.items.push_back({s.title.empty() ? s.id : s.title, s.provider + " · " + s.model, command + " " + s.id});
+  return choices;
+}
 }  // namespace
 
 const std::vector<CommandInfo>& session_commands() { return command_list(); }
@@ -182,7 +191,7 @@ void Repl::continue_with(const Open& next) {
   print_continuing(next_title, next.fork ? next.id : "");
 }
 
-// The commands for saved conversations. Returns false if it's something else.
+// Commands about saved conversations; false for any other input.
 bool Repl::history_command(const std::string& input) {
   const size_t space = input.find_first_of(" \t");
   const std::string name = input.substr(0, space);
@@ -201,11 +210,7 @@ bool Repl::history_command(const std::string& input) {
     shown_ = list_sessions(arg == "all" ? "" : agent_->config().cwd);
     if (shown_.empty()) term_.out("no saved conversations\n");
     if (present_choices && !shown_.empty()) {
-      Choices choices{"Choose a conversation to view"};
-      for (const auto& session : shown_)
-        choices.items.push_back({session.title.empty() ? session.id : session.title, session.provider + " · " + session.model,
-                                 "/show " + session.id});
-      present_choices(std::move(choices));
+      present_choices(session_choices("Choose a conversation to view", shown_, "/show"));
       return true;
     }
     print_sessions(term_, shown_, kListed, arg == "all");
@@ -243,11 +248,7 @@ bool Repl::history_command(const std::string& input) {
         return true;
       }
       if (present_choices) {
-        Choices choices{"Choose a conversation to resume"};
-        for (const auto& session : sessions)
-          choices.items.push_back({session.title.empty() ? session.id : session.title, session.provider + " · " + session.model,
-                                   "/resume " + session.id});
-        present_choices(std::move(choices));
+        present_choices(session_choices("Choose a conversation to resume", sessions, "/resume"));
         return true;
       }
       if (!may_pick || !can_ask_user()) {
@@ -275,11 +276,7 @@ bool Repl::history_command(const std::string& input) {
     ChatRef ref;
     Reference reference;
     if (arg.empty() && present_choices) {
-      Choices choices{"Choose a conversation to attach"};
-      for (const auto& session : list_sessions(agent_->config().cwd))
-        if (session.id != current)
-          choices.items.push_back({session.title.empty() ? session.id : session.title, session.provider + " · " + session.model,
-                                   "/attach " + session.id});
+      Choices choices = session_choices("Choose a conversation to attach", list_sessions(agent_->config().cwd), "/attach", current);
       if (choices.items.empty()) term_.out("no other saved conversations to attach\n");
       else present_choices(std::move(choices));
     } else if (arg.empty()) {
@@ -305,8 +302,8 @@ void Repl::allow_resume(std::string program) {
   status_.set_resume([this, program = std::move(program)]() -> ResumeCommand {
     const std::string id = agent_->session_id();
     if (id.empty()) return {};
-    // Always these words: Rex only runs a command that has the form its rule gives (README.md, "In Rex"), and adds
-    // the options serane was started with itself. Never sudo, since nobody asks for what the terminal starts.
+    // Rex only runs a command of the form its rule gives (README.md, "In Rex") and adds serane's start options itself.
+    // Never sudo: nobody is asked about what the terminal starts.
     const ApprovalMode mode = agent_->config().approvals;
     return {{program, "--session", id, "--approvals", approval_mode_name(mode == ApprovalMode::Sudo ? ApprovalMode::Auto : mode)},
             agent_->config().cwd};
@@ -354,12 +351,9 @@ bool Repl::run_command(const std::string& input, bool& quit) {
     term_.out("conversation cleared\n");
     return true;
   }
-  if (history_command(input)) return true;
-  if (settings_command(input)) return true;
-  if (model_command(input)) return true;
-  if (handoff_command(input)) return true;
-  if (team_command(input, *this)) return true;
-  if (update_command(input, term_)) return true;
+  if (history_command(input) || settings_command(input) || model_command(input) || handoff_command(input) ||
+      team_command(input, *this) || update_command(input, term_))
+    return true;
   const std::string word = input.substr(0, input.find_first_of(" \t"));
   if (word == "/undo" || word == "/redo" || word == "/restore") {
     if (input == "/restore" && present_choices && restore_choices()) return true;
@@ -398,8 +392,7 @@ bool Repl::run_command(const std::string& input, bool& quit) {
               fmt_tokens(agent_->context_tokens()) + "\n");
     return true;
   }
-  if (plugin_command(input)) return true;
-  return false;
+  return plugin_command(input);
 }
 
 void Repl::finish(const std::vector<std::string>& unsent) {
@@ -483,14 +476,13 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
     }
     if (input.find_first_not_of(" \t\r\n") == std::string::npos) continue;
     bool quit = false;
-    if (input == "/" && repl.present_choices) {
+    const bool menu = input == "/" && repl.present_choices;
+    if (menu) {
       Choices choices{"Choose a command"};
       for (const auto& command : session_commands()) choices.items.push_back({command.name, command.about, command.name});
       repl.present_choices(std::move(choices));
-      input = repl.take_message();
-      if (input.empty()) continue;
-      term.prompt(input);
-    } else if (repl.command(input, quit)) {
+    }
+    if (menu || repl.command(input, quit)) {
       if (quit) break;
       input = repl.take_message();
       if (input.empty()) continue;

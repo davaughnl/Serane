@@ -37,26 +37,14 @@ std::vector<int> numbers(const std::string& version) {
   }
 }
 
-// The last line a program printed, which is where these say what went wrong.
+// A program's last line of output, where these say what went wrong.
 std::string last_line(std::string s) {
   s.erase(s.find_last_not_of(" \t\r\n") + 1);
   s = s.substr(s.rfind('\n') + 1);
   return s.rfind("serane: ", 0) == 0 ? s.substr(9) : s;
 }
 
-std::string find_latest(const std::atomic<bool>& cancel, std::string& error) {
-  std::string body;
-  HttpClient http;
-  const HttpResult r = http.fetch(releases_url() + "/latest", {}, nullptr, body, cancel, kCheckTimeout);
-  if (!r.error.empty()) return error = "couldn't look for a new version: " + r.error, "";
-  const std::string to = r.header("location");
-  const std::string version = release_version(to.substr(to.rfind('/') + 1));
-  if (version.empty()) error = "couldn't look for a new version: unexpected reply (HTTP " + std::to_string(r.status) + ")";
-  return version;
-}
-
-// ---- what the last check found ----
-
+// What the last check found.
 struct Found {
   std::string latest;
   std::time_t checked = 0;
@@ -79,8 +67,6 @@ void save_found(const std::string& latest) {
   write_all(found_path(), v.dump() + "\n", error);  // if this fails, the next start checks again
 }
 
-// ---- installing ----
-
 std::string installed_version(const Installation& to, const std::atomic<bool>& cancel) {
   const ProcResult r = run_process({to.command, "--version"}, "/", kVersionTimeout, &cancel);
   const std::string name = "serane ";
@@ -90,7 +76,7 @@ std::string installed_version(const Installation& to, const std::atomic<bool>& c
 
 std::string install_release(const Installation& to, const std::string& version, const std::atomic<bool>& cancel) {
   if (to.kind == Installation::Kind::Homebrew) {
-    // The old version stays until the next `brew cleanup`: this process still uses its helpers.
+    // No cleanup: this process still uses the old version's helpers.
     const EnvList quiet = {{"HOMEBREW_NO_AUTO_UPDATE", "1"}, {"HOMEBREW_NO_INSTALL_CLEANUP", "1"}, {"HOMEBREW_NO_ENV_HINTS", "1"}};
     if (std::string error = run_step({to.brew, "update"}, quiet, cancel, kInstallTimeout); !error.empty()) return error;
     return run_step({to.brew, "upgrade", "serane"}, quiet, cancel, kInstallTimeout);
@@ -107,7 +93,14 @@ std::string releases_url() {
 }
 
 std::string latest_release(const std::atomic<bool>& cancel, std::string& error) {
-  return find_latest(cancel, error);
+  std::string body;
+  HttpClient http;
+  const HttpResult r = http.fetch(releases_url() + "/latest", {}, nullptr, body, cancel, kCheckTimeout);
+  if (!r.error.empty()) return error = "couldn't look for a new version: " + r.error, "";
+  const std::string to = r.header("location");
+  const std::string version = release_version(to.substr(to.rfind('/') + 1));
+  if (version.empty()) error = "couldn't look for a new version: unexpected reply (HTTP " + std::to_string(r.status) + ")";
+  return version;
 }
 
 std::string run_step(const std::vector<std::string>& argv, const EnvList& extra, const std::atomic<bool>& cancel,
@@ -155,14 +148,13 @@ Installation find_installation(const std::string& exe, const std::string& path) 
   const std::string s = real.string();
   if (const size_t cellar = s.find("/Cellar/serane/"); cellar != std::string::npos) {
     const std::string bin = s.substr(0, cellar) + "/bin/";
-    out = {Installation::Kind::Homebrew, bin + "serane", "", bin + "brew"};
-    return out;
+    return {Installation::Kind::Homebrew, bin + "serane", "", bin + "brew"};
   }
   // install.sh's layout: <home>/<version>/bin/serane, and <home>/current.
   const fs::path version = real.parent_path().parent_path();
   if (!release_version(version.filename().string()).empty() && fs::is_symlink(version.parent_path() / "current", ec))
     out.home = version.parent_path().string();
-  // The command that starts it.
+  // Which command on PATH starts it.
   for (size_t at = 0; at <= path.size();) {
     const size_t end = std::min(path.find(':', at), path.size());
     const fs::path command = fs::path(path.substr(at, end - at)) / "serane";
@@ -180,7 +172,7 @@ Installation find_installation(const std::string& exe, const std::string& path) 
 void run_update(const Installation& to, const std::atomic<bool>& cancel, const UpdateReport& report) {
   report({Phase::Checking});
   std::string error;
-  const std::string version = find_latest(cancel, error);
+  const std::string version = latest_release(cancel, error);
   if (version.empty()) return report({Phase::Failed, "", error});
   save_found(version);
   if (!newer(version, SERANE_VERSION)) return report({Phase::Current});
@@ -225,7 +217,7 @@ void Updater::check() {
   if (age >= 0 && age < kCheckEvery) return;
   work_.load([this](const std::atomic<bool>& stop) {
     std::string error;
-    const std::string version = find_latest(stop, error);
+    const std::string version = latest_release(stop, error);
     if (version.empty()) return false;  // nobody asked, so nothing is said
     save_found(version);
     if (newer(version, SERANE_VERSION)) set({Phase::Available, version});

@@ -11,11 +11,10 @@ namespace {
 
 void read_usage(const json::Value& u, Usage& out) {
   if (!u.is_object()) return;
-  if (auto* v = u.find("input_tokens")) out.input = static_cast<int64_t>(v->as_num());
-  if (auto* v = u.find("output_tokens")) out.output = static_cast<int64_t>(v->as_num());
-  if (auto* v = u.find("cache_read_input_tokens")) out.cache_read = static_cast<int64_t>(v->as_num());
-  if (auto* v = u.find("cache_creation_input_tokens"))
-    out.cache_write = static_cast<int64_t>(v->as_num());
+  for (const auto& [key, count] : {std::pair{"input_tokens", &out.input}, std::pair{"output_tokens", &out.output},
+                                   std::pair{"cache_read_input_tokens", &out.cache_read},
+                                   std::pair{"cache_creation_input_tokens", &out.cache_write}})
+    if (auto* v = u.find(key)) *count = static_cast<int64_t>(v->as_num());
 }
 
 void read_compaction_usage(const json::Value& u, Usage& out) {
@@ -38,9 +37,7 @@ void append_field(json::Value& obj, std::string_view key, std::string_view text)
 
 }  // namespace
 
-json::Value* StreamAccumulator::block(size_t i) {
-  return i < blocks.size() ? &blocks[i] : nullptr;
-}
+json::Value* StreamAccumulator::block(size_t i) { return i < blocks.size() ? &blocks[i] : nullptr; }
 
 void StreamAccumulator::invalid(std::string message) {
   error_type = "invalid_response";
@@ -85,14 +82,11 @@ void StreamAccumulator::handle(std::string_view event, std::string_view data) {
     const auto& kind = (*b)["type"].as_str();
     if ((kind == "tool_use" || kind == "server_tool_use") &&
         (dt != "input_json_delta" || !d["partial_json"].is_string())) return invalid("Malformed tool delta");
-    if (dt == "text_delta") {
-      const std::string& t = d["text"].as_str();
-      append_field(*b, "text", t);
-      if (cb_.on_delta) cb_.on_delta("text", t);
-    } else if (dt == "thinking_delta") {
-      const std::string& t = d["thinking"].as_str();
-      append_field(*b, "thinking", t);
-      if (cb_.on_delta) cb_.on_delta("thinking", t);
+    if (dt == "text_delta" || dt == "thinking_delta") {
+      const char* field = dt == "text_delta" ? "text" : "thinking";
+      const std::string& t = d[field].as_str();
+      append_field(*b, field, t);
+      if (cb_.on_delta) cb_.on_delta(field, t);
     } else if (dt == "signature_delta") {
       append_field(*b, "signature", d["signature"].as_str());
     } else if (dt == "input_json_delta") {
@@ -277,7 +271,7 @@ void StreamAccumulator::finish_responses(const json::Value& response) {
   }
   for (size_t slot : started_items_)
     if (!done_items_.count(slot)) return invalid("Unfinished response item");
-  std::set<std::string> ids;
+  std::set<std::string> ids;  // of the calls
   items.clear();
   for (auto& [i, item] : done_items_) items.push_back(item);
 
@@ -297,34 +291,30 @@ void StreamAccumulator::finish_responses(const json::Value& response) {
       std::string text;
       for (const Value& s : item["summary"].items()) text += (text.empty() ? "" : "\n\n") + s["text"].as_str();
       blocks.push_back(Value(Object{{"type", "thinking"}, {"thinking", text}}));
-    } else if (type == "function_call") {
+    } else if (type == "function_call" || type == "custom_tool_call") {
+      const bool custom = type == "custom_tool_call";
+      const char* payload = custom ? "input" : "arguments";
       calls = true;
       const auto& id = item["call_id"].as_str();
-      if (id.empty() || !ids.insert(id).second || item["name"].as_str().empty() ||
-          !item["arguments"].is_string()) return invalid("Invalid function call");
+      if (id.empty() || !ids.insert(id).second || item["name"].as_str().empty() || !item[payload].is_string())
+        return invalid(custom ? "Invalid custom tool call" : "Invalid function call");
       if (item.find("status") && item["status"].as_str() != "completed")
-        input_errors[blocks.size()] = "function call was not completed";
-      const std::string& args = item["arguments"].as_str();
+        input_errors[blocks.size()] = std::string(custom ? "custom tool" : "function") + " call was not completed";
       Value input(Object{});
-      std::string err;
-      if (args.empty() || !json::try_parse(args, input, &err) || !input.is_object()) {
-        input_errors[blocks.size()] = (err.empty() ? "input is not a JSON object" : err) + " | raw: " + args.substr(0, 300);
-        input = Value(Object{});
-        item.set("arguments", "{}");  // it has to be valid to be sent back
+      if (custom) {
+        // A freeform tool's raw text: in history it is the input's one parameter (see freeform_parameter).
+        const std::string parameter(freeform_parameter(item["name"].as_str()));
+        if (parameter.empty()) input_errors[blocks.size()] = "this tool takes JSON input, not raw text";
+        else input.set(parameter, item["input"]);
+      } else {
+        const std::string& args = item["arguments"].as_str();
+        std::string err;
+        if (args.empty() || !json::try_parse(args, input, &err) || !input.is_object()) {
+          input_errors[blocks.size()] = (err.empty() ? "input is not a JSON object" : err) + " | raw: " + args.substr(0, 300);
+          input = Value(Object{});
+          item.set("arguments", "{}");  // it has to be valid to be sent back
+        }
       }
-      blocks.push_back(Value(Object{{"type", "tool_use"}, {"id", item["call_id"]}, {"name", item["name"]}, {"input", std::move(input)}}));
-    } else if (type == "custom_tool_call") {
-      // A freeform tool's raw text: in history it is the input's one parameter (see freeform_parameter).
-      calls = true;
-      const auto& id = item["call_id"].as_str();
-      if (id.empty() || !ids.insert(id).second || item["name"].as_str().empty() || !item["input"].is_string())
-        return invalid("Invalid custom tool call");
-      if (item.find("status") && item["status"].as_str() != "completed")
-        input_errors[blocks.size()] = "custom tool call was not completed";
-      const std::string parameter(freeform_parameter(item["name"].as_str()));
-      Value input(Object{});
-      if (parameter.empty()) input_errors[blocks.size()] = "this tool takes JSON input, not raw text";
-      else input.set(parameter, item["input"]);
       blocks.push_back(Value(Object{{"type", "tool_use"}, {"id", item["call_id"]}, {"name", item["name"]}, {"input", std::move(input)}}));
     }
   }

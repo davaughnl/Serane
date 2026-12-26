@@ -28,13 +28,17 @@ bool valid_name(const std::string& name) {
   return std::all_of(name.begin(), name.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; });
 }
 
+bool fail(std::string& error, std::string message) {
+  error = std::move(message);
+  return false;
+}
+
 bool line(const Value& v, const char* key, std::string& out, const std::string& where, std::string& error) {
   const Value* f = v.find(key);
   if (!f) return true;
   if (!f->is_string() || f->as_str().empty() || f->as_str().find_first_of("\r\n") != std::string::npos ||
       f->as_str().find('\0') != std::string::npos) {
-    error = where + "." + key + " must be a nonempty single-line string";
-    return false;
+    return fail(error, where + "." + key + " must be a nonempty single-line string");
   }
   out = f->as_str();
   return true;
@@ -43,17 +47,15 @@ bool line(const Value& v, const char* key, std::string& out, const std::string& 
 bool read_role(const std::string& name, const Value& v, const std::string& where, const std::string& dir, Role& role,
                std::string& error) {
   const bool orchestrator = name == "orchestrator";
-  if (!v.is_object()) { error = where + " must be an object"; return false; }
+  if (!v.is_object()) return fail(error, where + " must be an object");
   static const std::set<std::string> kAll = {"description", "provider", "model", "effort", "tools", "agent", "edits",
                                              "instructions", "instructionsFile", "maxTurns"};
   static const std::set<std::string> kOrchestrator = {"provider", "model", "effort"};
   const auto& allowed = orchestrator ? kOrchestrator : kAll;
-  for (const auto& [key, value] : v.members()) {
-    (void)value;
+  for (const auto& [key, _] : v.members()) {
     if (!allowed.count(key)) {
-      error = where + ": " + (orchestrator && kAll.count(key) ? "the orchestrator role only takes provider, model and effort, not "
-                                                              : "unknown field ") + key;
-      return false;
+      const bool limited = orchestrator && kAll.count(key);
+      return fail(error, where + ": " + (limited ? "the orchestrator role only takes provider, model and effort, not " : "unknown field ") + key);
     }
   }
   if (!line(v, "description", role.description, where, error) || !line(v, "provider", role.provider, where, error) ||
@@ -63,46 +65,38 @@ bool read_role(const std::string& name, const Value& v, const std::string& where
   if (!role.agent.empty()) {
     for (const char* key : {"provider", "tools", "maxTurns"})
       if (v.find(key)) {
-        error = where + ": " + key + " can't be used with agent, which brings its own" +
-                (std::string(key) == "tools" ? "; use \"edits\" to say whether it may change files" : "");
-        return false;
+        return fail(error, where + ": " + key + " can't be used with agent, which brings its own" +
+                               (std::string(key) == "tools" ? "; use \"edits\" to say whether it may change files" : ""));
       }
     role.tools.clear();
     role.edits = name == "worker";
   }
   if (const Value* e = v.find("edits")) {
-    if (role.agent.empty()) { error = where + ".edits is for roles with an agent; give this one write tools in tools"; return false; }
-    if (!e->is_bool()) { error = where + ".edits must be true or false"; return false; }
+    if (role.agent.empty()) return fail(error, where + ".edits is for roles with an agent; give this one write tools in tools");
+    if (!e->is_bool()) return fail(error, where + ".edits must be true or false");
     role.edits = e->as_bool();
   }
-  if (role.description.empty() && !orchestrator && name != "worker") {
-    error = where + ": a role you add needs a description, so the orchestrator knows when to use it";
-    return false;
-  }
+  if (role.description.empty() && !orchestrator && name != "worker")
+    return fail(error, where + ": a role you add needs a description, so the orchestrator knows when to use it");
   if (const Value* t = v.find("tools")) {
-    if (!t->is_array()) { error = where + ".tools must be an array"; return false; }
+    if (!t->is_array()) return fail(error, where + ".tools must be an array");
     role.tools.clear();
     for (const Value& item : t->items()) {
       if (!item.is_string() || !child_tools().count(item.as_str())) {
-        error = where + ".tools: " + (item.is_string() ? "\"" + visible(item.as_str()) + "\"" : std::string("an entry")) +
-                " isn't one of search, read_file, write_file, edit_file, bash";
-        return false;
+        return fail(error, where + ".tools: " + (item.is_string() ? "\"" + visible(item.as_str()) + "\"" : std::string("an entry")) +
+                               " isn't one of search, read_file, write_file, edit_file, bash");
       }
-      if (std::find(role.tools.begin(), role.tools.end(), item.as_str()) != role.tools.end()) {
-        error = where + ".tools lists " + item.as_str() + " twice";
-        return false;
-      }
+      if (std::find(role.tools.begin(), role.tools.end(), item.as_str()) != role.tools.end())
+        return fail(error, where + ".tools lists " + item.as_str() + " twice");
       role.tools.push_back(item.as_str());
     }
   }
   const Value* inline_text = v.find("instructions");
   const Value* file = v.find("instructionsFile");
-  if (inline_text && file) { error = where + ": use instructions or instructionsFile, not both"; return false; }
+  if (inline_text && file) return fail(error, where + ": use instructions or instructionsFile, not both");
   if (inline_text) {
-    if (!inline_text->is_string() || inline_text->as_str().find('\0') != std::string::npos) {
-      error = where + ".instructions must be a string";
-      return false;
-    }
+    if (!inline_text->is_string() || inline_text->as_str().find('\0') != std::string::npos)
+      return fail(error, where + ".instructions must be a string");
     role.instructions = inline_text->as_str();
   }
   if (file) {
@@ -112,22 +106,16 @@ bool read_role(const std::string& name, const Value& v, const std::string& where
     const fs::path base = fs::weakly_canonical(dir, ec);
     const fs::path target = fs::weakly_canonical(fs::path(dir) / rel, ec);
     const std::string b = base.string(), t = target.string();
-    if (ec || fs::path(rel).is_absolute() || t.size() <= b.size() || t.compare(0, b.size(), b) != 0 || t[b.size()] != '/') {
-      error = where + ".instructionsFile must be a path inside " + b;
-      return false;
-    }
-    if (!try_read_text(t, role.instructions)) { error = where + ".instructionsFile: can't read " + t; return false; }
+    if (ec || fs::path(rel).is_absolute() || t.size() <= b.size() || t.compare(0, b.size(), b) != 0 || t[b.size()] != '/')
+      return fail(error, where + ".instructionsFile must be a path inside " + b);
+    if (!try_read_text(t, role.instructions)) return fail(error, where + ".instructionsFile: can't read " + t);
   }
-  if (role.instructions.size() > kMaxInstructions) {
-    error = where + ": instructions are longer than " + std::to_string(kMaxInstructions) + " bytes";
-    return false;
-  }
+  if (role.instructions.size() > kMaxInstructions)
+    return fail(error, where + ": instructions are longer than " + std::to_string(kMaxInstructions) + " bytes");
   if (const Value* m = v.find("maxTurns")) {
     const double n = m->as_num();
-    if (!m->is_number() || n < 1 || n > 1000 || std::floor(n) != n) {
-      error = where + ".maxTurns must be a whole number from 1 to 1000";
-      return false;
-    }
+    if (!m->is_number() || n < 1 || n > 1000 || std::floor(n) != n)
+      return fail(error, where + ".maxTurns must be a whole number from 1 to 1000");
     role.max_turns = static_cast<int>(n);
   }
   return true;
@@ -154,49 +142,42 @@ const Role* TeamConfig::find(const std::string& name) const {
 
 TeamConfig builtin_team() {
   TeamConfig team;
-  Role orchestrator;
+  team.roles.resize(2);
+  Role& orchestrator = team.roles[0];
   orchestrator.name = "orchestrator";
   orchestrator.description = "The main session: plans, delegates, reviews the results, runs builds and tests, reports to you.";
-  orchestrator.source = "built-in";
-  Role worker;
+  Role& worker = team.roles[1];
   worker.name = "worker";
   worker.description = "Implements one scoped task, writing only the files it is given.";
   worker.tools = {"read_file", "write_file", "edit_file", "apply_patch", "bash", "exec"};
-  worker.source = "built-in";
-  team.roles = {orchestrator, worker};
+  orchestrator.source = worker.source = "built-in";
   return team;
 }
 
 bool merge_team_file(TeamConfig& team, const json::Value& file, const std::string& path, const std::string& dir,
                      std::string& error) {
-  if (!file.is_object()) { error = path + " must hold a JSON object"; return false; }
-  for (const auto& [key, value] : file.members()) {
-    (void)value;
-    if (key != "enabled" && key != "maxParallel" && key != "roles") { error = path + ": unknown field " + key; return false; }
-  }
+  if (!file.is_object()) return fail(error, path + " must hold a JSON object");
+  for (const auto& [key, _] : file.members())
+    if (key != "enabled" && key != "maxParallel" && key != "roles") return fail(error, path + ": unknown field " + key);
   if (const Value* e = file.find("enabled")) {
-    if (!e->is_bool()) { error = path + ": enabled must be true or false"; return false; }
+    if (!e->is_bool()) return fail(error, path + ": enabled must be true or false");
     team.enabled = e->as_bool();
   }
   if (const Value* m = file.find("maxParallel")) {
     const double n = m->as_num();
-    if (!m->is_number() || n < 1 || n > kMaxParallel || std::floor(n) != n) {
-      error = path + ": maxParallel must be a whole number from 1 to " + std::to_string(kMaxParallel);
-      return false;
-    }
+    if (!m->is_number() || n < 1 || n > kMaxParallel || std::floor(n) != n)
+      return fail(error, path + ": maxParallel must be a whole number from 1 to " + std::to_string(kMaxParallel));
     team.max_parallel = static_cast<int>(n);
   }
   const Value* roles = file.find("roles");
   if (!roles) return true;
-  if (!roles->is_object()) { error = path + ": roles must be an object"; return false; }
+  if (!roles->is_object()) return fail(error, path + ": roles must be an object");
   std::set<std::string> seen;
   for (const auto& [name, value] : roles->members()) {
     const std::string where = path + ": roles." + name;
-    if (!seen.insert(name).second) { error = where + " is there twice"; return false; }
-    if (!valid_name(name)) {
-      error = path + ": role name \"" + visible(name) + "\" must be 1-32 characters: a-z first, then a-z, 0-9 or -";
-      return false;
-    }
+    if (!seen.insert(name).second) return fail(error, where + " is there twice");
+    if (!valid_name(name))
+      return fail(error, path + ": role name \"" + visible(name) + "\" must be 1-32 characters: a-z first, then a-z, 0-9 or -");
     // A role replaces a same-named one as a whole; the built-in worker's tools are its default.
     Role role;
     role.name = name;
@@ -230,8 +211,8 @@ bool load_team(const std::string& cwd, bool project_ok, TeamConfig& team, std::s
     }
     std::string text, parse_error;
     Value v;
-    if (!try_read_text(path, text)) { error = "can't read " + path; return false; }
-    if (!json::try_parse(text, v, &parse_error)) { error = path + ": " + parse_error; return false; }
+    if (!try_read_text(path, text)) return fail(error, "can't read " + path);
+    if (!json::try_parse(text, v, &parse_error)) return fail(error, path + ": " + parse_error);
     if (!merge_team_file(team, v, path, fs::path(path).parent_path().string(), error)) return false;
     team.files.push_back(path);
   }
@@ -239,14 +220,10 @@ bool load_team(const std::string& cwd, bool project_ok, TeamConfig& team, std::s
 }
 
 bool team_enabled(std::optional<bool> flag, const TeamConfig& team, bool& on, std::string& error) {
-  if (flag) { on = *flag; return true; }
-  if (const char* e = std::getenv("SERANE_TEAM"); e && *e) {
-    const std::string v = e;
-    if (v != "on" && v != "off") { error = "SERANE_TEAM must be on or off"; return false; }
-    on = v == "on";
-    return true;
-  }
-  on = team.enabled.value_or(false);
+  const char* e = std::getenv("SERANE_TEAM");
+  const std::string v = !flag && e ? e : "";
+  if (!v.empty() && v != "on" && v != "off") return fail(error, "SERANE_TEAM must be on or off");
+  on = v.empty() ? flag.value_or(team.enabled.value_or(false)) : v == "on";
   return true;
 }
 
@@ -273,14 +250,13 @@ bool child_config(const Config& base, const Role& role, const std::string& provi
     // Not $SERANE_MODEL: that is the main session's choice, which may be another provider's model.
     if (chosen.empty()) {
       const Provider* found = find_provider(id);
-      if (!found) { error = "unknown provider " + id; return false; }
+      if (!found) return fail(error, "unknown provider " + id);
       chosen = id == base.provider || found->id == base.provider ? base.model : found->models[0].id;
     }
     if (!set_provider(out, id, chosen, error)) return false;
     if (out.model != base.model || out.provider != base.provider) out.context_window = 0;
   }
-  if (!effort.empty()) out.effort = effort;
-  else if (!role.effort.empty()) out.effort = role.effort;
+  if (const std::string& chosen = effort.empty() ? role.effort : effort; !chosen.empty()) out.effort = chosen;
   out.max_turns = role.max_turns > 0 ? role.max_turns : kDefaultChildTurns;
   out.role = role.name;
   out.team = nullptr;
@@ -294,10 +270,9 @@ bool child_agent(const std::string& id, AcpAgentSpec& out, std::string& error) {
   if (!found) {
     std::string ids;
     for (const AcpAgentSpec& a : agents) ids += (ids.empty() ? "" : ", ") + a.id;
-    error = "unknown agent " + visible(id) + " (choose from " + ids + ")";
-    return false;
+    return fail(error, "unknown agent " + visible(id) + " (choose from " + ids + ")");
   }
-  if (!acp_agent_installed(*found)) { error = found->label + " isn't installed: " + found->install_hint; return false; }
+  if (!acp_agent_installed(*found)) return fail(error, found->label + " isn't installed: " + found->install_hint);
   out = *found;
   return true;
 }
@@ -325,10 +300,7 @@ std::string role_runs_on(const Role& role) {
 
 bool check_team(const TeamConfig& team, const Config& base, std::string& error) {
   for (const Role& r : team.roles)
-    if (!role_ready(r, base, error)) {
-      error = "role " + r.name + " (" + r.source + "): " + error;
-      return false;
-    }
+    if (!role_ready(r, base, error)) return fail(error, "role " + r.name + " (" + r.source + "): " + error);
   return true;
 }
 

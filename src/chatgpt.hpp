@@ -1,6 +1,6 @@
 // "Sign in with ChatGPT": uses the plan's allowance through the OpenAI API, for locally run apps
 // (developers.openai.com/siwc/token-sharing-open-source). It doesn't read or share Codex's own
-// sign-in. ax registers itself as a public client, and keeps the session in ~/.serane/chatgpt.json,
+// sign-in. serane registers itself as a public client, and keeps the session in ~/.serane/chatgpt.json,
 // readable only by the user.
 #pragma once
 

@@ -170,14 +170,13 @@ void run_child(Child& c, Broker& broker, Frontend& parent) {
     if (c.agent) {
       AgentOutcome done = run_agent_task(*c.agent, fe, c.cancel);
       c.stop = done.stop, c.report = done.report, c.failure = done.failure, c.notes = done.notes, c.cost = done.cost;
-      c.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-      return;
+    } else {
+      Agent agent(c.cfg, &fe, nullptr, &c.cancel);
+      c.stop = agent.run_turn(c.brief);
+      c.report = agent.last_reply();
+      c.usage = agent.totals();
+      agent.clear();  // stops anything it left running
     }
-    Agent agent(c.cfg, &fe, nullptr, &c.cancel);
-    c.stop = agent.run_turn(c.brief);
-    c.report = agent.last_reply();
-    c.usage = agent.totals();
-    agent.clear();  // stops anything it left running
   } catch (const std::exception& e) {
     c.stop = "error";
     c.failure = e.what();
@@ -265,30 +264,30 @@ json::Value task_tool_definition(const TeamConfig& team) {
 bool parse_task_request(const json::Value& input, const TeamConfig& team, const std::string& cwd, TaskRequest& out,
                         std::string& error) {
   out = {};
-  const std::string& action = input["action"].as_str();
-  if (action != "run") {
-    error = action == "start" || action == "status" || action == "result" || action == "wait" || action == "cancel"
-                ? "\"" + action + "\" isn't available yet; use \"run\", which waits for the group"
-                : "\"action\" must be \"run\"";
+  const auto fail = [&](std::string why) {
+    error = std::move(why);
     return false;
-  }
+  };
+  const std::string& action = input["action"].as_str();
+  if (action != "run")
+    return fail(action == "start" || action == "status" || action == "result" || action == "wait" || action == "cancel"
+                    ? "\"" + action + "\" isn't available yet; use \"run\", which waits for the group"
+                    : "\"action\" must be \"run\"");
   if (!text_field(input, "title", out.title, 200, false, "", error) ||
       !text_field(input, "contract", out.contract, kMaxPrompt, false, "", error))
     return false;
   const Value& tasks = input["tasks"];
-  if (!tasks.is_array() || tasks.size() == 0 || tasks.size() > kMaxTasks) {
-    error = "\"tasks\" must be an array of 1 to " + std::to_string(kMaxTasks) + " tasks";
-    return false;
-  }
+  if (!tasks.is_array() || tasks.size() == 0 || tasks.size() > kMaxTasks)
+    return fail("\"tasks\" must be an array of 1 to " + std::to_string(kMaxTasks) + " tasks");
   const std::string root = canonical(cwd, cwd);
   for (const Value& t : tasks.items()) {
     TaskSpec spec;
-    if (!t.is_object()) { error = "each task must be an object"; return false; }
+    if (!t.is_object()) return fail("each task must be an object");
     if (!text_field(t, "id", spec.id, 32, true, "a task: ", error)) return false;
-    if (!valid_id(spec.id)) { error = "task id \"" + visible(spec.id) + "\" may only have letters, digits, - and _"; return false; }
+    if (!valid_id(spec.id)) return fail("task id \"" + visible(spec.id) + "\" may only have letters, digits, - and _");
     const std::string where = "task " + spec.id + ": ";
     for (const TaskSpec& other : out.tasks)
-      if (other.id == spec.id) { error = "two tasks are called " + spec.id; return false; }
+      if (other.id == spec.id) return fail("two tasks are called " + spec.id);
     if (!text_field(t, "title", spec.title, 200, false, where, error) || !text_field(t, "role", spec.role, 32, true, where, error) ||
         !text_field(t, "prompt", spec.prompt, kMaxPrompt, true, where, error) ||
         !text_field(t, "provider", spec.provider, 64, false, where, error) ||
@@ -296,38 +295,26 @@ bool parse_task_request(const json::Value& input, const TeamConfig& team, const 
         !text_field(t, "model", spec.model, 128, false, where, error) || !text_field(t, "effort", spec.effort, 16, false, where, error))
       return false;
     const Role* role = team.find(spec.role);
-    if (spec.role == "orchestrator") { error = where + "the orchestrator role is yours; give the task another role"; return false; }
+    if (spec.role == "orchestrator") return fail(where + "the orchestrator role is yours; give the task another role");
     if (!role) {
       std::string names;
       for (const Role& r : team.roles)
         if (r.name != "orchestrator") names += (names.empty() ? "" : ", ") + r.name;
-      error = where + "there is no role " + visible(spec.role) + " (roles: " + names + ")";
-      return false;
+      return fail(where + "there is no role " + visible(spec.role) + " (roles: " + names + ")");
     }
-    if (!spec.agent.empty() && !spec.provider.empty()) {
-      error = where + "give it an agent or a provider, not both";
-      return false;
-    }
-    if (!spec.provider.empty() && !role->agent.empty()) {
-      error = where + "the " + role->name + " role runs on another agent, so it can't take a provider; use another role";
-      return false;
-    }
+    if (!spec.agent.empty() && !spec.provider.empty()) return fail(where + "give it an agent or a provider, not both");
+    if (!spec.provider.empty() && !role->agent.empty())
+      return fail(where + "the " + role->name + " role runs on another agent, so it can't take a provider; use another role");
     if (const Value* files = t.find("files")) {
-      if (!files->is_array()) { error = where + "\"files\" must be an array of paths"; return false; }
-      if (files->size() && !writes(*role)) {
-        error = where + "the " + role->name + " role can't change files, so it can't be given any";
-        return false;
-      }
+      if (!files->is_array()) return fail(where + "\"files\" must be an array of paths");
+      if (files->size() && !writes(*role))
+        return fail(where + "the " + role->name + " role can't change files, so it can't be given any");
       for (const Value& f : files->items()) {
-        if (!f.is_string() || f.as_str().empty() || f.as_str().find('\0') != std::string::npos) {
-          error = where + "each entry of \"files\" must be a path";
-          return false;
-        }
+        if (!f.is_string() || f.as_str().empty() || f.as_str().find('\0') != std::string::npos)
+          return fail(where + "each entry of \"files\" must be a path");
         const std::string path = canonical(f.as_str(), root);
-        if (path.empty() || path == root || !text_path_inside(path, root)) {
-          error = where + visible(f.as_str()) + " isn't inside the working directory";
-          return false;
-        }
+        if (path.empty() || path == root || !text_path_inside(path, root))
+          return fail(where + visible(f.as_str()) + " isn't inside the working directory");
         spec.files.push_back(path);
         spec.shown.push_back(f.as_str());
       }
@@ -335,20 +322,15 @@ bool parse_task_request(const json::Value& input, const TeamConfig& team, const 
     for (const TaskSpec& other : out.tasks)
       for (size_t i = 0; i < other.files.size(); ++i)
         for (size_t j = 0; j < spec.files.size(); ++j)
-          if (text_path_inside(other.files[i], spec.files[j]) || text_path_inside(spec.files[j], other.files[i])) {
-            error = "tasks " + other.id + " and " + spec.id + " would both change " + visible(other.shown[i]) +
-                    (other.files[i] == spec.files[j] ? "" : " / " + visible(spec.shown[j])) +
-                    "; give each file to one task";
-            return false;
-          }
+          if (text_path_inside(other.files[i], spec.files[j]) || text_path_inside(spec.files[j], other.files[i]))
+            return fail("tasks " + other.id + " and " + spec.id + " would both change " + visible(other.shown[i]) +
+                        (other.files[i] == spec.files[j] ? "" : " / " + visible(spec.shown[j])) + "; give each file to one task");
     out.tasks.push_back(std::move(spec));
   }
   return true;
 }
 
-std::string task_agent(const TaskSpec& task, const Role& role) {
-  return !task.agent.empty() ? task.agent : role.agent;
-}
+std::string task_agent(const TaskSpec& task, const Role& role) { return task.agent.empty() ? role.agent : task.agent; }
 
 std::string task_brief(const TaskRequest& request, const TaskSpec& task, const Role& role, bool external) {
   std::string b = "You are a " + role.name + " agent. An orchestrating agent gave you one task; it will review your work. "
@@ -373,8 +355,7 @@ std::string task_brief(const TaskRequest& request, const TaskSpec& task, const R
   else
     b += "Shell commands may only read: no builds, tests that write files, installs or redirects. Other tasks are running "
          "at the same time in other files, so files outside yours may change while you work.\n\n";
-  b +=
-       "Your final message is your report. Say what you did, what you checked and how, and anything unfinished, uncertain "
+  b += "Your final message is your report. Say what you did, what you checked and how, and anything unfinished, uncertain "
        "or needed from outside your files. Keep it short.";
   return b;
 }
@@ -399,23 +380,21 @@ ToolResult run_task_group(const TaskRequest& request, const TeamConfig& team, co
       a.files = t.files;
       a.approvals = orchestrator.approvals;
       c->runs_on = a.agent.label + (a.model.empty() ? "" : " " + a.model);
-      c->label = "task " + t.id + " (" + role.name + ", " + c->runs_on + ")";
       a.hooks = orchestrator.hooks;
       a.role = t.role;
       c->agent = std::move(a);
-      children.push_back(std::move(c));
-      continue;
+    } else {
+      if (!child_config(orchestrator, role, t.provider, t.model, t.effort, c->cfg, error))
+        return {"Not run: task " + t.id + ": " + error, true, Value()};
+      c->runs_on = c->cfg.provider + "/" + c->cfg.model;
+      auto policy = std::make_shared<ToolPolicy>();
+      policy->task = t.id;
+      for (const std::string& tool : role.tools)
+        if (!t.files.empty() || !is_file_write_tool(tool)) policy->tools.insert(tool);
+      policy->files = t.files;
+      c->cfg.policy = policy;
+      c->brief = task_brief(request, t, role);
     }
-    if (!child_config(orchestrator, role, t.provider, t.model, t.effort, c->cfg, error))
-      return {"Not run: task " + t.id + ": " + error, true, Value()};
-    c->runs_on = c->cfg.provider + "/" + c->cfg.model;
-    auto policy = std::make_shared<ToolPolicy>();
-    policy->task = t.id;
-    for (const std::string& tool : role.tools)
-      if (!t.files.empty() || !is_file_write_tool(tool)) policy->tools.insert(tool);
-    policy->files = t.files;
-    c->cfg.policy = policy;
-    c->brief = task_brief(request, t, role);
     c->label = "task " + t.id + " (" + role.name + ", " + c->runs_on + ")";
     children.push_back(std::move(c));
   }

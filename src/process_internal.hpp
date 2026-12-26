@@ -1,4 +1,4 @@
-// What the process tool's source files share (process*.cpp); not for anything else.
+// Shared by process*.cpp only.
 #pragma once
 
 #include "process.hpp"
@@ -45,27 +45,35 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
-// Bytes of new output shown from each end. Whatever the model is shown stays in the conversation and goes
-// with every later request; the rest is in a log file that it can search or read part of.
+// Bytes of new output shown from each end. What the model is shown goes with every later request; the rest is in a log
+// file that it can search or read part of.
 constexpr size_t kHalfResult = 5000;
-constexpr size_t kMaxLog = 16 << 20;        // the start of the output, in N.log
-constexpr size_t kMaxRecent = 1 << 20;      // past that, the end of it, in N-recent.log
-constexpr size_t kMaxKept = 16 << 20;       // a result from keep()
+constexpr size_t kMaxLog = 16 << 20;    // the start of the output, in N.log
+constexpr size_t kMaxRecent = 1 << 20;  // past that, the end of it, in N-recent.log
+constexpr size_t kMaxKept = 16 << 20;   // a result from keep()
 constexpr size_t kMaxKeptFiles = 20;
 constexpr size_t kMaxRunning = 16;
 constexpr size_t kMaxEnded = 20;
-constexpr size_t kMaxTypedLine = 1000;      // macOS drops what doesn't fit in 1024 bytes
+constexpr size_t kMaxTypedLine = 1000;  // macOS drops what doesn't fit in 1024 bytes
 constexpr long kMaxWaitMs = 600000;
 constexpr long kBashWaitMs = 120000;
 constexpr long kTerminalWaitMs = 10000;
-// How long checking on a process waits by default for it to end, or with a terminal, to go quiet. Returning
-// at once only has the model ask again, and every request sends the whole conversation again.
+// A check waits this long by default for the process to end, or with a terminal, to go quiet. Returning at once only has
+// the model ask again, and every request sends the whole conversation.
 constexpr long kCheckWaitMs = 30000;
-constexpr milliseconds kQuiet{1000};        // a terminal program this quiet is probably waiting for input
-constexpr milliseconds kCloseGrace{50};     // output usually closes right after the exit
+constexpr milliseconds kQuiet{1000};     // a terminal program this quiet is probably waiting for input
+constexpr milliseconds kCloseGrace{50};  // output usually closes right after the exit
 constexpr int kStopGraceMs = 2000;
+constexpr size_t kMaxNotable = 2500;  // bytes of notable lines kept from a dropped middle
+constexpr size_t kMaxNotableLines = 40;
+constexpr size_t kMaxNotableLine = 300;  // each is clipped to this
+constexpr size_t kAlignSlack = 500;      // how far a cut may move to land on a line start
 
 inline ToolResult err(std::string msg) { return {std::move(msg), true, Value()}; }
+// A file only we can read, never written through a symlink.
+inline int create_file(const std::string& path, int flag) {
+  return open(path.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | flag, 0600);
+}
 
 size_t unfinished_utf8(const std::string& s);
 std::string fold_repeats(const std::string& text);
@@ -79,17 +87,11 @@ bool get_flag(const Value& in, const char* key, bool& out, ToolResult& e);
 int get_id(const Value& in);
 std::string short_command(const std::string& cmd);
 
-constexpr size_t kMaxNotable = 2500;      // bytes of notable lines kept from a dropped middle
-constexpr size_t kMaxNotableLines = 40;
-constexpr size_t kMaxNotableLine = 300;   // each is clipped to this
-constexpr size_t kAlignSlack = 500;       // how far a cut may move to land on a line start
-
-// Output since the last report: the start and the end of it, and lines from
-// the dropped middle that mention errors or warnings.
+// Output since the last report: its start and end, and the lines of the dropped middle that mention errors or warnings.
 struct Window {
   std::string head, tail;
   size_t dropped = 0;
-  std::string notable;             // kept lines from what was dropped, each ending in \n
+  std::string notable;  // each line ends in \n
   size_t notable_lines = 0, notable_more = 0;
 
   void add(std::string_view s) {
@@ -100,16 +102,15 @@ struct Window {
   }
   void keep_notable(std::string_view gone) {
     for (size_t pos = 0; pos < gone.size();) {
-      size_t end = gone.find('\n', pos);
-      if (end == std::string_view::npos) end = gone.size();
-      std::string_view line = gone.substr(pos, end - pos);
+      const size_t end = std::min(gone.find('\n', pos), gone.size());
+      const std::string_view line = gone.substr(pos, end - pos);
       pos = end + 1;
       if (!notable_line(line)) continue;
       std::string kept(line.substr(0, kMaxNotableLine));
       kept.resize(kept.size() - unfinished_utf8(kept));
       if (kept.size() < line.size()) kept += "…";
       kept += '\n';
-      if (notable.find(kept) != std::string::npos) continue;  // already kept, word for word
+      if (notable.find(kept) != std::string::npos) continue;
       if (notable_lines >= kMaxNotableLines || notable.size() + kept.size() > kMaxNotable) {
         ++notable_more;
         continue;
@@ -121,13 +122,14 @@ struct Window {
   void trim() {
     if (tail.size() <= kHalfResult) return;
     size_t cut = tail.size() - kHalfResult;
-    // Drop whole lines, so the end that is kept starts at a line.
+    // Drop whole lines, so the kept end starts at a line.
     const size_t nl = tail.find('\n', cut);
     if (nl != std::string::npos && nl - cut < kAlignSlack) cut = nl + 1;
     keep_notable(std::string_view(tail).substr(0, cut));
     dropped += cut;
     tail.erase(0, cut);
   }
+  // Unless `all`, an unfinished UTF-8 character stays for next time.
   std::string take(bool all) {
     trim();
     std::string out = fold_repeats(head);
@@ -157,8 +159,6 @@ std::set<Processes*>& all_processes();
 }  // namespace process_detail
 
 using namespace process_detail;
-
-// ---------------------------------------------------------------- one command
 
 // A private folder, made when the first log is needed.
 struct Processes::Logs {
@@ -207,22 +207,22 @@ struct Processes::Proc {
 
   std::mutex mu;  // for everything below
   std::condition_variable cv;
-  int fd = -1;            // its output, or our end of its terminal; closed by the reader
-  bool exited = false;    // the command itself
-  bool ended = false;     // it exited, its output closed, and it was reaped
+  int fd = -1;  // its output, or our end of its terminal; closed by the reader
+  bool exited = false;  // the command itself
+  bool ended = false;   // it exited, its output closed, and it was reaped
   int code = 0;
-  bool background = false;   // the model knows it by number
-  bool told_exit = false;    // the model knows the exit code
-  bool stopped = false;      // by us
-  bool watched = false;      // someone was told of its log; see views()
+  bool background = false;     // the model knows it by number
+  bool told_exit = false;      // the model knows the exit code
+  bool stopped = false;        // by us
+  bool watched = false;        // someone was told of its log; see views()
   size_t total = 0, seen = 0;  // bytes read; of those, how many were reported
   size_t added = 0;            // bytes of text made from them
   Clock::time_point last_output;
   TtyCleaner cleaner;
   Window fresh;
   std::function<void(std::string_view)> live;  // also gets the output, until bash returns
-  std::string last_line;   // the last one that isn't empty
-  bool line_done = false;  // last_line is complete
+  std::string last_line;                       // the last one that isn't empty
+  bool line_done = false;                      // last_line is complete
 
   int log_fd = -1;
   bool log_started = false, log_failed = false;
@@ -236,6 +236,8 @@ struct Processes::Proc {
       if (f >= 0) close(f);
   }
 
+  std::string label() const { return "process " + std::to_string(id) + " (" + short_command(command) + ")"; }
+
   std::string log_path(const char* suffix) const {
     const std::string dir = logs->peek();
     return dir.empty() ? "" : dir + "/" + std::to_string(id) + suffix;
@@ -244,9 +246,8 @@ struct Processes::Proc {
   void start_log() {
     if (log_started) return;
     log_started = true;
-    const std::string dir = logs->get();
-    if (!dir.empty())
-      log_fd = open(log_path(".log").c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    logs->get();
+    log_fd = create_file(log_path(".log"), O_EXCL);
     log_failed = log_fd < 0;
     write_log(fresh.head);
     write_log(fresh.tail);
@@ -277,7 +278,7 @@ struct Processes::Proc {
     if (s.empty()) return;
     added += s.size();
     if (checks) checks->feed(s);
-    // Before anything is dropped from the window.
+    // The log must start before anything is dropped from the window.
     if (!log_started && fresh.head.size() + fresh.tail.size() + s.size() > 2 * kHalfResult) start_log();
     fresh.add(s);
     if (log_started) write_log(s);
@@ -285,21 +286,24 @@ struct Processes::Proc {
     if (end == std::string_view::npos) return;
     const size_t nl = s.find_last_of('\n', end);
     const size_t start = nl == std::string_view::npos ? 0 : nl + 1;
-    const std::string_view piece = s.substr(start, end + 1 - start);
     if (start > 0 || line_done) last_line.clear();
-    last_line.append(piece.substr(piece.size() > 200 ? piece.size() - 200 : 0));
+    last_line.append(s.substr(start, end + 1 - start));
     if (last_line.size() > 200) last_line.erase(0, last_line.size() - 200);
     line_done = s.back() == '\n';
   }
 
-  // For a watcher: what is left of its output, and how it ended. Call with mu held.
+  void flush_line() {
+    std::string rest;
+    cleaner.flush(rest);
+    add(rest);
+  }
+
+  // For a watcher: the rest of its output, and how it ended. Call with mu held.
   void write_end() {
-    if (!log_failed) {
-      std::string rest;
-      cleaner.flush(rest);
-      add(rest);
-    }
-    const int f = open((log_path(".log") + ".end").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (!log_failed) flush_line();
+    const std::string log = log_path(".log");
+    if (log.empty()) return;
+    const int f = create_file(log + ".end", O_TRUNC);
     if (f < 0) return;
     write_fd(f, status());
     close(f);
@@ -312,7 +316,7 @@ struct Processes::Proc {
     if (recent.empty()) return "; full output: " + log_path(".log");
     trim_recent();
     const std::string path = log_path("-recent.log");
-    const int f = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    const int f = create_file(path, O_TRUNC);
     const bool ok = f >= 0 && write_fd(f, recent);
     if (f >= 0) close(f);
     return "; start of the output: " + log_path(".log") + (ok ? ", the most recent: " + path : "") +
@@ -320,8 +324,7 @@ struct Processes::Proc {
   }
 
   std::string status() const {
-    if (stopped && ended) return "stopped";
-    if (ended) return "ended with exit code " + std::to_string(code);
+    if (ended) return stopped ? "stopped" : "ended with exit code " + std::to_string(code);
     if (exited)
       return "the command exited with code " + std::to_string(code) +
              ", but background jobs it started still have its output open";
@@ -330,26 +333,21 @@ struct Processes::Proc {
 
   // New output, if any. Call with mu held.
   std::string take(std::string_view diagnostics = {}) {
-    {
-      std::string rest;
-      cleaner.flush(rest);
-      add(rest);
-    }
+    flush_line();
     const size_t new_bytes = total - seen;
     seen = total;
     std::string output = fresh.take(ended);
-    if (!preview || diagnostics.empty() || diagnostics.size() > 2800 ||
-        !log_started || log_failed || log_size != added || new_bytes <= 2 * kHalfResult)
+    if (!preview || diagnostics.empty() || diagnostics.size() > 2800 || !log_started || log_failed || log_size != added ||
+        new_bytes <= 2 * kHalfResult)
       return output;
     return "[Build output preview. Search the full log below, or use read_file with offset and limit.]\n" +
            std::string(diagnostics);
   }
-  bool quiet(size_t since) const { return total > since && idle(); }
   bool idle() const { return Clock::now() - last_output >= kQuiet; }
+  bool quiet(size_t since) const { return total > since && idle(); }
 
-  // Waits until done() (checked with mu held) or the time is up. Returns false if cancelled.
-  // Handles `calls` meanwhile, if there are any; that doesn't count towards the time, since the
-  // user may have to approve them.
+  // Waits until done() (checked with mu held) or the time is up. Returns false if cancelled. Handles `calls` meanwhile,
+  // without counting that time, since the user may have to approve them.
   template <class F>
   bool wait(milliseconds ms, const std::atomic<bool>* cancel, F done, CallServer* calls = nullptr,
             const CallServer::Handler& handler = {}) {

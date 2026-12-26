@@ -165,44 +165,37 @@ void WakeHub::fire(const std::string& line, const Rule& r) {
 
 void WakeHub::process_output(int id, std::string_view chunk) {
   std::lock_guard<std::mutex> g(mu_);
-  for (auto it = rules_.begin(); it != rules_.end();) {
-    Rule& r = it->second;
-    if (r.kind != Kind::Output || r.process != id) {
-      ++it;
-      continue;
-    }
+  std::erase_if(rules_, [&](auto& entry) {
+    Rule& r = entry.second;
+    if (r.kind != Kind::Output || r.process != id) return false;
     std::string hay = r.tail;
     hay.append(chunk);
-    if (hay.find(r.text) != std::string::npos) {
-      fire("rule " + std::to_string(r.id) + ": process " + std::to_string(id) + " printed \"" + r.text + "\"", r);
-      it = rules_.erase(it);
-      continue;
+    if (hay.find(r.text) == std::string::npos) {
+      r.tail = hay.substr(hay.size() - std::min(hay.size(), r.text.size() - 1));
+      return false;
     }
-    r.tail = hay.substr(hay.size() - std::min(hay.size(), r.text.size() - 1));
-    ++it;
-  }
+    fire("rule " + std::to_string(r.id) + ": process " + std::to_string(id) + " printed \"" + r.text + "\"", r);
+    return true;
+  });
 }
 
 void WakeHub::process_exited(int id, int code, const std::string& command) {
   std::lock_guard<std::mutex> g(mu_);
-  for (auto it = rules_.begin(); it != rules_.end();) {
-    const Rule& r = it->second;
-    if ((r.kind != Kind::Exit && r.kind != Kind::Output) || r.process != id) {
-      ++it;
-      continue;
-    }
-    std::string line = "rule " + std::to_string(r.id) + ": process " + std::to_string(id) + " (`" + command +
+  std::erase_if(rules_, [&](const auto& entry) {
+    const Rule& r = entry.second;
+    if ((r.kind != Kind::Exit && r.kind != Kind::Output) || r.process != id) return false;
+    std::string line = "- rule " + std::to_string(r.id) + ": process " + std::to_string(id) + " (`" + command +
                        "`) ended, exit " + std::to_string(code);
     if (r.kind == Kind::Output) line += ", without printing \"" + r.text + "\"";
-    line += r.note.empty() ? "" : ". Your note: " + r.note;
+    if (!r.note.empty()) line += ". Your note: " + r.note;
     if (idle_) {
-      fired_.push_back("- " + line);
+      fired_.push_back(std::move(line));
       signal();
     } else {
-      fired_while_busy_.push_back({id, "- " + line});
+      fired_while_busy_.push_back({id, std::move(line)});
     }
-    it = rules_.erase(it);
-  }
+    return true;
+  });
 }
 
 void WakeHub::path_touched(const std::string& rel) {
@@ -220,13 +213,17 @@ void WakeHub::path_touched(const std::string& rel) {
   signal();  // the timeout changes
 }
 
+void WakeHub::forget_changes() {
+  touched_.clear();
+  touched_rules_.clear();
+  quiet_due_ = -1;
+}
+
 void WakeHub::set_idle(bool idle, const std::function<bool(int)>& told) {
   std::lock_guard<std::mutex> g(mu_);
   idle_ = idle;
   if (!idle) {  // the user's message or a woken turn takes over: changes so far are its to look at
-    touched_.clear();
-    touched_rules_.clear();
-    quiet_due_ = -1;
+    forget_changes();
     return;
   }
   for (auto& [id, line] : fired_while_busy_) {
@@ -244,19 +241,14 @@ void WakeHub::set_idle(bool idle, const std::function<bool(int)>& told) {
 long WakeHub::timeout_ms() {
   std::lock_guard<std::mutex> g(mu_);
   const int64_t t = now();
-  for (auto it = rules_.begin(); it != rules_.end();) {
-    Rule& r = it->second;
-    if ((r.kind == Kind::After || r.kind == Kind::Every) && r.due <= t) {
-      fire("rule " + std::to_string(r.id) + ": " + (r.kind == Kind::After ? "the time came" : "every " + seconds(r.period)), r);
-      if (r.kind == Kind::Every) {
-        while (r.due <= t) r.due += r.period;  // a missed beat isn't made up
-      } else {
-        it = rules_.erase(it);
-        continue;
-      }
-    }
-    ++it;
-  }
+  std::erase_if(rules_, [&](auto& entry) {
+    Rule& r = entry.second;
+    if ((r.kind != Kind::After && r.kind != Kind::Every) || r.due > t) return false;
+    fire("rule " + std::to_string(r.id) + ": " + (r.kind == Kind::After ? "the time came" : "every " + seconds(r.period)), r);
+    if (r.kind == Kind::After) return true;
+    while (r.due <= t) r.due += r.period;  // a missed beat isn't made up
+    return false;
+  });
   if (quiet_due_ >= 0 && quiet_due_ <= t) {
     std::string paths;
     size_t shown = 0;
@@ -268,9 +260,7 @@ long WakeHub::timeout_ms() {
         fire("rule " + std::to_string(id) + ": files matching " + it->second.text + " changed: " + paths, it->second);
         rules_.erase(it);
       }
-    touched_.clear();
-    touched_rules_.clear();
-    quiet_due_ = -1;
+    forget_changes();
   }
   if (!fired_.empty()) return 0;
   int64_t next = quiet_due_;
@@ -324,9 +314,7 @@ size_t WakeHub::cancel_all() {
   rules_.clear();
   fired_.clear();
   fired_while_busy_.clear();
-  touched_.clear();
-  touched_rules_.clear();
-  quiet_due_ = -1;
+  forget_changes();
   return n;
 }
 

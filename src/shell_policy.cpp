@@ -1,39 +1,20 @@
-// Which shell commands only read, or may run without asking.
 #include "shell_policy.hpp"
 #include "approvals.hpp"
-#include "path_policy.hpp"
-#include "run_process.hpp"
 #include "change_commands.hpp"
 #include "danger.hpp"
+#include "path_policy.hpp"
 #include "read_only_commands.hpp"
+#include "run_process.hpp"
+#include "util.hpp"
 
-#include <fcntl.h>
 #include <glob.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#ifdef __APPLE__
-#include <copyfile.h>
-#else
-#include <sys/xattr.h>
-#endif
-#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
-#include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <map>
-#include <random>
-#include <set>
-#include <vector>
-#include <cstdio>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -175,7 +156,7 @@ bool split_commands(const std::string& cmd, std::vector<std::string>& segments,
   std::vector<std::string> pending;  // files the current segment writes
   bool lone_write = false;           // a redirection without a command, which empties its file
   auto end_segment = [&] {
-    if (cur.find_first_not_of(" \t") != std::string::npos) {
+    if (!blank(cur, " \t")) {
       segments.push_back(cur);
       if (writes) writes->push_back(std::move(pending));
     } else if (!pending.empty()) {
@@ -294,7 +275,7 @@ bool may_show_secrets(const std::string& segment, const std::string& cwd, bool g
   auto sensitive = [&](const std::string& word, bool git) {
     if (word.empty()) return false;
     if (word[0] == '~') {
-      const std::string home = std::getenv("HOME") ? std::getenv("HOME") : "";
+      const std::string home = env_value("HOME");
       if ((word.size() > 1 && word[1] != '/') || home.empty() || home[0] != '/') return true;  // ~user, ~+ or ~-
       if (check(home + word.substr(1), git, home.size())) return true;
       // If it was quoted, it's a file here that is really called "~".
@@ -325,11 +306,10 @@ bool may_show_secrets(const std::string& segment, const std::string& cwd, bool g
 }
 
 bool uses_git(const std::vector<std::string>& segments) {
-  for (const auto& seg : segments) {
-    std::vector<std::string> w = split_words(seg);
-    if (!w.empty() && fs::path(w[0]).filename() == "git") return true;
-  }
-  return false;
+  return std::any_of(segments.begin(), segments.end(), [](const std::string& segment) {
+    const std::vector<std::string> w = split_words(segment);
+    return !w.empty() && fs::path(w[0]).filename() == "git";
+  });
 }
 
 // Repository config keys that cannot make a read-only git command run a program.
@@ -379,13 +359,10 @@ bool git_repo_is_harmless(const std::string& cwd) {
   // git before 2.38 (Ubuntu 22.04 ships 2.34) has no --format: look for the mode that starts each --stage entry.
   r = run_process({"git", "ls-files", "--stage", "-z", "--", ":/"}, cwd, 5000, nullptr, env);
   const std::string later = std::string(1, '\0') + "160000 ";
-  return r.spawn_error.empty() && r.code == 0 && !r.dropped && r.output.rfind("160000 ", 0) != 0 &&
+  return r.spawn_error.empty() && r.code == 0 && !r.dropped && !r.output.starts_with("160000 ") &&
          r.output.find(later) == std::string::npos;
 }
 
-}  // namespace
-
-namespace {
 // Whether every word of a development command that could be a path, including an option's attached
 // value, stays in cwd once the links that exist are followed. Unlike reads, paths that don't exist
 // yet count too: they are what the command makes.
@@ -398,7 +375,7 @@ bool stays_inside(const std::vector<std::string>& w, const std::string& dir, con
     if (word.empty()) return true;
     if (word[0] == '~') return false;
     const fs::path full = fs::weakly_canonical(word[0] == '/' ? fs::path(word) : fs::path(dir) / word, ec);
-    return !ec && std::mismatch(root.begin(), root.end(), full.begin(), full.end()).first == root.end();
+    return !ec && path_inside(full, root);
   };
   for (size_t i = 0; i < w.size(); ++i) {
     const std::string& word = w[i];
@@ -446,17 +423,16 @@ bool safe_assignment(const std::string& word, const std::vector<std::string>& di
   if (exact.count(name)) return false;
   for (const char* prefix : {"LD_", "DYLD_", "GIT_", "BASH_", "NPM_CONFIG_", "npm_config_", "CARGO_", "PYTHON", "PERL",
                              "RUBY", "ZDOTDIR", "BUNDLE_", "GEM_"})
-    if (name.rfind(prefix, 0) == 0) return false;
+    if (name.starts_with(prefix)) return false;
   for (const char* suffix : {"EDITOR", "PAGER", "SHELL", "RUNNER", "WRAPPER", "_COMMAND", "_CMD", "_HOOK"})
-    if (name.size() >= std::strlen(suffix) && name.compare(name.size() - std::strlen(suffix), std::string::npos, suffix) == 0)
-      return false;
+    if (name.ends_with(suffix)) return false;
   if (value.find_first_of(" \t") != std::string::npos) return false;
   if (value.find('/') == std::string::npos) return true;
   std::error_code ec;
   const fs::path r = fs::weakly_canonical(root, ec);
   for (const std::string& dir : dirs) {
     const fs::path full = fs::weakly_canonical(value[0] == '/' ? fs::path(value) : fs::path(dir) / value, ec);
-    if (ec || std::mismatch(r.begin(), r.end(), full.begin(), full.end()).first != r.end()) return false;
+    if (ec || !path_inside(full, r)) return false;
   }
   return true;
 }
@@ -466,9 +442,8 @@ bool safe_assignment(const std::string& word, const std::vector<std::string>& di
 // With `chained`, every part is joined by &&, so what follows a cd only runs once it has happened.
 bool cd_targets(const std::vector<std::string>& w, std::vector<std::string>& dirs, const std::string& root, bool chained) {
   if (w.size() != 2 || w[1].empty() || w[1][0] == '-' || w[1][0] == '~') return false;
-  const char* cdpath = std::getenv("CDPATH");
-  const bool explicit_path = w[1][0] == '/' || w[1].rfind("./", 0) == 0 || w[1].rfind("../", 0) == 0 || w[1] == "..";
-  if (cdpath && *cdpath && !explicit_path) return false;
+  const bool explicit_path = w[1][0] == '/' || w[1].starts_with("./") || w[1].starts_with("../") || w[1] == "..";
+  if (!explicit_path && !env_value("CDPATH").empty()) return false;
   std::error_code ec;
   const fs::path r = fs::canonical(root, ec);
   if (ec) return false;
@@ -476,7 +451,7 @@ bool cd_targets(const std::vector<std::string>& w, std::vector<std::string>& dir
   std::vector<std::string> next = chained ? std::vector<std::string>{} : dirs;
   for (const std::string& dir : dirs) {
     const fs::path to = fs::canonical(w[1][0] == '/' ? fs::path(w[1]) : fs::path(dir) / w[1], ec);
-    if (ec || std::mismatch(r.begin(), r.end(), to.begin(), to.end()).first != r.end()) return false;
+    if (ec || !path_inside(to, r)) return false;
     if (std::find(next.begin(), next.end(), to.string()) == next.end()) next.push_back(to.string());
   }
   if (next.size() > 8) return false;
@@ -584,8 +559,7 @@ EnvList git_safe_env() {
 }
 
 std::string bash_always_key(const std::string& cmd) {
-  if (cmd.find_first_not_of(" \t\r\n") == std::string::npos) return "";
-  if (!dangerous_reason(cmd).empty()) return "";  // asks every time
+  if (blank(cmd) || !dangerous_reason(cmd).empty()) return "";  // dangerous commands ask every time
   // Other programs' arguments can run code (`bash -c`, `npm test --script-shell`,
   // `go test -exec`) or do far more (`rm -rf`), so only the exact command is remembered.
   bool globs = false;

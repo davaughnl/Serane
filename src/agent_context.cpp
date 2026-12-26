@@ -77,7 +77,6 @@ bool Agent::compact() {
     if (cancel_->load() || !send(acc, true, rejected)) return false;
   }
   if (!summarized(acc)) return false;
-  // The summary replaces everything it covered and goes first, exactly as returned.
   context_tokens_ = 0;
   change(0, messages_.size(), {summary_message(acc)});
   forget_context();

@@ -1,19 +1,18 @@
 // Saved conversations: one append-only file of JSON lines each, in ~/.serane/sessions.
 //
-//   session  (line 1) what `ax -r` lists: version, cwd, provider, title, ...
+//   session  (line 1) what `serane -r` lists: version, cwd, provider, title, ...
 //   setup    (line 2) the system prompt and tools, which must be the same after resuming
-//   splice   a change to the history: at `at`, remove `remove` messages and insert `add`. With kind
-//            "prompt" it starts a turn (`attached` names the chats that go with it); with "undo"
-//            it removes the latest one. "message" is one the user sent during a turn, and
-//            "unsent" removes the latest of those
+//   splice   a change to the history: at `at`, remove `remove` messages and insert `add`. Kind "prompt"
+//            starts a turn (`attached` names the chats that go with it), "undo" removes the latest one,
+//            "message" is one the user sent during a turn and "unsent" removes the latest of those
 //   call     a tool call is about to run
 //   result   its result, or why it didn't run
 //   results  the results since the last reply become one message
 //   resume   the conversation was opened again
 //
-// Everything that changes the history is a splice, so loading can't bring back what ax
-// removed. A call without a result may or may not have run, and is never run again by itself.
-// The files can hold anything the model saw, so only the user can read them.
+// Every change to the history is a splice, so loading can't bring back what was removed. A call without
+// a result may or may not have run, and is never run again by itself. The files can hold anything the
+// model saw, so only the user can read them.
 #pragma once
 
 #include <cstdint>
@@ -108,7 +107,8 @@ class SessionLog {
 
  private:
   bool start(std::string& tmp, std::string& error);  // a new file, under a temporary name
-  bool publish(const std::string& tmp, int64_t size, std::string& error);  // gives it its real one
+  // Gives it its real name, if it was written.
+  bool publish(const std::string& tmp, int64_t size, bool written, std::string& error);
   void discard(const std::string& tmp);
   void mark_incomplete();
 

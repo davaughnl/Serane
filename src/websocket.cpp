@@ -119,23 +119,22 @@ bool WebSocket::open(const std::string& url, const std::vector<std::string>& hea
     req += h + "\r\n";
   }
   req += "\r\n";
-  open_ = true;  // so close() frames a close if anything below fails after the upgrade
-  std::string error;
-  bool aborted = false;
-  if (!send_raw(req, error)) {
+  // Nothing after this sends a close frame: the upgrade hasn't happened.
+  const auto give_up = [&](std::string why) {
+    result.error = std::move(why);
     open_ = false;
-    result.error = error;
     close();
     return false;
-  }
+  };
+  open_ = true;
+  std::string error;
+  bool aborted = false;
+  if (!send_raw(req, error)) return give_up(error);
   size_t end;
   while ((end = in_.find("\r\n\r\n")) == std::string::npos) {
     if (in_.size() > kMaxHandshake || !fill(cancel, nullptr, 15000, error, aborted)) {
-      open_ = false;
       result.aborted = aborted;
-      result.error = aborted ? "" : error.empty() ? "invalid WebSocket handshake" : error;
-      close();
-      return false;
+      return give_up(aborted ? "" : error.empty() ? "invalid WebSocket handshake" : error);
     }
   }
   const std::string head = in_.substr(0, end);
@@ -159,13 +158,12 @@ bool WebSocket::open(const std::string& url, const std::vector<std::string>& hea
     result.headers.emplace_back(name, value);
   }
   if (result.status != 101 || lowered(result.header("upgrade")) != "websocket") {
-    open_ = false;
     content_length = std::min(content_length, kMaxHandshake);
     while (in_.size() < content_length && fill(cancel, nullptr, 10000, error, aborted)) {}
     result.error_body = in_.substr(0, content_length ? content_length : in_.size());
-    if (result.status == 101) result.status = 0, result.error = "the server didn't switch to WebSocket";
-    close();
-    return false;
+    if (result.status != 101) return give_up("");
+    result.status = 0;
+    return give_up("the server didn't switch to WebSocket");
   }
   opened_ = std::chrono::steady_clock::now();
   return true;
@@ -270,7 +268,8 @@ bool WebSocket::receive(std::string& message, const std::atomic<bool>& cancel, c
     error = "the connection is closed";
     return false;
   }
-  auto fail = [&] {
+  const auto fail = [&](std::string why) {
+    error = std::move(why);
     open_ = false;
     return false;
   };
@@ -286,21 +285,17 @@ bool WebSocket::receive(std::string& message, const std::atomic<bool>& cancel, c
       header = 2 + (len == 126 ? 2 : len == 127 ? 8 : 0) + ((b1 & 0x80) ? 4 : 0);
       need = header;
       if (in_.size() >= header) {
-        if (len == 126) len = (uint64_t(static_cast<unsigned char>(in_[2])) << 8) | static_cast<unsigned char>(in_[3]);
-        else if (len == 127) {
+        if (const int extended = len == 126 ? 2 : len == 127 ? 8 : 0) {
           len = 0;
-          for (int i = 0; i < 8; ++i) len = (len << 8) | static_cast<unsigned char>(in_[2 + i]);
+          for (int i = 0; i < extended; ++i) len = (len << 8) | static_cast<unsigned char>(in_[2 + i]);
         }
-        if (len > kMaxMessage) {
-          error = "a WebSocket message was too large";
-          return fail();
-        }
+        if (len > kMaxMessage) return fail("a WebSocket message was too large");
         need = header + static_cast<size_t>(len);
         have = in_.size() >= need;
       }
     }
     if (!have) {
-      if (!fill(cancel, cancel_too, quiet_ms, error, aborted)) return fail();
+      if (!fill(cancel, cancel_too, quiet_ms, error, aborted)) return fail(error);
       continue;
     }
     const auto b0 = static_cast<unsigned char>(in_[0]);
@@ -314,29 +309,22 @@ bool WebSocket::receive(std::string& message, const std::atomic<bool>& cancel, c
     in_.erase(0, need);
     switch (opcode) {
       case 0x9:  // ping
-        if (!send_frame(0xA, payload, error)) return fail();
+        if (!send_frame(0xA, payload, error)) return fail(error);
         continue;
       case 0xA:  // pong
         continue;
       case 0x8: {  // close
         std::string ignored;
         send_frame(0x8, payload.substr(0, 2), ignored);
-        error = "the server closed the connection";
-        if (payload.size() > 2) error += ": " + payload.substr(2);
-        return fail();
+        return fail("the server closed the connection" + (payload.size() > 2 ? ": " + payload.substr(2) : std::string()));
       }
       case 0x0:
       case 0x1:
         message += payload;
-        if (message.size() > kMaxMessage) {
-          error = "a WebSocket message was too large";
-          return fail();
-        }
+        if (message.size() > kMaxMessage) return fail("a WebSocket message was too large");
         if (fin) return true;
         continue;
-      default:
-        error = "unexpected WebSocket frame";
-        return fail();
+      default: return fail("unexpected WebSocket frame");
     }
   }
 }

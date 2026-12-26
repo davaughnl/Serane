@@ -13,12 +13,14 @@ constexpr size_t kMaxChecks = 4;  // files per batch
 constexpr long kCheckBudgetMs = 10000;
 constexpr size_t kMaxPendingChecks = 128;
 
+long elapsed_ms(std::chrono::steady_clock::time_point since) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - since).count();
+}
+
 struct ObservationTimer {
   int64_t& elapsed;
   std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-  ~ObservationTimer() {
-    elapsed += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-  }
+  ~ObservationTimer() { elapsed += elapsed_ms(start); }
 };
 
 std::string paths_note(const std::vector<std::string>& paths) {
@@ -43,8 +45,6 @@ NoteKind check_kind(CheckStatus status) {
 }
 
 }  // namespace
-
-// ------------------------------------------------------------ Feedback
 
 Feedback::Feedback(std::string cwd) : cwd_(std::move(cwd)), ledger_(cwd_, bus_), observer_(cwd_, bus_) {
   subscribe();
@@ -145,7 +145,7 @@ void Feedback::add_changes(const std::string& name, NoteSink& notes, const std::
                                              ". You won't be told again while this lasts, so check for changes yourself.");
   const ChangeSet& cs = seen.changes;
   if (cs.empty()) return;
-  std::vector<std::string> items;
+  std::vector<std::string> items;  // at most kMaxListed
   const size_t total = cs.created.size() + cs.modified.size() + cs.deleted.size();
   auto add = [&](const std::vector<std::string>& paths, const char* verb) {
     for (const auto& p : paths) {
@@ -208,9 +208,7 @@ void Feedback::add_checks(NoteSink& notes, const std::atomic<bool>* cancel, cons
   const auto start = std::chrono::steady_clock::now();
   std::string revision;
   size_t bytes = 0;
-  auto spent = [&] {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-  };
+  auto spent = [&] { return elapsed_ms(start); };
   for (auto it = pending_checks_.begin(); it != pending_checks_.end() && batch_checks_ < kMaxChecks;) {
     if (only && !only->contains(it->first)) { ++it; continue; }
     const auto elapsed = batch_check_ms_ + spent();

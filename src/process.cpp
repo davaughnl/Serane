@@ -1,4 +1,4 @@
-// The process tool: commands that keep running after bash returns, with their output and logs.
+// Running commands and reporting on them.
 #include "process_internal.hpp"
 
 namespace ax {
@@ -7,7 +7,7 @@ namespace process_detail {
 
 std::mutex g_all_mu;
 std::set<Processes*>& all_processes() {
-  static auto* all = new std::set<Processes*>;  // never destroyed: the signal thread may still use it
+  static auto* all = new std::set<Processes*>;  // never destroyed, as the signal thread may still use it
   return *all;
 }
 
@@ -18,7 +18,7 @@ void Processes::read_output(std::shared_ptr<Proc> p) {
   std::string buf(65536, '\0'), text;
   const int fd = p->fd, exit_fd = open_exit_fd(p->pid);
   bool eof = false, exited = false;
-  int backoff_ms = 1;  // only used without an exit fd
+  int backoff_ms = 1;  // used without an exit fd
   while (!eof || !exited) {
     pollfd fds[3] = {{eof ? -1 : fd, POLLIN, 0}, {exited ? -1 : exit_fd, POLLIN, 0}, {p->wake[0], POLLIN, 0}};
     const bool timed = !exited && exit_fd < 0;
@@ -26,7 +26,7 @@ void Processes::read_output(std::shared_ptr<Proc> p) {
     if (timed) backoff_ms = std::min(backoff_ms * 2, 50);
     if (fds[2].revents) break;
 
-    // Check for the exit before reading: all it wrote is then ready to read.
+    // Check for the exit before reading, so that all it wrote is ready to read.
     int code = 0;
     const bool now_exited = !exited && (timed || fds[1].revents) && has_exited(p->pid, fds[1].revents & POLLIN, code);
     for (size_t got = 0; !eof && got < (1 << 20);) {
@@ -42,8 +42,6 @@ void Processes::read_output(std::shared_ptr<Proc> p) {
       std::lock_guard<std::mutex> g(p->mu);
       p->total += data.size();
       p->last_output = Clock::now();
-      // Escape sequences and progress redraws (\r) are noise to the model, in a
-      // terminal or not: keep the text and the final state of each line.
       text.clear();
       p->cleaner.feed(data, text);
       p->add(text);
@@ -92,17 +90,11 @@ std::string Processes::keep(const std::string& text, bool counted) {
   const std::string dir = logs_->get();
   if (dir.empty()) return "";
   const std::string path = dir + "/result-" + std::to_string(next_kept_++) + ".txt";
-  const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  const int fd = create_file(path, O_EXCL);
   if (fd < 0) return "";
-  bool ok = true;
-  const size_t size = std::min(text.size(), kMaxKept);
-  for (size_t done = 0; ok && done < size;) {
-    const ssize_t n = write(fd, text.data() + done, size - done);
-    if (n > 0) done += static_cast<size_t>(n);
-    else if (n == 0 || errno != EINTR) ok = false;
-  }
+  bool ok = write_fd(fd, std::string_view(text).substr(0, kMaxKept));
   ok = close(fd) == 0 && ok;
-  if (!ok || size < text.size()) {  // don't say that it has everything
+  if (!ok || text.size() > kMaxKept) {  // don't say that it has everything
     unlink(path.c_str());
     return "";
   }
@@ -141,6 +133,11 @@ std::shared_ptr<Processes::Proc> Processes::find(int id) const {
   return nullptr;
 }
 
+std::vector<std::shared_ptr<Processes::Proc>> Processes::snapshot() const {
+  std::lock_guard<std::mutex> g(mu_);
+  return procs_;
+}
+
 std::vector<Processes::View> Processes::views() {
   std::vector<std::shared_ptr<Proc>> found;
   {
@@ -168,7 +165,7 @@ void Processes::retire(const std::shared_ptr<Proc>& p) {
   {
     std::lock_guard<std::mutex> g(p->mu);
     if (p->background)
-      summary = "process " + std::to_string(p->id) + " (" + short_command(p->command) + "): " + p->status() + p->log_note();
+      summary = p->label() + ": " + p->status() + p->log_note();
     if (p->log_fd >= 0) close(p->log_fd);
     p->log_fd = -1;
     p->log_failed = true;  // nothing more is written
@@ -390,7 +387,7 @@ std::string Processes::news() {
     if (!p->background) continue;
     const bool changed = p->ended || (p->exited && !p->told_exit);
     if (!changed && !announce) continue;
-    out += "\nprocess " + std::to_string(p->id) + " (" + short_command(p->command) + "): " + p->status() + p->log_note();
+    out += "\n" + p->label() + ": " + p->status() + p->log_note();
     if (changed && p->code != 0 && !p->stopped) {  // save a call to find out why
       std::string text = p->take();
       if (text.size() > 1000) {
@@ -415,18 +412,12 @@ void Processes::forget() {
 }
 
 std::vector<std::string> Processes::list() const {
-  std::vector<std::shared_ptr<Proc>> procs;
-  {
-    std::lock_guard<std::mutex> g(mu_);
-    procs = procs_;
-  }
   std::vector<std::string> out;
-  for (const auto& p : procs) {
+  for (const auto& p : snapshot()) {
     std::lock_guard<std::mutex> g(p->mu);
     if (!p->background || p->ended) continue;
     const auto s = std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - p->started).count();
-    out.push_back("process " + std::to_string(p->id) + " (" + short_command(p->command) + "): " + p->status() + ", started " +
-                  (s < 60 ? std::to_string(s) + "s" : std::to_string(s / 60) + "m") + " ago");
+    out.push_back(p->label() + ": " + p->status() + ", started " + (s < 60 ? std::to_string(s) + "s" : std::to_string(s / 60) + "m") + " ago");
   }
   return out;
 }

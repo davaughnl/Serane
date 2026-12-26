@@ -4,6 +4,7 @@
 
 #include "defaults.hpp"
 #include "undo.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -38,9 +39,7 @@ bool Repl::settings_command(const std::string& input) {
   const size_t split = input.find_first_of(" \t");
   const std::string name = input.substr(0, split);
   if (name != "/effort" && name != "/approvals") return false;
-  std::string arg = split == std::string::npos ? "" : input.substr(split + 1);
-  const size_t first = arg.find_first_not_of(" \t");
-  arg = first == std::string::npos ? "" : arg.substr(first, arg.find_last_not_of(" \t") - first + 1);
+  const std::string arg = trimmed(split == std::string::npos ? "" : input.substr(split), " \t");
   Config& cfg = agent_->config();
 
   if (name == "/approvals") {
@@ -67,35 +66,32 @@ bool Repl::settings_command(const std::string& input) {
     return true;
   }
 
-  if (name == "/effort") {
-    static const std::vector<std::string> levels = {"default", "low", "medium", "high", "xhigh", "max"};
-    if (arg.empty()) {
-      if (present_choices) {
-        Choices choices{"Reasoning effort"};
-        choices.subtitle = "How hard the model thinks. Which levels work depends on the model.";
-        static const std::vector<std::string> about = {"the model's own default", "quick answers", "balanced",
-                                                       "careful, the usual choice", "harder problems", "as much as it can"};
-        for (size_t i = 0; i < levels.size(); ++i) {
-          if (levels[i] == cfg.effort) choices.selected = i, choices.current = static_cast<long>(i);
-          choices.items.push_back({levels[i], about[i], "/effort " + levels[i]});
-        }
-        present_choices(std::move(choices));
-        return true;
+  static const std::vector<std::string> levels = {"default", "low", "medium", "high", "xhigh", "max"};
+  static const std::vector<std::string> about = {"the model's own default", "quick answers", "balanced",
+                                                 "careful, the usual choice", "harder problems", "as much as it can"};
+  if (arg.empty()) {
+    if (present_choices) {
+      Choices choices{"Reasoning effort"};
+      choices.subtitle = "How hard the model thinks. Which levels work depends on the model.";
+      for (size_t i = 0; i < levels.size(); ++i) {
+        if (levels[i] == cfg.effort) choices.selected = i, choices.current = static_cast<long>(i);
+        choices.items.push_back({levels[i], about[i], "/effort " + levels[i]});
       }
-      term_.out("reasoning: " + visible(cfg.effort) + "\nlevels: default, low, medium, high, xhigh, max\n"
-                "change with /effort <level>; available levels depend on the model\n");
-    } else if (std::find(levels.begin(), levels.end(), arg) == levels.end()) {
-      warn("use /effort followed by default, low, medium, high, xhigh, or max");
-    } else {
-      cfg.effort = arg;
-      agent_->save_settings();
-      std::string error;
-      if (!save_default(cfg.provider, "effort", arg, error)) warn("could not save default effort: " + error);
-      term_.out("effort set to " + arg + "\n");
+      present_choices(std::move(choices));
+      return true;
     }
-    return true;
+    term_.out("reasoning: " + visible(cfg.effort) + "\nlevels: default, low, medium, high, xhigh, max\n"
+              "change with /effort <level>; available levels depend on the model\n");
+  } else if (std::find(levels.begin(), levels.end(), arg) == levels.end()) {
+    warn("use /effort followed by default, low, medium, high, xhigh, or max");
+  } else {
+    cfg.effort = arg;
+    agent_->save_settings();
+    std::string error;
+    if (!save_default(cfg.provider, "effort", arg, error)) warn("could not save default effort: " + error);
+    term_.out("effort set to " + arg + "\n");
   }
-  return false;
+  return true;
 }
 
 }  // namespace ax

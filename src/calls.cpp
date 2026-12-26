@@ -36,7 +36,6 @@ bool set_flags(int fd, bool nonblocking) {
          fcntl(fd, F_SETFL, nonblocking ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) == 0;
 }
 
-// An address for `path`, or false if it's too long.
 bool socket_address(const std::string& path, sockaddr_un& out) {
   out = {};
   out.sun_family = AF_UNIX;
@@ -74,7 +73,6 @@ bool send_all(int fd, const std::string& data) {
   return true;
 }
 
-// Answers a call and hangs up.
 void answer(int fd, const Value& reply) {
   timeval limit{kSendSeconds, 0};
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
@@ -167,7 +165,6 @@ void CallServer::handle_next(const Handler& handler, const std::atomic<bool>* ca
   else answer(call.fd, reply);
 }
 
-// Reads requests, and leaves them for handle_next().
 void CallServer::run() {
   block_sigint();
   std::vector<Client> clients;

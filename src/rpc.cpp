@@ -29,8 +29,6 @@ extern char** environ;
 
 namespace ax {
 
-// ---------------------------------------------------------------- processes
-
 void block_sigint() {
   sigset_t set;
   sigemptyset(&set);
@@ -58,18 +56,14 @@ std::string which(const std::string& raw) {
   if (cmd.empty()) return "";
   if (cmd.find('/') != std::string::npos) return access(cmd.c_str(), X_OK) == 0 ? cmd : "";
   const char* path = std::getenv("PATH");
-  std::string p = path ? path : "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
-  size_t start = 0;
-  while (start <= p.size()) {
-    size_t end = p.find(':', start);
-    if (end == std::string::npos) end = p.size();
-    std::string dir = p.substr(start, end - start);
-    if (!dir.empty()) {
+  const std::string p = path ? path : "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+  for (size_t start = 0, end = 0; start <= p.size(); start = end + 1) {
+    end = std::min(p.find(':', start), p.size());
+    if (const std::string dir = p.substr(start, end - start); !dir.empty()) {
       std::string full = dir + "/" + cmd;
       struct stat sb {};
       if (stat(full.c_str(), &sb) == 0 && S_ISREG(sb.st_mode) && access(full.c_str(), X_OK) == 0) return full;
     }
-    start = end + 1;
   }
   return "";
 }
@@ -127,10 +121,8 @@ std::vector<std::string> build_env(const EnvList& extra, bool keep_keys) {
     std::string kv = *e;
     if (kv.rfind("SERANE_CALLS=", 0) == 0) continue;  // it was for this process; see calls.hpp
     if (std::find(withheld.begin(), withheld.end(), kv.substr(0, kv.find('='))) != withheld.end()) continue;
-    bool overridden = false;
-    for (const auto& [k, v] : extra)
-      if (kv.compare(0, k.size() + 1, k + "=") == 0) overridden = true;
-    if (!overridden) envs.push_back(kv);
+    if (std::none_of(extra.begin(), extra.end(), [&](const auto& set) { return kv.starts_with(set.first + "="); }))
+      envs.push_back(kv);
   }
   for (const auto& [k, v] : extra) envs.push_back(k + "=" + v);
   return envs;
@@ -193,9 +185,7 @@ pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
   posix_spawnattr_setflags(&attr, flags);
   sigset_t def, none;
   sigemptyset(&def);
-  sigaddset(&def, SIGINT);
-  sigaddset(&def, SIGPIPE);
-  sigaddset(&def, SIGTERM);
+  for (const int sig : {SIGINT, SIGPIPE, SIGTERM}) sigaddset(&def, sig);
   posix_spawnattr_setsigdefault(&attr, &def);
   sigemptyset(&none);
   posix_spawnattr_setsigmask(&attr, &none);  // helper threads block SIGINT; children must not
@@ -219,9 +209,7 @@ pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
   if (pid == 0) {
     if (spec.new_session) setsid();
     else if (spec.new_process_group) setpgid(0, 0);
-    signal(SIGINT, SIG_DFL);
-    signal(SIGPIPE, SIG_DFL);
-    signal(SIGTERM, SIG_DFL);
+    for (const int sig : {SIGINT, SIGPIPE, SIGTERM}) signal(sig, SIG_DFL);
     sigset_t none;
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, nullptr);
@@ -295,6 +283,10 @@ std::shared_ptr<StderrTail> StderrTail::start(int fd, size_t max_lines) {
     block_sigint();
     std::string buf;
     char chunk[4096];
+    const auto keep = [&t](std::string line) {  // with t->mu_ held
+      t->lines_.push_back(std::move(line));
+      if (t->lines_.size() > t->max_) t->lines_.pop_front();
+    };
     for (;;) {
       ssize_t r = read(fd, chunk, sizeof chunk);
       if (r < 0 && errno == EINTR) continue;
@@ -303,16 +295,14 @@ std::shared_ptr<StderrTail> StderrTail::start(int fd, size_t max_lines) {
       size_t nl;
       while ((nl = buf.find('\n')) != std::string::npos) {
         std::lock_guard<std::mutex> g(t->mu_);
-        t->lines_.push_back(buf.substr(0, nl));
-        if (t->lines_.size() > t->max_) t->lines_.pop_front();
+        keep(buf.substr(0, nl));
         buf.erase(0, nl + 1);
       }
     }
     close(fd);
     {
       std::lock_guard<std::mutex> g(t->mu_);
-      if (!buf.empty()) t->lines_.push_back(buf);  // it needn't end its last line
-      if (t->lines_.size() > t->max_) t->lines_.pop_front();
+      if (!buf.empty()) keep(buf);  // the last line needn't end in a newline
       t->ended_ = true;
     }
     t->cv_.notify_all();
@@ -331,8 +321,6 @@ std::string StderrTail::text(size_t last_n, bool gone) const {
   }
   return out;
 }
-
-// ---------------------------------------------------------------- JSON-RPC
 
 struct RpcPeer::State {
   int rfd, wfd;
@@ -473,19 +461,12 @@ RpcPeer::Reply RpcPeer::call(const std::string& method, json::Value params, int 
   auto start = std::chrono::steady_clock::now();
   for (;;) {
     if (wait(id, 50, r)) return r;
-    if (cancel && cancel->load()) {
+    const bool cancelled = cancel && cancel->load();
+    if (cancelled || (timeout_ms >= 0 && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(timeout_ms))) {
       forget(id);
       r = Reply{};
-      r.code = -32800;
-      r.message = "cancelled";
-      r.data = json::Value(id);
-      return r;
-    }
-    if (timeout_ms >= 0 &&
-        std::chrono::steady_clock::now() - start > std::chrono::milliseconds(timeout_ms)) {
-      forget(id);
-      r = Reply{};
-      r.message = "timed out";
+      if (cancelled) r.code = -32800;
+      r.message = cancelled ? "cancelled" : "timed out";
       r.data = json::Value(id);
       return r;
     }

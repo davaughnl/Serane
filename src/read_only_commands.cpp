@@ -1,6 +1,6 @@
-// Programs, and their options, that only read: what runs without asking in every mode.
 #include "read_only_commands.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <map>
@@ -56,10 +56,9 @@ bool read_only_sed(const std::vector<std::string>& w) {
   size_t i = 1;
   while (i < w.size() && (w[i] == "-n" || w[i] == "-E" || w[i] == "-nE" || w[i] == "-En")) ++i;
   if (i < w.size() && (w[i] == "-e" || w[i] == "-ne")) ++i;
-  if (i >= w.size() || !sed_only_prints(w[i])) return false;
-  for (++i; i < w.size(); ++i)  // GNU sed takes options, such as -i, after the files too
-    if (w[i].empty() || w[i][0] == '-') return false;
-  return true;
+  // GNU sed takes options, such as -i, after the files too.
+  return i < w.size() && sed_only_prints(w[i]) &&
+         std::none_of(w.begin() + i + 1, w.end(), [](const std::string& a) { return a.empty() || a[0] == '-'; });
 }
 
 // The options a program may be given without approval. Anything else asks, so
@@ -78,7 +77,8 @@ const SafeOptions* safe_options(const std::string& prog) {
   // diff -l (runs pr), rg --pre/--hostname-bin/-z, fd -x/-X/-l, printf -v.
   static const std::map<std::string, SafeOptions> table = [] {
     std::map<std::string, SafeOptions> t;
-    for (const char* prog : {"ls", "pwd", "echo", "true", "false", "type", "uname", "whoami", "id", "ps", "sw_vers", "sleep"})
+    for (const char* prog : {"ls", "pwd", "echo", "true", "false", "type", "uname", "whoami", "id", "ps", "sw_vers",
+                             "sleep", "free", "uptime", "nproc", "lsblk", "lscpu", "last", "w", "who"})
       t[prog].any = true;
     t["printf"] = {};
     t["hostname"] = {"fs", {}};
@@ -131,7 +131,6 @@ const SafeOptions* safe_options(const std::string& prog) {
                 "--absolute-path", "--full-path", "--fixed-strings", "--ignore-case", "--case-sensitive"}};
     // About the machine. Left out on purpose: ss -K (closes connections), -D and -F, dmesg -c/-C/-D/-E/-n,
     // journalctl --vacuum-*, --rotate, --flush, --sync and --relinquish-var, netstat -r's changes on macOS.
-    for (const char* prog : {"free", "uptime", "nproc", "lsblk", "lscpu", "last", "w", "who"}) t[prog].any = true;
     t["ss"] = {"aehilmnoprstuwx46", {}};
     t["dmesg"] = {"HTkxelPtu", {"--ctime", "--level", "--facility", "--human", "--nopager"}};
     t["journalctl"] = {"abefgknNopqrtuxSUF",
@@ -164,7 +163,7 @@ const SafeOptions* safe_options(const std::string& prog) {
          "--modified", "--deleted", "--stage", "--exclude-standard", "--full-name", "--line-number",
          "--ignore-case", "--word-regexp", "--count", "--files-with-matches", "--extended-regexp",
          "--fixed-strings", "--perl-regexp", "--show-toplevel", "--show-prefix", "--abbrev-ref", "--git-dir",
-         "--is-inside-work-tree", "--verify", "--symbolic-full-name", "--always", "--dirty", "--match", "--name-status",
+         "--is-inside-work-tree", "--verify", "--symbolic-full-name", "--always", "--dirty", "--match",
          "--line-porcelain", "--numbered", "--email", "--list", "--show-current"}};
     return t;
   }();
@@ -175,13 +174,10 @@ const SafeOptions* safe_options(const std::string& prog) {
 bool option_allowed(const SafeOptions& safe, const std::string& word) {
   if (safe.any || word.size() < 2 || word[0] != '-' || word == "--") return true;
   if (safe.words.count(word.substr(0, word.find('=')))) return true;
-  if (word[1] == '-') return false;
-  for (size_t i = 1; i < word.size(); ++i) {
-    unsigned char c = static_cast<unsigned char>(word[i]);
-    if (c >= 0x80) return false;
-    if (std::isalpha(c) && safe.letters.find(static_cast<char>(c)) == std::string::npos) return false;
-  }
-  return true;  // only allowed letters, plus digits and punctuation such as -20, -t: or -f1,2
+  // Otherwise only allowed letters, plus digits and punctuation such as -20, -t: or -f1,2.
+  return word[1] != '-' && std::all_of(word.begin() + 1, word.end(), [&](unsigned char c) {
+    return c < 0x80 && (!std::isalpha(c) || safe.letters.find(static_cast<char>(c)) != std::string::npos);
+  });
 }
 
 }  // namespace
@@ -189,10 +185,10 @@ bool option_allowed(const SafeOptions& safe, const std::string& word) {
 bool read_only_segment(const std::vector<std::string>& w) {
   if (w.empty()) return false;
   std::string prog = w[0];
-  if (size_t slash = prog.rfind('/'); slash != std::string::npos) {
-    std::string dir = prog.substr(0, slash);
-    if (dir != "/bin" && dir != "/usr/bin" && dir != "/sbin" && dir != "/usr/sbin") return false;  // ./ls is the workspace's program, not ls
-    prog = prog.substr(slash + 1);
+  if (const size_t slash = prog.rfind('/'); slash != std::string::npos) {
+    static const std::set<std::string> system_dirs = {"/bin", "/usr/bin", "/sbin", "/usr/sbin"};
+    if (!system_dirs.count(prog.substr(0, slash))) return false;  // ./ls is the workspace's program, not ls
+    prog.erase(0, slash + 1);
   }
   if (prog == "sed") return read_only_sed(w);
   // Changes nothing by itself. can_auto_run() checks where it goes, since later paths depend on it.
@@ -202,23 +198,24 @@ bool read_only_segment(const std::vector<std::string>& w) {
   // Words after "--" are checked too: it may really be the value of an option before it.
   for (size_t i = 1; i < w.size(); ++i) {
     // find's -10k and -7 are values: none of its actions start with a digit.
-    bool find_number = prog == "find" && w[i].size() > 1 && w[i][0] == '-' &&
-                       std::isdigit(static_cast<unsigned char>(w[i][1]));
+    const bool find_number = prog == "find" && w[i].size() > 1 && w[i][0] == '-' &&
+                             std::isdigit(static_cast<unsigned char>(w[i][1]));
     if (!find_number && !option_allowed(*safe, w[i])) return false;
   }
 
   // Programs whose plain arguments can write or change something.
   if (prog == "uniq") {  // a second file is the output, even one named like an option
-    for (size_t i = 1; i < w.size(); ++i)
-      if ((w[i] == "--" || w[i] == "-" || w[i][0] != '-') && i + 1 != w.size()) return false;
+    for (size_t i = 1; i + 1 < w.size(); ++i)
+      if (w[i] == "--" || w[i] == "-" || w[i][0] != '-') return false;
   }
-  if (prog == "hostname" || prog == "date") {  // a plain argument sets the name or the clock
-    for (size_t i = 1; i < w.size(); ++i)
-      if (w[i].empty() || (w[i][0] != '-' && !(prog == "date" && w[i][0] == '+'))) return false;
-  }
+  if (prog == "hostname" || prog == "date")  // a plain argument sets the name or the clock
+    return std::all_of(w.begin() + 1, w.end(), [&](const std::string& a) {
+      return !a.empty() && (a[0] == '-' || (prog == "date" && a[0] == '+'));
+    });
   if (prog == "systemctl" || prog == "docker") {  // the verb comes first, so an option's value is never taken for it
-    static const std::set<std::string> service = {"status", "is-active", "is-enabled", "is-failed", "is-system-running", "list-units",
-                                                  "list-unit-files", "list-timers", "list-sockets", "list-dependencies", "cat"};
+    static const std::set<std::string> service = {"status", "is-active", "is-enabled", "is-failed", "is-system-running",
+                                                  "list-units", "list-unit-files", "list-timers", "list-sockets",
+                                                  "list-dependencies", "cat"};
     static const std::set<std::string> container = {"ps", "logs", "images", "version", "info", "port", "top"};
     if (w.size() == 1) return true;
     if (prog == "systemctl" && (w[1] == "--failed" || w[1] == "--version")) return w.size() == 2;
@@ -226,30 +223,24 @@ bool read_only_segment(const std::vector<std::string>& w) {
   }
   if (prog == "nginx")  // without one of these it starts the server; -c could name any file to load modules from
     return w.size() == 2 && (w[1] == "-t" || w[1] == "-v" || w[1] == "-V" || w[1] == "-tq");
-  if (prog == "git") {
-    size_t i = 1;
-    while (i < w.size() && w[i] == "--no-pager") ++i;
-    if (i >= w.size()) return false;
-    const std::string& sub = w[i];
-    static const std::set<std::string> git_ro = {"status", "diff", "log", "show", "blame", "ls-files", "rev-parse",
-                                                 "describe", "shortlog", "grep", "ls-tree", "cat-file"};
-    if (git_ro.count(sub)) return true;
-    // Listing forms only.
-    auto only = [&](std::initializer_list<const char*> ok) {
-      for (size_t j = i + 1; j < w.size(); ++j) {
-        bool fine = false;
-        for (const char* o : ok) fine = fine || w[j] == o;
-        if (!fine) return false;
-      }
-      return true;
-    };
-    if (sub == "branch") return only({"-a", "-r", "-v", "-vv", "--list", "--show-current", "--all"});
-    if (sub == "remote") return only({"-v"});
-    if (sub == "tag") return only({"-l", "--list"});
-    if (sub == "stash") return i + 2 == w.size() && w[i + 1] == "list";
-    return false;
-  }
-  return true;
+  if (prog != "git") return true;
+
+  size_t i = 1;
+  while (i < w.size() && w[i] == "--no-pager") ++i;
+  if (i >= w.size()) return false;
+  const std::string& sub = w[i];
+  static const std::set<std::string> reading = {"status", "diff", "log", "show", "blame", "ls-files", "rev-parse",
+                                                "describe", "shortlog", "grep", "ls-tree", "cat-file"};
+  if (reading.count(sub)) return true;
+  if (sub == "stash") return i + 2 == w.size() && w[i + 1] == "list";
+  // These only with options that list.
+  static const std::map<std::string, std::set<std::string>> listing = {
+      {"branch", {"-a", "-r", "-v", "-vv", "--list", "--show-current", "--all"}},
+      {"remote", {"-v"}},
+      {"tag", {"-l", "--list"}}};
+  const auto allowed = listing.find(sub);
+  return allowed != listing.end() &&
+         std::all_of(w.begin() + i + 1, w.end(), [&](const std::string& a) { return allowed->second.count(a) > 0; });
 }
 
 }  // namespace ax

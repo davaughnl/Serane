@@ -99,7 +99,6 @@ ToolResult Agent::run_builtin(const std::string& name, const Value& input, bool 
   return res;
 }
 
-// The definition of an on-demand tool.
 ToolResult Agent::describe_tool(const std::string& tool) {
   // In exec-primary mode search, read_file and bash aren't native, so look through the core ones too.
   for (const Value& definitions : {lazy_tool_definitions(), tool_definitions(), Value(web_tool_definitions())})
@@ -108,7 +107,6 @@ ToolResult Agent::describe_tool(const std::string& tool) {
   return {"There is no on-demand tool " + tool + ".", true, Value()};
 }
 
-// Automation (browser, computer) and MCP tools.
 ToolResult Agent::run_external(const std::string& name, const Value& input, const ToolTraits& traits) {
   const bool automation = is_automation(name);
   feedback_.before(name, input, cfg_.feedback, false, traits.may_change, cancel_);

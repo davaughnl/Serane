@@ -1,8 +1,8 @@
 #include "syntax_checks.hpp"
-#include "tools.hpp"
 #include "json.hpp"
 #include "path_policy.hpp"
 #include "run_process.hpp"
+#include "tools.hpp"
 #include "util.hpp"
 
 #include <algorithm>
@@ -37,143 +37,131 @@ std::string clip_note(std::string s, size_t max = 1500) {
   return s;
 }
 
-std::string join(const std::vector<std::string>& v, const char* sep) {
-  std::string s;
-  for (size_t i = 0; i < v.size(); ++i) s += (i ? sep : "") + v[i];
-  return s;
-}
-
-// ------------------------------------------------------------ C / C++ checks
-
-bool is_c_family(const std::string& ext) {
-  static const std::set<std::string> exts = {".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm",
-                                             ".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp"};
-  return exts.count(ext) > 0;
-}
 bool is_header(const std::string& ext) {
-  return ext == ".h" || ext == ".hh" || ext == ".hpp" || ext == ".hxx" || ext == ".h++" || ext == ".inl" ||
-         ext == ".ipp";
+  static const std::set<std::string> headers = {".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp"};
+  return headers.count(ext) > 0;
+}
+bool is_c_family(const std::string& ext) {
+  static const std::set<std::string> sources = {".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm"};
+  return sources.count(ext) > 0 || is_header(ext);
 }
 
+// Splits a compile_commands.json "command" string the way a shell would quote it.
 std::vector<std::string> split_command(const std::string& s) {
   std::vector<std::string> out;
-  std::string cur;
-  bool have = false;
+  std::string word;
+  bool quoted = false;  // so that "" is still a word
   char quote = 0;
+  auto finish = [&] {
+    if (quoted || !word.empty()) out.push_back(std::move(word));
+    word.clear();
+    quoted = false;
+  };
   for (size_t i = 0; i < s.size(); ++i) {
-    char c = s[i];
-    if (quote) {
-      if (c == quote) quote = 0;
-      else if (c == '\\' && quote == '"' && i + 1 < s.size()) cur.push_back(s[++i]);
-      else cur.push_back(c);
-    } else if (c == '\'' || c == '"') {
-      quote = c;
-      have = true;
-    } else if (c == '\\' && i + 1 < s.size()) {
-      cur.push_back(s[++i]);
-      have = true;
-    } else if (c == ' ' || c == '\t' || c == '\n') {
-      if (have || !cur.empty()) out.push_back(std::move(cur)), cur.clear();
-      have = false;
-    } else {
-      cur.push_back(c);
-    }
+    const char c = s[i];
+    const bool escape = c == '\\' && quote != '\'' && i + 1 < s.size();
+    if (quote && c == quote) quote = 0;
+    else if (escape) word += s[++i], quoted = true;
+    else if (quote) word += c;
+    else if (c == '\'' || c == '"') quote = c, quoted = true;
+    else if (c == ' ' || c == '\t' || c == '\n') finish();
+    else word += c;
   }
-  if (have || !cur.empty()) out.push_back(std::move(cur));
+  finish();
   return out;
 }
 
-// compile_commands.json in cwd or a build-looking subdirectory of it.
-std::optional<std::vector<SyntaxChecks::CompileEntry>> load_compile_db(const std::string& cwd,
-    std::map<std::string, FileStamp>& stamps, const std::map<std::string, FileStamp>& previous,
-    bool same_cwd) {
-  std::vector<std::string> candidates = {(fs::path(cwd) / "compile_commands.json").string()};
+// Where compile_commands.json may be: cwd, then its build-looking subdirectories in name order.
+std::vector<std::string> database_paths(const std::string& cwd) {
+  std::vector<std::string> paths = {(fs::path(cwd) / "compile_commands.json").string()};
   std::error_code ec;
-  std::vector<std::string> subdirs;
   for (fs::directory_iterator it(cwd, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
        it.increment(ec)) {
-    std::string n = it->path().filename().string();
-    if (it->is_directory(ec) && (n.rfind("build", 0) == 0 || n.rfind("cmake-build-", 0) == 0 || n == "out"))
-      subdirs.push_back((it->path() / "compile_commands.json").string());
+    const std::string name = it->path().filename().string();
+    if (it->is_directory(ec) && (name.starts_with("build") || name.starts_with("cmake-build-") || name == "out"))
+      paths.push_back((it->path() / "compile_commands.json").string());
   }
-  std::sort(subdirs.begin(), subdirs.end());
-  candidates.insert(candidates.end(), subdirs.begin(), subdirs.end());
-
-  for (const auto& c : candidates) stamps[c] = stamp_of(c);
-  if (same_cwd && stamps == previous) return std::nullopt;
-  for (const auto& c : candidates) {
-    std::string text;
-    if (!fs::exists(c, ec) || sensitive_file(c, cwd) || !read_text(c, text)) continue;
-    json::Value db;
-    if (!json::try_parse(text, db) || !db.is_array()) continue;
-    std::vector<SyntaxChecks::CompileEntry> out;
-    for (size_t i = 0; i < db.size(); ++i) {
-      const json::Value& e = db.at(i);
-      SyntaxChecks::CompileEntry ce;
-      ce.directory = e["directory"].as_str();
-      fs::path f(e["file"].as_str());
-      if (f.is_relative()) f = fs::path(ce.directory) / f;
-      ce.file = f.lexically_normal().string();
-      if (e["arguments"].is_array()) {
-        for (size_t j = 0; j < e["arguments"].size(); ++j) ce.args.push_back(e["arguments"].at(j).as_str());
-      } else {
-        ce.args = split_command(e["command"].as_str());
-      }
-      if (!ce.args.empty()) out.push_back(std::move(ce));
-    }
-    if (!out.empty()) return out;
-  }
-  return std::vector<SyntaxChecks::CompileEntry>{};
+  std::sort(paths.begin() + 1, paths.end());
+  return paths;
 }
 
-// Only extract diagnostics lines; clang/gcc repeat context we don't need.
-std::string summarize_diagnostics(const std::string& out, const std::string& label) {
-  std::vector<std::string> errors;
-  size_t n_errors = 0;
-  std::istringstream ss(out);
-  for (std::string line; std::getline(ss, line);) {
-    if (line.find(": error:") != std::string::npos || line.find(": fatal error:") != std::string::npos) {
-      ++n_errors;
-      if (errors.size() < kMaxCheckErrors) errors.push_back(clip_note(line, 300));
+// The entries of the first database that has any.
+std::vector<SyntaxChecks::CompileEntry> load_database(const std::vector<std::string>& paths, const std::string& cwd) {
+  std::vector<SyntaxChecks::CompileEntry> out;
+  for (const std::string& path : paths) {
+    std::error_code ec;
+    std::string text;
+    json::Value db;
+    if (!fs::exists(path, ec) || sensitive_file(path, cwd) || !read_text(path, text) || !json::try_parse(text, db) ||
+        !db.is_array())
+      continue;
+    for (const json::Value& e : db.items()) {
+      SyntaxChecks::CompileEntry entry;
+      entry.directory = e["directory"].as_str();
+      fs::path file(e["file"].as_str());
+      if (file.is_relative()) file = fs::path(entry.directory) / file;
+      entry.file = file.lexically_normal().string();
+      if (e["arguments"].is_array())
+        for (const json::Value& arg : e["arguments"].items()) entry.args.push_back(arg.as_str());
+      else
+        entry.args = split_command(e["command"].as_str());
+      if (!entry.args.empty()) out.push_back(std::move(entry));
     }
+    if (!out.empty()) break;
   }
-  if (n_errors == 0) return "";
-  std::string s = "[serane check] " + label + ": " + std::to_string(n_errors) + " error" + (n_errors == 1 ? "" : "s");
-  s += "\n" + join(errors, "\n");
-  if (n_errors > errors.size()) s += "\n… " + std::to_string(n_errors - errors.size()) + " more";
+  return out;
+}
+
+// Only the error lines: compilers repeat context the model doesn't need.
+std::string summarize_diagnostics(const std::string& out, const std::string& label) {
+  std::string errors;
+  size_t count = 0;
+  std::istringstream lines(out);
+  for (std::string line; std::getline(lines, line);)
+    if (line.find(": error:") != line.npos || line.find(": fatal error:") != line.npos)
+      if (++count <= kMaxCheckErrors) errors += "\n" + clip_note(line, 300);
+  if (!count) return "";
+  std::string s = "[serane check] " + label + ": " + std::to_string(count) + (count == 1 ? " error" : " errors") + errors;
+  if (count > kMaxCheckErrors) s += "\n… " + std::to_string(count - kMaxCheckErrors) + " more";
   return s;
+}
+
+// The result for a checker that never gave an answer, if it didn't.
+std::optional<CheckResult> no_answer(const ProcResult& r) {
+  if (r.interrupted) return CheckResult{CheckStatus::Cancelled, "[serane check] cancelled"};
+  if (r.timed_out) return CheckResult{CheckStatus::TimedOut, "[serane check] timed out"};
+  if (!r.spawn_error.empty() || r.code == 127)
+    return CheckResult{CheckStatus::Skipped, "[serane check] skipped: checker unavailable"};
+  return std::nullopt;
 }
 
 CheckResult check_c_family(SyntaxChecks& checks, const std::string& path, const std::string& ext, const std::string& cwd,
                            const std::atomic<bool>* cancel, long timeout_ms) {
   const auto& db = checks.compile_database(cwd);
   if (db.empty()) return {CheckStatus::Skipped, "[serane check] skipped: no compile_commands.json entries"};
-  const SyntaxChecks::CompileEntry* entry = nullptr;
-  for (const auto& e : db)
-    if (e.file == path) { entry = &e; break; }
+  auto find = [&](auto matches) {
+    const auto it = std::find_if(db.begin(), db.end(), matches);
+    return it == db.end() ? nullptr : &*it;
+  };
+  const SyntaxChecks::CompileEntry* entry = find([&](const auto& e) { return e.file == path; });
   const bool borrowed = !entry;
-  if (!entry) {  // headers and new files: borrow flags from a neighbour
-    std::string dir = fs::path(path).parent_path().string();
-    for (const auto& e : db)
-      if (fs::path(e.file).parent_path().string() == dir) { entry = &e; break; }
+  if (borrowed) {  // headers and new files take a neighbour's flags
+    const fs::path dir = fs::path(path).parent_path();
+    entry = find([&](const auto& e) { return fs::path(e.file).parent_path().string() == dir.string(); });
     if (!entry) entry = &db.front();
   }
 
   // Never run the compiler path from the database, only a known compiler name from PATH.
   std::string comp = fs::path(entry->args[0]).filename().string();
   static const std::set<std::string> known = {"c++", "g++", "clang++", "cc", "gcc", "clang"};
-  bool borrowed_is_c = lower_extension(entry->file) == ".c";
-  if (!known.count(comp)) comp = borrowed_is_c ? "cc" : "c++";
+  const bool c_entry = lower_extension(entry->file) == ".c";
+  if (!known.count(comp)) comp = c_entry ? "cc" : "c++";
 
   std::vector<std::string> argv = {comp, "-fsyntax-only"};
   std::vector<std::string> flags = safe_compile_flags(entry->args);
   argv.insert(argv.end(), flags.begin(), flags.end());
   argv.push_back("-fdiagnostics-color=never");
-  if (is_header(ext)) {
-    bool c_header = ext == ".h" && borrowed_is_c;
-    argv.push_back("-x");
-    argv.push_back(c_header ? "c-header" : "c++-header");
-  }
+  if (is_header(ext)) argv.insert(argv.end(), {"-x", ext == ".h" && c_entry ? "c-header" : "c++-header"});
   argv.push_back(path);
 
   const std::string caveat =
@@ -181,11 +169,8 @@ CheckResult check_c_family(SyntaxChecks& checks, const std::string& path, const 
                      "; this file has no compile_commands.json entry, so the result may be wrong)"
                : "";
   auto t0 = std::chrono::steady_clock::now();
-  ProcResult r = run_process(argv, entry->directory.empty() ? cwd : entry->directory, timeout_ms, cancel);
-  if (r.interrupted) return {CheckStatus::Cancelled, "[serane check] cancelled"};
-  if (r.timed_out) return {CheckStatus::TimedOut, "[serane check] timed out"};
-  if (!r.spawn_error.empty() || r.code == 127)
-    return {CheckStatus::Skipped, "[serane check] skipped: checker unavailable"};
+  const ProcResult r = run_process(argv, entry->directory.empty() ? cwd : entry->directory, timeout_ms, cancel);
+  if (auto none = no_answer(r)) return *none;
   if (r.code == 0) {
     double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     char buf[64];
@@ -197,12 +182,9 @@ CheckResult check_c_family(SyntaxChecks& checks, const std::string& path, const 
   return {CheckStatus::Failed, summary + caveat};
 }
 
-// ------------------------------------------------------------ other languages
-
 CheckResult check_json(const std::string& path) {
-  std::string text;
+  std::string text, error;
   if (!read_text(path, text)) return {CheckStatus::Skipped, "[serane check] skipped: file cannot be read"};
-  std::string error;
   json::Value v;
   if (json::try_parse(text, v, &error)) return {CheckStatus::Passed, "[serane check] valid JSON"};
   return {CheckStatus::Failed, "[serane check] invalid JSON: " + clip_note(error, 300)};
@@ -213,26 +195,43 @@ struct ToolCheck {
   std::vector<std::string> argv;  // the file path is appended
 };
 
-bool tool_check_for(const std::string& ext, ToolCheck& out) {
+const ToolCheck* tool_check_for(const std::string& ext) {
   static const char* kPy =
       "import ast,sys\n"
       "p=sys.argv[1]\n"
       "try: ast.parse(open(p,'rb').read(),p)\n"
       "except SyntaxError as e:\n"
       "  print(f'{p}:{e.lineno}:{e.offset}: error: {e.msg}'); sys.exit(1)\n";
-  if (ext == ".py" || ext == ".pyi") out = {"python ast", {"python3", "-I", "-c", kPy}};
-  else if (ext == ".sh" || ext == ".bash") out = {"bash -n", {"bash", "-n"}};
-  else if (ext == ".js" || ext == ".mjs" || ext == ".cjs") out = {"node --check", {"node", "--check"}};
-  else if (ext == ".go") out = {"gofmt -e", {"gofmt", "-e", "-l"}};
-  else if (ext == ".rb") out = {"ruby -c", {"ruby", "-c"}};
-  else if (ext == ".php") out = {"php -l", {"php", "-l"}};
-  else return false;
-  return true;
+  static const ToolCheck python{"python ast", {"python3", "-I", "-c", kPy}}, bash{"bash -n", {"bash", "-n"}},
+      node{"node --check", {"node", "--check"}}, gofmt{"gofmt -e", {"gofmt", "-e", "-l"}},
+      ruby{"ruby -c", {"ruby", "-c"}}, php{"php -l", {"php", "-l"}};
+  static const std::map<std::string, const ToolCheck*> by_extension = {
+      {".py", &python}, {".pyi", &python}, {".sh", &bash}, {".bash", &bash}, {".js", &node},
+      {".mjs", &node},  {".cjs", &node},   {".go", &gofmt}, {".rb", &ruby},  {".php", &php}};
+  const auto it = by_extension.find(ext);
+  return it == by_extension.end() ? nullptr : it->second;
+}
+
+CheckResult run_check(SyntaxChecks& checks, const std::string& path, const std::string& cwd,
+                      const std::atomic<bool>* cancel, long timeout_ms) {
+  const std::string ext = lower_extension(path);
+  if (ext == ".json") return check_json(path);
+  if (is_c_family(ext)) return check_c_family(checks, path, ext, cwd, cancel, timeout_ms);
+  const ToolCheck* check = tool_check_for(ext);
+  if (!check)
+    return {CheckStatus::Skipped, "[serane check] skipped: no parse-only checker for " +
+                                      (ext.empty() ? std::string("files without an extension") : ext)};
+  std::vector<std::string> argv = check->argv;
+  const std::string rel = fs::path(path).lexically_relative(cwd).string();
+  argv.push_back(rel.empty() || rel.starts_with("..") ? path : "./" + rel);  // "./": never parsed as an option
+  const ProcResult r = run_process(argv, cwd, timeout_ms, cancel);
+  if (auto none = no_answer(r)) return *none;
+  if (r.code == 0) return {CheckStatus::Passed, std::string("[serane check] syntax ok (") + check->label + ")"};
+  return {CheckStatus::Failed,
+          std::string("[serane check] ") + check->label + " reports a syntax error:\n" + clip_note(r.output)};
 }
 
 }  // namespace
-
-// ------------------------------------------------------------ public helpers
 
 std::vector<std::string> safe_compile_flags(const std::vector<std::string>& args) {
   // Flags followed by a value, kept.
@@ -261,30 +260,11 @@ std::vector<std::string> safe_compile_flags(const std::vector<std::string>& args
         out.push_back(args[i]);
       }
     } else if (exact.count(a) ||
-               std::any_of(std::begin(joined), std::end(joined), [&](const char* p) { return a.rfind(p, 0) == 0; })) {
+               std::any_of(std::begin(joined), std::end(joined), [&](const char* p) { return a.starts_with(p); })) {
       out.push_back(a);
     }
   }
   return out;
-}
-
-static CheckResult run_check(SyntaxChecks& checks, const std::string& abs_path, const std::string& cwd,
-                             const std::atomic<bool>* cancel, long timeout_ms) {
-  std::string ext = lower_extension(abs_path);
-  if (ext == ".json") return check_json(abs_path);
-  if (is_c_family(ext)) return check_c_family(checks, abs_path, ext, cwd, cancel, timeout_ms);
-  ToolCheck tc;
-  if (!tool_check_for(ext, tc)) return {CheckStatus::Skipped, "[serane check] skipped: no parse-only checker for " +
-      (ext.empty() ? std::string("files without an extension") : ext)};
-  std::string rel = fs::path(abs_path).lexically_relative(cwd).string();
-  tc.argv.push_back(rel.empty() || rel.rfind("..", 0) == 0 ? abs_path : "./" + rel);  // "./": never parsed as an option
-  ProcResult r = run_process(tc.argv, cwd, timeout_ms, cancel);
-  if (r.interrupted) return {CheckStatus::Cancelled, "[serane check] cancelled"};
-  if (r.timed_out) return {CheckStatus::TimedOut, "[serane check] timed out"};
-  if (!r.spawn_error.empty() || r.code == 127)
-    return {CheckStatus::Skipped, "[serane check] skipped: checker unavailable"};
-  if (r.code == 0) return {CheckStatus::Passed, std::string("[serane check] syntax ok (") + tc.label + ")"};
-  return {CheckStatus::Failed, std::string("[serane check] ") + tc.label + " reports a syntax error:\n" + clip_note(r.output)};
 }
 
 const char* check_status_name(CheckStatus status) {
@@ -300,14 +280,20 @@ const char* check_status_name(CheckStatus status) {
 }
 
 const std::vector<SyntaxChecks::CompileEntry>& SyntaxChecks::compile_database(const std::string& cwd) {
+  const std::vector<std::string> paths = database_paths(cwd);
   std::map<std::string, FileStamp> stamps;
-  if (auto loaded = load_compile_db(cwd, stamps, database_files_, cwd == cwd_)) entries_ = std::move(*loaded);
+  for (const std::string& path : paths) stamps[path] = stamp_of(path);
+  if (cwd != cwd_ || stamps != database_files_) entries_ = load_database(paths, cwd);
   database_files_ = std::move(stamps);
   cwd_ = cwd;
   return entries_;
 }
 
-void SyntaxChecks::clear() { cwd_.clear(); database_files_.clear(); entries_.clear(); }
+void SyntaxChecks::clear() {
+  cwd_.clear();
+  database_files_.clear();
+  entries_.clear();
+}
 
 CheckResult SyntaxChecks::run(const std::string& path, const std::string& cwd,
                               const std::atomic<bool>* cancel, long timeout_ms) {

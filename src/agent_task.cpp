@@ -5,7 +5,6 @@
 #include <deque>
 #include <filesystem>
 #include <map>
-#include <memory>
 #include <mutex>
 #include <set>
 
@@ -90,9 +89,14 @@ class Runner {
  private:
   AgentOutcome fail(const std::string& why) {
     out_.stop = cancel_.load() ? "cancelled" : "error";
+    describe_failure(why);
+    return std::move(out_);
+  }
+
+  // `why`, and the end of what the agent wrote to stderr.
+  void describe_failure(const std::string& why) {
     out_.failure = why;
     if (const std::string tail = tail_ ? tail_->text(5, peer_ && peer_->closed()) : ""; !tail.empty()) out_.failure += "\n" + visible(tail);
-    return std::move(out_);
   }
 
   std::string explain(const std::string& step, const RpcPeer::Reply& r) const {
@@ -159,18 +163,11 @@ class Runner {
       out_.cost = inbox_->cost;
     }
     if (r.ok) out_.stop = r.result["stopReason"].as_str().empty() ? "end_turn" : r.result["stopReason"].as_str();
-    else if (!cancelled) fail_prompt(r);
+    else if (!cancelled) out_.stop = "error", describe_failure(explain("the agent stopped", r));
     // Some agents end their turn when an action is declined, and call that cancelled. Nobody cancelled the task.
     if (out_.stop == "cancelled" && !cancel_.load()) out_.stop = declined_ ? "denied" : "error";
   }
 
-  void fail_prompt(const RpcPeer::Reply& r) {
-    out_.stop = "error";
-    out_.failure = explain("the agent stopped", r);
-    if (const std::string tail = tail_->text(5, peer_->closed()); !tail.empty()) out_.failure += "\n" + visible(tail);
-  }
-
-  // Shows what it started, and answers what it asked.
   void serve() {
     for (;;) {
       std::vector<std::string> started;
@@ -221,10 +218,11 @@ class Runner {
     if (command.empty() && call["rawInput"].is_object()) input.set("input", call["rawInput"]);
     std::string said;
     const Frontend::Approval a = fe_.approve("", name, input, "in its private copy of the project" + (ask.empty() ? "" : "\n" + ask), said);
-    if (a == Frontend::Approval::AllowAlways && ask.empty()) return answer({"allow_always", "allow_once"});
-    if (a == Frontend::Approval::AllowAlways) return answer({"allow_once"});  // a hook that asks does so each time
-    if (a == Frontend::Approval::Allow) return answer(ask.empty() ? std::initializer_list<const char*>{"allow_once", "allow_always"}
-                                                                 : std::initializer_list<const char*>{"allow_once"});
+    if (a != Frontend::Approval::Deny) {
+      if (!ask.empty()) return answer({"allow_once"});  // a hook that asks does so each time
+      if (a == Frontend::Approval::AllowAlways) return answer({"allow_always", "allow_once"});
+      return answer({"allow_once", "allow_always"});
+    }
     declined_ = true;
     // ACP has no way to tell the agent why, but the orchestrator can act on it.
     note("The user declined: " + one_line(command.empty() ? call["title"].as_str() : command) + (said.empty() ? "" : " — \"" + said + "\""));

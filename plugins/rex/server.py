@@ -75,7 +75,7 @@ class Rex:
         except (ValueError, KeyError, IndexError, TypeError):
             raise Problem("Rex couldn't open a pane: " + printable((r.stderr or r.stdout).strip()[:300]))
 
-    def has(self, id): return self.run("block", "inspect", id, "--json").returncode == 0
+    def has(self, id): return bool(id) and self.run("block", "inspect", id, "--json").returncode == 0
     def focus(self, id): self.run("block", "focus", id)
     def close(self, id): self.run("block", "close", id)
 
@@ -127,10 +127,9 @@ class Panes:
         if not self.rex.usable: raise Problem("panes need the Rex terminal, outside tmux and screen")
 
     def show_process(self, id, cwd, by_user):
-        self.need_rex()
         p = self.process(id)
         pane = self.logs.get(p["log"])
-        if pane and self.rex.has(pane):
+        if self.rex.has(pane):
             if by_user: self.rex.focus(pane)
             return f"process {p['id']} already has a pane"
         title = f"{p['id']}: {printable(p['command'])}"
@@ -142,16 +141,14 @@ class Panes:
         return f"process {p['id']} is in a pane below"
 
     def close_process(self, id):
-        self.need_rex()
         wanted = list(self.logs) if id is None else [self.process(id)["log"]]
-        open = [log for log in wanted if log in self.logs and self.rex.has(self.logs[log])]
+        open = [log for log in wanted if self.rex.has(self.logs.get(log))]
         for log in open: self.rex.close(self.logs[log])
         for log in wanted: self.logs.pop(log, None)
         if not open: raise Problem("no process has a pane" if id is None else f"process {id} has no pane")
         return "closed; the process goes on" if len(open) == 1 else f"closed {len(open)} panes; the processes go on"
 
     def show_diff(self, cwd, by_user):
-        self.need_rex()
         text = diff_text(cwd)
         if not text: return "nothing has changed since the last commit"
         self.folder = self.folder or tempfile.mkdtemp(prefix="serane-rex-")  # only the user can read it
@@ -164,8 +161,7 @@ class Panes:
         return "the diff is in a pane on the right"
 
     def close_diff(self):
-        self.need_rex()
-        if not self.diff or not self.rex.has(self.diff): raise Problem("no diff is open")
+        if not self.rex.has(self.diff): raise Problem("no diff is open")
         self.rex.close(self.diff)
         self.diff = None
         return "closed"
@@ -196,20 +192,22 @@ def number(text):
 
 def command(panes, params):
     cwd, words = params["cwd"], params.get("arguments", "").split()
-    if params["command"] == "diff": return panes.show_diff(cwd, by_user=True)
-    close = words[:1] == ["close"]
-    id = number(" ".join(words[1:] if close else words))
+    diff, close = params["command"] == "diff", words[:1] == ["close"]
+    id = None if diff else number(" ".join(words[close:]))
+    panes.need_rex()
+    if diff: return panes.show_diff(cwd, by_user=True)
     return panes.close_process(id) if close else panes.show_process(id, cwd, by_user=True)
 
 
 def tool(panes, params):
-    args = params.get("arguments") or {}
-    opens, show, id = params["name"] == "open_pane", args.get("show"), args.get("id")
-    if params["name"] not in ("open_pane", "close_pane") or show not in ("process", "diff"): raise Problem("no such tool, or nothing to show")
-    if id is not None and (not isinstance(id, int) or isinstance(id, bool)): raise Problem("id must be a process's number")
+    args, name = params.get("arguments") or {}, params["name"]
+    show, id = args.get("show"), args.get("id")
+    if name not in ("open_pane", "close_pane") or show not in ("process", "diff"): raise Problem("no such tool, or nothing to show")
+    if id is not None and type(id) is not int: raise Problem("id must be a process's number")
+    panes.need_rex()
     cwd = os.environ.get("SERANE_PROJECT_DIR") or os.getcwd()
-    if show == "diff": return panes.show_diff(cwd, by_user=False) if opens else panes.close_diff()
-    return panes.show_process(id, cwd, by_user=False) if opens else panes.close_process(id)
+    if name == "open_pane": return panes.show_diff(cwd, by_user=False) if show == "diff" else panes.show_process(id, cwd, by_user=False)
+    return panes.close_diff() if show == "diff" else panes.close_process(id)
 
 
 def main():

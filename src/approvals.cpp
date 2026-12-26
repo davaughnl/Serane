@@ -9,9 +9,8 @@
 
 #include <algorithm>
 #include <cctype>
-#include <filesystem>
-
 #include <cstdlib>
+#include <filesystem>
 #include <map>
 #include <set>
 
@@ -19,8 +18,6 @@ namespace fs = std::filesystem;
 
 namespace ax {
 
-using json::Array;
-using json::Object;
 using json::Value;
 
 const std::vector<ApprovalModeInfo>& approval_modes() {
@@ -73,10 +70,6 @@ AutoPolicy auto_policy(ApprovalMode mode) {
 
 namespace {
 
-bool ends_with(const std::string& s, const std::string& end) {
-  return s.size() > end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0;
-}
-
 // The first word after the program that isn't an option.
 const std::string* subcommand(const std::vector<std::string>& w) {
   for (size_t i = 1; i < w.size(); ++i)
@@ -92,10 +85,8 @@ bool has_word(const std::vector<std::string>& w, std::initializer_list<const cha
 }
 
 bool script_file(const std::string& word, std::initializer_list<const char*> exts) {
-  if (word.empty() || word[0] == '-') return false;
-  for (const char* e : exts)
-    if (ends_with(word, e)) return true;
-  return false;
+  return !word.empty() && word[0] != '-' &&
+         std::any_of(exts.begin(), exts.end(), [&](std::string_view e) { return word.size() > e.size() && word.ends_with(e); });
 }
 
 }  // namespace
@@ -104,7 +95,7 @@ bool dev_command(const std::vector<std::string>& w) {
   if (w.empty() || w[0].empty()) return false;
   const std::string& prog = w[0];
   // A program in the workspace, such as ./build/tests. Never one found through PATH by a path.
-  if (prog.rfind("./", 0) == 0) return prog.size() > 2 && prog.find("/../") == std::string::npos;
+  if (prog.starts_with("./")) return prog.size() > 2 && prog.find("/../") == std::string::npos;
   if (prog.find('/') != std::string::npos) return false;
 
   // Subcommands that build, check or run the workspace. Not install, publish or anything
@@ -132,14 +123,9 @@ bool dev_command(const std::vector<std::string>& w) {
                                                  "cc", "c++", "gcc", "g++", "clang", "clang++", "rustc", "javac"};
   if (builders.count(prog)) return true;
   if (prog == "cmake") return !has_word(w, {"-E", "-P", "--install"});  // -E and -P run anything; --install writes out
-  if (prog == "mkdir") {
+  if (prog == "mkdir" || prog == "touch") {
     for (size_t i = 1; i < w.size(); ++i)
-      if (!w[i].empty() && w[i][0] == '-' && w[i] != "-p") return false;
-    return w.size() > 1;
-  }
-  if (prog == "touch") {
-    for (size_t i = 1; i < w.size(); ++i)
-      if (!w[i].empty() && w[i][0] == '-') return false;
+      if (!w[i].empty() && w[i][0] == '-' && !(prog == "mkdir" && w[i] == "-p")) return false;
     return w.size() > 1;
   }
   if (prog == "python" || prog == "python3") {
@@ -147,28 +133,30 @@ bool dev_command(const std::vector<std::string>& w) {
     if (w.size() > 2 && w[1] == "-m") return modules.count(w[2]) > 0;
     return w.size() > 1 && script_file(w[1], {".py"});  // not -c: that's code, not the workspace's
   }
-  if (prog == "node") {
-    if (w.size() > 1 && w[1] == "--test") return true;
-    return w.size() > 1 && script_file(w[1], {".js", ".mjs", ".cjs"});
-  }
+  if (prog == "node") return w.size() > 1 && (w[1] == "--test" || script_file(w[1], {".js", ".mjs", ".cjs"}));
   return false;
 }
-
-// ---------------------------------------------------------------- tool calls
 
 namespace {
 
 // The gx app puts all of its tools behind this one, which can do anything from reading a page to running commands.
 bool is_gx_wrapper(const std::string& name) {
-  static const std::string end = "__gx_use_tool";
-  return name.rfind("mcp__", 0) == 0 && name.size() > end.size() &&
-         name.compare(name.size() - end.size(), end.size(), end) == 0;
+  constexpr std::string_view end = "__gx_use_tool";
+  return name.starts_with("mcp__") && name.size() > end.size() && name.ends_with(end);
 }
 
 // The ordinary ways to use a page, which "always" covers together.
 bool browser_control(const std::string& tool) {
   return tool == "browser_open" || tool == "browser_navigate" || tool == "browser_click" || tool == "browser_type" ||
          tool == "browser_press";
+}
+
+// `text` line by line, the first marked with `mark`. `end` past the size keeps a final empty line.
+void add_lines(std::vector<DiffLine>& out, const std::string& text, const char* mark, size_t end) {
+  for (size_t pos = 0, nl = 0; pos < end; pos = nl + 1) {
+    nl = std::min(text.find('\n', pos), text.size());
+    out.push_back({' ', (pos == 0 ? mark : "  ") + text.substr(pos, nl - pos)});
+  }
 }
 
 }  // namespace
@@ -239,7 +227,7 @@ std::string always_key(const std::string& name, const json::Value& input, const 
     const std::string tool = gx_tool(name, input);
     if (tool.empty() || tool == "terminal_write") return "";  // typing is never remembered
     if (browser_control(tool)) return name + ":browser";
-    if (tool.rfind("browser_", 0) == 0 || tool.rfind("desktop_", 0) == 0 || tool == "terminal_read") return name + ":" + tool;
+    if (tool.starts_with("browser_") || tool.starts_with("desktop_") || tool == "terminal_read") return name + ":" + tool;
     return name + "=" + input.dump();  // terminal_run, run_app and the like run commands
   }
   if (name != "bash") return name;
@@ -254,27 +242,21 @@ std::string always_label(const std::string& name, const json::Value& input, cons
   if (is_gx_wrapper(name)) {
     const std::string tool = gx_tool(name, input);
     if (browser_control(tool)) return "opening pages, clicking and typing in the gx browser";
-    return key.rfind(name + "=", 0) == 0 ? "this exact " + tool + " call" : "all " + tool + " calls";
+    return key.starts_with(name + "=") ? "this exact " + tool + " call" : "all " + tool + " calls";
   }
   if (name != "bash") return "all " + name + " calls";
-  return key.rfind("bash:", 0) == 0 ? "`" + key.substr(5) + " …` commands" : "this exact command";
+  return key.starts_with("bash:") ? "`" + key.substr(5) + " …` commands" : "this exact command";
 }
 
 bool always_covers(const std::string& key, const std::string& name, const json::Value& input, const std::string& cwd) {
   return !key.empty() && key == always_key(name, input, cwd);
 }
 
-
 std::vector<DiffLine> approval_details(const std::string& name, const Value& input, const std::string& cwd) {
   std::vector<DiffLine> out;
   if (name == "bash") {
     const std::string& cmd = input["command"].as_str();
-    for (size_t pos = 0; pos <= cmd.size();) {
-      size_t nl = cmd.find('\n', pos);
-      if (nl == std::string::npos) nl = cmd.size();
-      out.push_back({' ', (pos == 0 ? "$ " : "  ") + cmd.substr(pos, nl - pos)});
-      pos = nl + 1;
-    }
+    add_lines(out, cmd, "$ ", cmd.size() + 1);
     if (wants_terminal(input)) out.push_back({'~', "(runs in a terminal; anything typed into it is approved separately)"});
     if (const std::string why = dangerous_reason(cmd); !why.empty())
       out.push_back({'~', "(asks every time: it " + why + ")"});
@@ -282,11 +264,7 @@ std::vector<DiffLine> approval_details(const std::string& name, const Value& inp
   }
   if (name == "process" && input["input"].is_string()) {
     const std::string& text = input["input"].as_str();
-    for (size_t pos = 0; pos < text.size();) {
-      const size_t nl = std::min(text.find('\n', pos), text.size());
-      out.push_back({' ', (pos == 0 ? "> " : "  ") + text.substr(pos, nl - pos)});
-      pos = nl + 1;
-    }
+    add_lines(out, text, "> ", text.size());
     if (!text.empty() && text.back() != '\n' && text.back() != '\r') out.push_back({'~', "(without pressing Enter)"});
     return out;
   }
@@ -315,6 +293,5 @@ std::vector<DiffLine> approval_details(const std::string& name, const Value& inp
   out.insert(out.end(), diff.begin(), diff.end());
   return out;
 }
-
 
 }  // namespace ax

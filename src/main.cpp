@@ -1,28 +1,24 @@
-#include "defaults.hpp"
 #include <curl/curl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <ctime>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
-#include "chatgpt.hpp"
-#include "provider.hpp"
-#include <sys/stat.h>
-
 #include "acp.hpp"
 #include "agent.hpp"
 #include "calls.hpp"
+#include "chatgpt.hpp"
 #include "composer.hpp"
+#include "defaults.hpp"
 #include "doctor.hpp"
 #include "history.hpp"
 #include "login_env.hpp"
@@ -30,6 +26,7 @@
 #include "plugin_cli.hpp"
 #include "plugins.hpp"
 #include "process.hpp"
+#include "provider.hpp"
 #include "relay.hpp"
 #include "relay_tunnel.hpp"
 #include "repl.hpp"
@@ -183,6 +180,33 @@ const char* env(const char* k) {
   return (v && *v) ? v : nullptr;
 }
 
+// A variable with two values: false, having said so, if it is set to something else.
+bool env_choice(const char* name, const std::string& first, const std::string& second, bool& is_first) {
+  const char* v = env(name);
+  if (!v) return true;
+  if (v != first && v != second) {
+    std::fprintf(stderr, "serane: %s must be %s or %s\n", name, first.c_str(), second.c_str());
+    return false;
+  }
+  is_first = v == first;
+  return true;
+}
+
+template <class Number>
+bool positive(const char* flag, const std::string& v, Number& out) {
+  const auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), out);
+  if (err == std::errc() && end == v.data() + v.size() && out >= 1) return true;
+  std::fprintf(stderr, "serane: %s needs a positive number\n", flag);
+  return false;
+}
+
+// For a command that was given a prompt it has no use for.
+int refuse_prompt(const std::string& command, const char* what) {
+  std::fprintf(stderr, "serane: %s doesn't take %s. To send a prompt that starts with it, use: serane -- %s ...\n",
+               command.c_str(), what, command.c_str());
+  return 2;
+}
+
 // MCP servers from the user's config, the project's if the user trusts it, and plugins'.
 std::vector<ax::McpServerConfig> mcp_servers(const std::string& cwd, ax::Term& term, bool may_ask, const ax::PluginSet* plugins) {
   std::vector<std::string> warnings;
@@ -236,6 +260,8 @@ int main(int argc, char** argv) {
   std::optional<bool> websocket_flag;
   std::optional<bool> exec_tools_flag;
 
+  const std::vector<std::string> commands = {"acp",  "agents", "mcp",     "login",        "logout", "models",  "undo",
+                                             "redo", "restore", "undo-cleanup", "team", "plugin", "sessions"};
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto next = [&](const char* flag) -> std::string {
@@ -262,12 +288,7 @@ int main(int argc, char** argv) {
     }
     else if (a == "--fork") what.fork = true;
     else if (a == "--at") {
-      const std::string v = next("--at");
-      auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), what.turns);
-      if (err != std::errc() || end != v.data() + v.size() || what.turns < 1) {
-        std::fprintf(stderr, "serane: --at needs a positive number\n");
-        return 2;
-      }
+      if (!positive("--at", next("--at"), what.turns)) return 2;
       at_set = true;
     }
     else if (a == "--attach") attach_args.push_back(next("--attach"));
@@ -298,20 +319,10 @@ int main(int argc, char** argv) {
       exec_tools_flag = v == "exec";
     }
     else if (a == "--max-wakes") {
-      const std::string v = next("--max-wakes");
-      auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.max_wakes);
-      if (err != std::errc() || end != v.data() + v.size() || cfg.max_wakes < 1) {
-        std::fprintf(stderr, "serane: --max-wakes needs a positive number\n");
-        return 2;
-      }
+      if (!positive("--max-wakes", next("--max-wakes"), cfg.max_wakes)) return 2;
     }
     else if (a == "--max-turns") {
-      const std::string v = next("--max-turns");
-      auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.max_turns);
-      if (err != std::errc() || end != v.data() + v.size() || cfg.max_turns < 1) {
-        std::fprintf(stderr, "serane: --max-turns needs a positive number\n");
-        return 2;
-      }
+      if (!positive("--max-turns", next("--max-turns"), cfg.max_turns)) return 2;
     }
     else if (a == "--no-thinking") cfg.show_thinking = false;
     else if (a == "--no-fallback") cfg.fallbacks = false;
@@ -334,9 +345,7 @@ int main(int argc, char** argv) {
     } else if (!a.empty() && a[0] == '-') {
       std::fprintf(stderr, "serane: unknown option %s (try --help)\n", a.c_str());
       return 2;
-    } else if (prompt.empty() && command.empty() && (a == "acp" || a == "agents" || a == "mcp" || a == "login" || a == "logout" || a == "models" ||
-               a == "undo" || a == "redo" || a == "restore" || a == "undo-cleanup" || a == "team" || a == "plugin" ||
-                                                        a == "sessions")) {
+    } else if (prompt.empty() && command.empty() && std::find(commands.begin(), commands.end(), a) != commands.end()) {
       command = a;
     } else if (command == "plugin") {
       plugin_args.push_back(a);
@@ -351,36 +360,16 @@ int main(int argc, char** argv) {
   }
   std::string first;  // the prompt that a session starts with
   if (stay && agent_id.empty() && command.empty() && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) first.swap(prompt);
-  if (websocket_flag) {
-    cfg.websocket_wanted = *websocket_flag;
-  } else if (const char* v = env("SERANE_WEBSOCKET"); v && *v) {
-    const std::string value = v;
-    if (value != "on" && value != "off") {
-      std::fprintf(stderr, "serane: SERANE_WEBSOCKET must be on or off\n");
-      return 2;
-    }
-    cfg.websocket_wanted = value == "on";
-  }
-
-  if (const char* v = env("SERANE_WEB"); v && *v) {
-    const std::string value = v;
-    if (value != "on" && value != "off") {
-      std::fprintf(stderr, "serane: SERANE_WEB must be on or off\n");
-      return 2;
-    }
-    cfg.web = value == "on";
-  }
+  if (websocket_flag) cfg.websocket_wanted = *websocket_flag;
+  else if (!env_choice("SERANE_WEBSOCKET", "on", "off", cfg.websocket_wanted)) return 2;
+  if (!env_choice("SERANE_WEB", "on", "off", cfg.web)) return 2;
   if (no_web) cfg.web = false;
-
   if (exec_tools_flag) {
     cfg.exec_tools = *exec_tools_flag;
-  } else if (const char* v = env("SERANE_TOOLS"); v && *v) {
-    const std::string value = v;
-    if (value != "core" && value != "exec") {
-      std::fprintf(stderr, "serane: SERANE_TOOLS must be core or exec\n");
-      return 2;
-    }
-    cfg.exec_tools = value == "exec";
+  } else {
+    bool core = !cfg.exec_tools;
+    if (!env_choice("SERANE_TOOLS", "core", "exec", core)) return 2;
+    cfg.exec_tools = !core;
   }
 
   const bool resuming = resume_last || resume_pick || resume_id;
@@ -419,28 +408,21 @@ int main(int argc, char** argv) {
   }
 
   cfg.cwd = std::filesystem::current_path().string();
-  if (const char* v = std::getenv("SERANE_TOOL_PREVIEWS"); v && *v) {
-    const std::string mode = v;
-    if (mode != "on" && mode != "off") {
-      std::fprintf(stderr, "serane: SERANE_TOOL_PREVIEWS must be on or off\n");
-      return 2;
-    }
-    cfg.tool_previews = mode == "on";
-  }
+  if (!env_choice("SERANE_TOOL_PREVIEWS", "on", "off", cfg.tool_previews)) return 2;
   // Token counts of every request, for working out where usage went. SERANE_USAGE_LOG=off turns it off.
-  if (const char* v = std::getenv("SERANE_USAGE_LOG"); v && *v) {
+  if (const char* v = env("SERANE_USAGE_LOG")) {
     if (std::string(v) != "off") cfg.usage_log = v;
   } else if (const std::string home = ax::expand_home("~/.serane"); !home.empty() && home[0] == '/') {
     mkdir(home.c_str(), 0700);
     cfg.usage_log = home + "/usage.jsonl";
   }
   // The flag wins over the variable.
-  if (const char* v = std::getenv("SERANE_COMPACT_AT"); v && *v && !compact_at_set && !cfg.compact_at.parse(v)) {
+  if (const char* v = env("SERANE_COMPACT_AT"); v && !compact_at_set && !cfg.compact_at.parse(v)) {
     std::fprintf(stderr, "serane: SERANE_COMPACT_AT must be a share such as 60%% (1-95%%) or a number of tokens such as 200000\n");
     return 2;
   }
   // The model's context window, for providers that don't say.
-  if (const char* v = std::getenv("SERANE_CONTEXT_WINDOW"); v && *v) {
+  if (const char* v = env("SERANE_CONTEXT_WINDOW")) {
     char* end = nullptr;
     const long long n = std::strtoll(v, &end, 10);
     if (*end || n < 1000) {
@@ -449,36 +431,23 @@ int main(int argc, char** argv) {
     }
     cfg.context_window = n;
   }
-  if (const char* v = std::getenv("SERANE_CACHE_RETENTION"); v && *v) {
-    const std::string r = v;
-    if (r != "short" && r != "long" && r != "none") {
+  if (const char* v = env("SERANE_CACHE_RETENTION")) {
+    cfg.cache_retention = v;
+    if (cfg.cache_retention != "short" && cfg.cache_retention != "long" && cfg.cache_retention != "none") {
       std::fprintf(stderr, "serane: SERANE_CACHE_RETENTION must be short, long or none\n");
       return 2;
     }
-    cfg.cache_retention = r;
   }
-  if (const char* v = std::getenv("SERANE_CACHE_WARMING"); v && *v) {
-    const std::string w = v;
-    if (w != "idle" && w != "off") {
-      std::fprintf(stderr, "serane: SERANE_CACHE_WARMING must be idle or off\n");
-      return 2;
-    }
-    cfg.cache_warming = w == "idle";
-  }
-  if (const char* v = std::getenv("SERANE_FOLD_RESULTS"); v && *v) {
-    const std::string f = v;
-    if (f != "auto" && f != "off") {
-      std::fprintf(stderr, "serane: SERANE_FOLD_RESULTS must be auto or off\n");
-      return 2;
-    }
-    cfg.fold_results = f == "auto";
-  }
+  if (!env_choice("SERANE_CACHE_WARMING", "idle", "off", cfg.cache_warming)) return 2;
+  if (!env_choice("SERANE_FOLD_RESULTS", "auto", "off", cfg.fold_results)) return 2;
   signal(SIGPIPE, SIG_IGN);
   signal(SIGCHLD, SIG_DFL);  // if our parent ignored it, we would never see exit codes
   curl_global_init(CURL_GLOBAL_DEFAULT);
 
-  if (command == "acp") ax::stop_processes_on({SIGTERM, SIGHUP, SIGINT});
-  if (command == "acp") return ax::run_acp_agent(cfg, provider, model);  // stdout is the protocol from here on
+  if (command == "acp") {
+    ax::stop_processes_on({SIGTERM, SIGHUP, SIGINT});
+    return ax::run_acp_agent(cfg, provider, model);  // stdout is the protocol from here on
+  }
 
   // No SA_RESTART: a Ctrl-C must interrupt a blocking read at the prompt.
   struct sigaction sa {};
@@ -522,22 +491,14 @@ int main(int argc, char** argv) {
   }
 
   if (command == "undo" || command == "redo" || command == "restore") {
-    if (prompt.find(' ') != std::string::npos || (command != "restore" && !prompt.empty())) {
-      std::fprintf(stderr, "serane: %s doesn't take that. To send a prompt that starts with it, use: serane -- %s ...\n", command.c_str(),
-                   command.c_str());
-      return 2;
-    }
+    if (prompt.find(' ') != std::string::npos || (command != "restore" && !prompt.empty())) return refuse_prompt(command, "that");
     ax::Undo undo(cfg.cwd);
     std::string note;
     return ax::undo_command(term, undo, command, prompt, cfg.approvals != ax::ApprovalMode::Sudo, note) ? 0 : 1;
   }
 
   if (command == "login" || command == "logout" || command == "models") {
-    if (!prompt.empty()) {
-      std::fprintf(stderr, "serane: %s doesn't take anything else. To send a prompt that starts with it, use: serane -- %s ...\n",
-                   command.c_str(), command.c_str());
-      return 2;
-    }
+    if (!prompt.empty()) return refuse_prompt(command, "anything else");
     if (command != "models") return command == "login" ? ax::chatgpt_login() : ax::chatgpt_logout();
   }
 
@@ -554,9 +515,8 @@ int main(int argc, char** argv) {
 
   if (command == "agents") {
     for (const auto& a : ax::acp_agents()) {
-      std::string found;
-      for (const auto& l : a.launches)
-        if (found.empty() && !ax::which(l[0]).empty()) found = ax::which(l[0]);
+      const auto* launch = ax::acp_launch(a);
+      const std::string found = launch ? ax::which((*launch)[0]) : "";
       term.out(a.id + "  ");
       term.styled(ax::ansi::dim, a.label + "  ");
       if (found.empty()) term.styled(ax::ansi::yellow, "not found — " + a.install_hint + "\n");
@@ -652,7 +612,7 @@ int main(int argc, char** argv) {
     cfg.provider.clear();
     cfg.model.clear();
   }
-  if (!resuming) ax::apply_defaults(cfg, !model.empty() || (env("SERANE_MODEL") && *env("SERANE_MODEL")), effort_set);
+  if (!resuming) ax::apply_defaults(cfg, !model.empty() || env("SERANE_MODEL"), effort_set);
   if (!ax::apply_team(cfg, team, team_flag, term, interactive)) return 1;
 
   ax::stop_processes_on({SIGTERM, SIGHUP});

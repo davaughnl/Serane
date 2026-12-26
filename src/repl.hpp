@@ -1,6 +1,5 @@
-// An interactive session: the agent, switching between saved conversations, and the commands
-// the user can type (/undo, /resume, ...). Every interface uses this, and shows what it prints
-// through Term: the text interface (run_text, below) prints it.
+// An interactive session shared by every interface: the agent, its saved conversations and the slash commands.
+// Output goes through Term.
 #pragma once
 
 #include <chrono>
@@ -37,7 +36,7 @@ struct Open {
 // Opens or forks a saved conversation and sets cfg up for it. Everything else that can fail
 // is checked first, so a fork isn't left behind.
 bool open_session(const Open& what, Config& cfg, std::unique_ptr<SessionLog>& log, SavedSession& saved, std::string& error);
-// Lets the user look at conversations and choose one to continue, in a text terminal. Returns its id, or "" if they didn't.
+// Text-terminal picker, with viewing. Returns the chosen id, or "".
 std::string choose_session(const std::vector<SessionInfo>& sessions, Term& term);
 
 struct CommandInfo {
@@ -83,7 +82,7 @@ class Repl {
   std::string take_message() { return std::exchange(message_, {}); }
   // Before the session starts: its first prompt.
   void set_message(std::string message) { message_ = std::move(message); }
-  // The command that has to come before the first message because no model is chosen: /login, /model, or "" if one is.
+  // /login or /model if one must run before the first message, else "".
   std::string setup_command() const;
   // The models of every connected provider, or null if the user stopped it. Kept for a few minutes.
   const ModelList* models();

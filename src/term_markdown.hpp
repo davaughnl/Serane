@@ -1,6 +1,5 @@
-// Draws a reply's markdown in a terminal as it streams in: headings, bold, code, lists, links, quotes and tables.
-// Text is passed on as soon as it's certain how it looks, so only a line that starts like a table, and a link,
-// wait for their end.
+// Renders streaming markdown for a terminal: headings, bold, code, lists, links, quotes and tables. Text is
+// printed as soon as its look is certain, so only possible table lines and links wait for their end.
 #pragma once
 
 #include <functional>
@@ -28,7 +27,7 @@ class TermMarkdown {
   void table();
   void emit(std::string_view text, const char* extra = "");
 
-  enum class Line { Unknown, Text, Fence, Code, Table };
+  enum class Line { Unknown, Text, Fence, Table };
   Print print_;
   int width_;
   Line kind_ = Line::Unknown;

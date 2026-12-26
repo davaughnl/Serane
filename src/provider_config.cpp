@@ -10,6 +10,7 @@
 
 #include "relay.hpp"
 #include "tools.hpp"
+#include "util.hpp"
 
 namespace ax {
 namespace {
@@ -127,8 +128,7 @@ bool read_headers(Provider& p, const Value& value, const std::string& where, std
   if (!value.is_object()) { error = where + " must be an object"; return false; }
   std::set<std::string> seen;
   for (const auto& [name, header] : value.members()) {
-    std::string lower = name;
-    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string lower = lowered(name);
     if (name.empty() || !std::all_of(name.begin(), name.end(), [](unsigned char c) {
           return std::isalnum(c) || std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
         }) || !seen.insert(lower).second || lower == "authorization" || lower == "x-api-key" ||
@@ -143,11 +143,7 @@ bool read_headers(Provider& p, const Value& value, const std::string& where, std
       return false;
     }
     // Header overrides are case-insensitive, just like HTTP.
-    for (auto it = p.headers.begin(); it != p.headers.end();) {
-      std::string old = it->first;
-      for (char& c : old) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-      if (old == lower) it = p.headers.erase(it); else ++it;
-    }
+    std::erase_if(p.headers, [&](const auto& old) { return lowered(old.first) == lower; });
     p.headers[name] = std::move(val);
   }
   return true;

@@ -47,7 +47,7 @@ std::vector<std::string> cells(const std::string& row) {
       cell += s[i];
     }
   }
-  if (!trimmed_cell(cell).empty()) out.push_back(trimmed_cell(cell));
+  if (cell = trimmed_cell(cell); !cell.empty()) out.push_back(cell);
   return out;
 }
 
@@ -85,16 +85,12 @@ void TermMarkdown::feed(std::string_view text) {
 void TermMarkdown::character(char c) {
   if (c == '\r') return;
   if (c == '\n') return end_line(true);
-  switch (kind_) {
-    case Line::Unknown:
-      line_ += c;
-      start_line();
-      break;
-    case Line::Text: held_ += c; break;
-    case Line::Code: line_ += c; break;
-    case Line::Fence:
-    case Line::Table: line_ += c; break;
+  if (kind_ == Line::Text) {
+    held_ += c;
+    return;
   }
+  line_ += c;
+  if (kind_ == Line::Unknown) start_line();
 }
 
 void TermMarkdown::start_line() {
@@ -159,7 +155,11 @@ void TermMarkdown::inline_text(bool at_end) {
     emit(std::string_view(held_).substr(shown, to - shown));
     if (to > 0) before_ = held_[to - 1];
   };
-  auto keep = [&](size_t from) { held_.erase(0, from); };
+  // What follows `i` decides how it looks, so it stays for later.
+  auto wait = [&] {
+    pass(i);
+    held_.erase(0, i);
+  };
   if (!fence_.empty()) {  // in a code block nothing means anything
     print_(ansi::cyan, held_);
     held_.clear();
@@ -175,7 +175,7 @@ void TermMarkdown::inline_text(bool at_end) {
     } else if (code_) {
       ++i;
     } else if (c == '\\') {
-      if (i + 1 >= held_.size() && !at_end) return pass(i), keep(i);
+      if (i + 1 >= held_.size() && !at_end) return wait();
       if (i + 1 < held_.size() && std::ispunct(static_cast<unsigned char>(held_[i + 1]))) {
         pass(i);
         shown = i + 1;
@@ -184,7 +184,7 @@ void TermMarkdown::inline_text(bool at_end) {
     } else if (c == '*' || c == '_') {
       size_t n = 1;
       while (i + n < held_.size() && held_[i + n] == c) ++n;
-      if (i + n >= held_.size() && !at_end) return pass(i), keep(i);  // what comes next decides
+      if (i + n >= held_.size() && !at_end) return wait();
       const char next = i + n < held_.size() ? held_[i + n] : '\n';
       // As in snake_case and 2 * 3, these are only markers next to a word's edge.
       const bool opens = !space(next) && (c == '*' || !word(prev)), closes = !space(prev) && (c == '*' || !word(next));
@@ -201,7 +201,7 @@ void TermMarkdown::inline_text(bool at_end) {
       const size_t close = held_.find(']', i), end = close == std::string::npos ? close : held_.find(')', close);
       const bool complete = close != std::string::npos && end != std::string::npos && held_[close + 1] == '(';
       const bool may = close == std::string::npos || close + 1 >= held_.size() || held_[close + 1] == '(';
-      if (!complete && may && !at_end && held_.size() - i < kMaxLink) return pass(i), keep(i);
+      if (!complete && may && !at_end && held_.size() - i < kMaxLink) return wait();
       if (!complete) {
         ++i;
         continue;
@@ -209,7 +209,7 @@ void TermMarkdown::inline_text(bool at_end) {
       pass(i);
       const std::string label = held_.substr(i + 1, close - i - 1), url = held_.substr(close + 2, end - close - 2);
       emit(plain(label), ansi::underline);
-      // A link to a file is named after it already.
+      // A file link's label already names it, so only URLs are shown.
       if (url.find("://") != std::string::npos && url != label) emit(" (" + url + ")", ansi::dim);
       i = shown = end + 1;
       before_ = ')';

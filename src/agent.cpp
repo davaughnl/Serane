@@ -39,7 +39,6 @@ std::string today() {
   return date;
 }
 
-// A child agent has only the tools its role allows.
 bool offers_patch(const Config& cfg) { return !cfg.policy || cfg.policy->tools.count("apply_patch"); }
 
 std::string system_prompt(const Config& cfg, const std::string& code) {
@@ -110,7 +109,6 @@ std::string system_prompt(const Config& cfg, const std::string& code) {
 
 namespace agent_detail {
 
-// Whether two JSON values are the same, whatever order their keys are in.
 bool same(const Value& a, const Value& b) {
   if (a.is_object() && b.is_object()) {
     if (a.size() != b.size()) return false;
@@ -380,7 +378,6 @@ void Agent::clear() {
     resumed_ = false;
     resume_note_.clear();
     broken_.clear();
-    tools_ready_ = false;
     code_ = random_code();
     system_ = Value(Array{Value(Object{{"type", "text"}, {"text", system_prompt(cfg_, code_)}})});
   }

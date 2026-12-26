@@ -55,9 +55,7 @@ async function start() {
     return route.continue();
   });
 }
-function summary(t) {
-  return {tab:t.id,origin:t.origin,revision:t.revision};
-}
+const summary = ({id,origin,revision}) => ({tab:id,origin,revision});
 function current(t) {
   check(!t.page.isClosed() && originOf(t.page.url()) === t.origin, 'Page changed origin or closed. Open a new tab.');
 }
@@ -215,6 +213,7 @@ async function run(a) {
   return snapshot(t,0,true);
 }
 
+const send = message => console.log(JSON.stringify({jsonrpc:'2.0',...message}));
 const input = createInterface({input:process.stdin,crlfDelay:Infinity});
 for await(const line of input) {
   let m;
@@ -225,10 +224,10 @@ for await(const line of input) {
     if(m.method==='initialize') result={protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'serane-browser',version:'1'}};
     else if(m.method==='tools/list') result={tools:[tool]};
     else if(m.method==='tools/call' && m.params.name===tool.name) result={content:await run(m.params.arguments)};
-    else { console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'Unsupported method'}})); continue; }
-    console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));
+    else { send({id:m.id,error:{code:-32601,message:'Unsupported method'}}); continue; }
+    send({id:m.id,result});
   } catch(e) {
-    console.log(JSON.stringify({jsonrpc:'2.0',id:m?.id??null,result:{isError:true,content:[text({error:compact(e.message,500)})]}}));
+    send({id:m?.id??null,result:{isError:true,content:[text({error:compact(e.message,500)})]}});
   }
 }
 await browser?.close();

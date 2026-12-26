@@ -16,8 +16,8 @@ size_t unfinished_utf8(const std::string& s) {
   return 0;
 }
 
-// Runs of 3 or more identical lines become the line once and a count, like
-// caveman's repetition folding, when that is shorter. Blank lines are left alone.
+// Three or more identical non-blank lines become the line and a count, when that is shorter (after caveman's repetition
+// folding).
 std::string fold_repeats(const std::string& text) {
   std::string out;
   out.reserve(text.size());
@@ -48,8 +48,6 @@ std::string fold_repeats(const std::string& text) {
 }
 
 }  // namespace process_detail
-
-// ---------------------------------------------------------------- terminal text
 
 void TtyCleaner::feed(std::string_view in, std::string& out) {
   for (const char ch : in) {
