@@ -426,8 +426,8 @@ with `serane acp` and `serane -a` aren't saved.
 
 Declare project build, test and lint commands once in the repository's `AGENTS.md`. serane reads `~/.serane/AGENTS.md`, then
 `AGENTS.md` (or `CLAUDE.md` in a folder without one) from the repository root down to the current folder. Deeper ones load
-when the model first reads or edits a file there (not through bash). Files that lead outside the project or to secrets are
-skipped. `--no-instructions` turns this off.
+when the model first reads or edits a file there, a search has hits in it, or a command names a file in it. Files that lead
+outside the project or to secrets are skipped. `--no-instructions` turns this off.
 
 ### Skills
 

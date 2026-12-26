@@ -179,10 +179,25 @@ void Instructions::load_dirs(const std::string& dir, Loaded& out) {
   }
 }
 
-Instructions::Loaded Instructions::for_tool(const std::string& name, const json::Value& input) {
+Instructions::Loaded Instructions::for_tool(const std::string& name, const json::Value& input, const std::string& output) {
   Loaded out;
   const ToolContext ctx{cwd_, nullptr};
-  if (name == "apply_patch") {  // the instructions for every folder it wrote in
+  if (name == "search") {
+    json::Value found;
+    if (json::try_parse(output, found))
+      for (const json::Value& hit : found["results"].items())
+        if (const std::string& path = hit["path"].as_str(); !path.empty()) load_for(resolve_tool_path(ctx, path), false, out);
+  } else if (name == "bash") {  // any word that is a file here
+    const std::string& command = input["command"].as_str();
+    constexpr const char* kBreaks = " \t\n;|&<>()\"'`=";
+    for (size_t at = 0; (at = command.find_first_not_of(kBreaks, at)) != std::string::npos;) {
+      const size_t end = std::min(command.find_first_of(kBreaks, at), command.size());
+      const std::string path = resolve_tool_path(ctx, command.substr(at, end - at));
+      std::error_code ec;
+      if (fs::is_regular_file(path, ec)) load_for(path, false, out);
+      at = end;
+    }
+  } else if (name == "apply_patch") {  // the instructions for every folder it wrote in
     for (const std::string& path : tool_paths(ctx, name, input)) load_for(path, false, out);
   } else {
     load_for(tool_path(ctx, name, input), saw_all(name, input), out);

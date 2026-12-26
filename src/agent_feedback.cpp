@@ -137,6 +137,7 @@ ToolResult Agent::run_builtin(const std::string& name, const Value& input, bool 
   }
   feedback_.before(name, input, cfg_.feedback, back_to_back, false, cancel_);
   ToolResult res = run();
+  const std::string hits = name == "search" ? res.text : std::string();  // as it was, for the instructions
   ToolResult notes = empty_copy(res);
   feedback_.after(name, input, notes, cancel_, cfg_.feedback, true);
   // Lines the model already has: send only serane's word for that, not the lines as well.
@@ -144,8 +145,9 @@ ToolResult Agent::run_builtin(const std::string& name, const Value& input, bool 
   hide_code(res.text);
   if (const size_t start = notes.text.find_first_not_of('\n'); start != std::string::npos)
     attach_note(res, tagged(kNoteTag, notes.text.substr(start)));
-  if (cfg_.instructions && !res.is_error)
-    if (std::string text = report(instructions_.for_tool(name, input)); !text.empty()) append_note(res, text);
+  // A command that failed still says which files it was about.
+  if (cfg_.instructions && (!res.is_error || name == "bash"))
+    if (std::string text = report(instructions_.for_tool(name, input, hits)); !text.empty()) append_note(res, text);
   return res;
 }
 
