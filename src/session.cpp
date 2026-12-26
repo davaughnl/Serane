@@ -17,9 +17,11 @@
 #include <tuple>
 #include <utility>
 
+#include "file_io.hpp"
 #include "rpc.hpp"
 #include "tags.hpp"
 #include "tools.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -240,10 +242,28 @@ void read_header(const Value& r, SessionInfo& info) {
   info.handoff.turns = static_cast<size_t>(count("handoff_turns"));
 }
 
-std::string header_line(const SavedSession& s) {
-  std::string title = s.title;
+// On one line, and not too long.
+std::string clean_title(std::string title) {
   std::replace_if(title.begin(), title.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20; }, ' ');
   if (title.size() > 200) title = clip_text(title, 200) + "…";
+  return title;
+}
+
+// Where /rename keeps a title.
+std::string title_path(const std::string& id) {
+  std::string error;
+  const std::string dir = sessions_dir(false, error);
+  return dir.empty() ? "" : dir + "/" + id + ".title";
+}
+
+// The title of a renamed conversation replaces the one in its file.
+void take_rename(const std::string& id, std::string& title) {
+  std::string renamed;
+  if (try_read_text(title_path(id), renamed) && !renamed.empty()) title = clean_title(renamed);
+}
+
+std::string header_line(const SavedSession& s) {
+  const std::string title = clean_title(s.title);
   Value header(Object{{"type", "session"}, {"version", kVersion}, {"cwd", s.cwd}, {"provider", s.provider},
                       {"model", s.model}, {"effort", s.effort}, {"title", title}});
   if (!s.handoff.id.empty()) {
@@ -694,6 +714,9 @@ bool SessionLog::fork(const std::string& id, size_t turns, bool ours, SavedSessi
   lines.next(first);
   Value header;
   if (!json::try_parse(first, header)) return fail("cannot open session " + id + ": line 1 is damaged");
+  std::string title = header["title"].as_str();
+  take_rename(id, title);
+  header.set("title", title);  // the copy starts with it, and keeps its own from here
   header.set("forked_from", id);
   header.set("forked_turns", turns);
   Draft draft;
@@ -742,7 +765,9 @@ std::vector<SessionInfo> list_sessions(const std::string& cwd) {
     info.id = id_in_name(e->d_name);
     if (info.id.empty()) continue;
     const Fd fd(::open((dir + "/" + e->d_name).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
-    if (fd && read_info(fd.get(), info) && (cwd.empty() || info.cwd == cwd)) out.push_back(std::move(info));
+    if (!fd || !read_info(fd.get(), info) || (!cwd.empty() && info.cwd != cwd)) continue;
+    take_rename(info.id, info.title);
+    out.push_back(std::move(info));
   }
   closedir(d);
   std::sort(out.begin(), out.end(), [](const SessionInfo& a, const SessionInfo& b) {
@@ -758,7 +783,10 @@ bool find_session(const std::string& id, SessionInfo& info, std::string& error) 
   if (!fd) return false;
   info = {};
   info.id = id;
-  if (read_info(fd.get(), info)) return true;
+  if (read_info(fd.get(), info)) {
+    take_rename(id, info.title);
+    return true;
+  }
   error = "cannot open session " + id + ": line 1 is damaged";
   return false;
 }
@@ -772,9 +800,21 @@ bool read_chat(const std::string& id, Chat& chat, std::string& error) {
   int64_t end = 0;
   const bool ok = read_info(fd.get(), chat.info) && load(fd.get(), kNoLimit, s, &chat, end, problem);
   chat.info.id = id;
+  take_rename(id, chat.info.title);
   chat.info.model = s.model;
   if (!ok) error = "cannot open session " + id + ": " + (problem.empty() ? "line 1 is damaged" : problem);
   return ok;
+}
+
+bool rename_session(const std::string& id, const std::string& title, std::string& error) {
+  SessionInfo info;
+  if (!find_session(id, info, error)) return false;
+  const std::string name = clean_title(trimmed(title));
+  if (name.empty()) {
+    error = "give the new title";
+    return false;
+  }
+  return write_all(title_path(id), name, error);
 }
 
 Array unfinished_results(const SavedSession& s) {

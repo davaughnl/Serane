@@ -219,7 +219,13 @@ class Agent {
   const HandoffSource& handoff() const { return handoff_; }
   // What the model hasn't been told yet, for an agent that replaces this one.
   std::string pending_notes() const;
-  void add_usage(const Usage& u) { totals_ += u; }  // of an agent this one replaces
+  // Takes over the counts of an agent this one replaces.
+  void add_usage(const Agent& old) {
+    totals_ += old.totals_, cost_ += old.cost_;
+    priced_requests_ += old.priced_requests_, unpriced_requests_ += old.unpriced_requests_, plan_requests_ += old.plan_requests_;
+  }
+  // What the requests cost, in words, or "" before there are any.
+  std::string cost_note() const;
   // The end of the model's last reply, to remind the user where they were.
   std::string last_reply() const;
   std::string session_id() const { return log_ ? log_->id() : ""; }  // "" if it isn't being saved
@@ -423,6 +429,7 @@ class Agent {
   int requests_ = 0;                                  // made in all, retries included
   double cost_ = 0;                                   // of the requests whose price is known, in $
   int priced_requests_ = 0, unpriced_requests_ = 0;
+  int plan_requests_ = 0;  // covered by a subscription
   bool wants_summaries() const;  // whether to ask for reasoning summaries (Responses API)
   bool summaries_refused_ = false;
   // Records a request's usage (log file, cache check). `ok` if the reply came in whole.

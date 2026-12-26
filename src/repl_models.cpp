@@ -111,12 +111,12 @@ bool Repl::use_model(const std::string& provider, const std::string& model) {
 }
 
 void Repl::replace_agent(const Config& next, const Handoff* handoff) {
-  const Usage used = agent_->totals();
   const std::string notes = agent_->pending_notes();  // such as what the user has undone since
   const std::vector<Agent::Attachment> attached = agent_->attachments();
   agent_->clear();  // stops its processes and closes its file
-  set_agent(std::make_unique<Agent>(next, fe_, &mcp_, &g_cancel));
-  agent_->add_usage(used);
+  auto next_agent = std::make_unique<Agent>(next, fe_, &mcp_, &g_cancel);
+  next_agent->add_usage(*agent_);
+  set_agent(std::move(next_agent));
   if (handoff) agent_->take_over(*handoff);
   if (!notes.empty()) agent_->add_note(notes);
   for (const auto& a : attached)

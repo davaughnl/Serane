@@ -121,6 +121,9 @@ bool find_session(const std::string& id, SessionInfo& info, std::string& error);
 // Reads one to show it. Another ax may have it open.
 bool read_chat(const std::string& id, Chat& chat, std::string& error);
 
+// Gives a conversation another title, kept beside its file so that one open elsewhere can be renamed too.
+bool rename_session(const std::string& id, const std::string& title, std::string& error);
+
 // The results a saved conversation needs before it can continue: the ones it has, and
 // errors that say what is known about the other calls. Empty if it isn't waiting for any.
 json::Array unfinished_results(const SavedSession& s);

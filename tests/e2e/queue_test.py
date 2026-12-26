@@ -322,7 +322,12 @@ class Ax:
         until(lambda: len(self.api.bodies) >= count, f"request {count}", self.text)
 
     def prompt(self, line):
-        until(lambda: self.at_prompt() and termios.tcgetattr(self.slave)[3] & termios.ICANON, "the prompt", self.text)
+        # The idle prompt reads keys itself, to keep the draft, so it doesn't echo; without that it is a whole line.
+        def ready():
+            flags = termios.tcgetattr(self.slave)[3]
+            return self.at_prompt() and bool(flags & termios.ICANON) == bool(flags & termios.ECHO)
+
+        until(ready, "the prompt", self.text)
         self.type(line + "\n")
 
     def begin(self, shown):

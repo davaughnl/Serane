@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <deque>
 #include <mutex>
@@ -19,7 +20,7 @@ namespace ax {
 // Turns what the terminal sends into edits to a draft. No I/O, so it can be tested alone.
 class DraftEditor {
  public:
-  enum class Key { None, Enter, SendNow, TakeBack, Interrupt, Eof, Suspend };
+  enum class Key { None, Enter, SendNow, TakeBack, Interrupt, Eof, Suspend, Woken };
   // Handles one byte. Keys that only change the draft return None.
   Key feed(char c);
   // Call when nothing followed an Esc, which was then just the Esc key.
@@ -29,6 +30,7 @@ class DraftEditor {
   bool continue_line();
 
   std::string draft;
+  bool eof_key = false;  // Ctrl-D on an empty draft is the end of input
 
  private:
   enum class State { Text, Escape, Csi, Ss3 };
@@ -58,6 +60,8 @@ class MessageQueue {
   std::vector<std::string> take_messages();
   // Those joined into one prompt, or the command at the front. "" if empty.
   std::string take_next();
+  // The queued messages and then the draft, one per line.
+  std::string with(const std::string& draft) const;
   // Puts everything back in front of the draft.
   void return_to(std::string& draft);
 
@@ -92,6 +96,10 @@ class Composer {
   void stopped();
   // Lets the user finish an unfinished draft and returns true, with what read_prompt() would.
   bool finish_draft(std::string& out, ReadResult& result);
+  // Keeps what is typed and not sent in `path`, and starts with what was left there.
+  void keep_in(std::string path);
+  // The idle prompt, read a key at a time so that the draft can be kept. False where the terminal can't.
+  bool prompt(std::string& out, ReadResult& result, const IdleWait* wait);
 
  private:
   bool enter_terminal(bool signals);
@@ -105,7 +113,9 @@ class Composer {
   std::string status() const;
   void lay_out();
   void draw();
+  void draw_inline();
   void suspend();
+  void save();  // the unsent text, if it changed
 
   Term& term_;
   std::mutex mu_;  // the draft and the queue. Taken before the terminal's lock, never after
@@ -117,6 +127,12 @@ class Composer {
   bool open_ = false;
   bool signals_ = true;  // Ctrl-C sends SIGINT, rather than being read as a key
   int rows_ = 0, cols_ = 0;
+  bool boxed_ = true;                // false at the idle prompt
+  bool restored_ = false;            // the draft is from an earlier run: it goes in the idle prompt
+  std::string shown_;                // of the draft, at the idle prompt
+  const IdleWait* wait_ = nullptr;   // what else ends the idle prompt
+  std::string path_, saved_;         // see keep_in()
+  std::chrono::steady_clock::time_point saved_at_;
   int wake_[2] = {-1, -1};  // "a": redraw, "q": stop, "r": resized
   std::thread thread_;
 };

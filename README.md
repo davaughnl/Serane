@@ -371,6 +371,11 @@ can be an answer. With `serane -a`, messages always wait for the turn to end, be
 cancels the turn, so what happens to a running command is up to the agent. Windows smaller than 30x8 and `TERM=dumb` have no
 box, and what you type there waits until serane has finished.
 
+What you have typed and not sent, at the prompt or in the box (queued messages too), survives a crash, a kill or closing the
+terminal: the next serane in the same folder puts it back in the input, and sends nothing until you do. It is kept in
+`~/.serane/drafts`, readable only by you, with private keys removed. `--no-save`, `TERM=dumb`, windows smaller than 30x8 and
+input that isn't a terminal keep no draft. Two serane sessions in one folder share it.
+
 ### Saved conversations
 
 ```
@@ -380,6 +385,8 @@ serane --session <id>       # continue this one
 
 serane sessions             # list this folder's conversations (--all for every folder)
 serane sessions <id>        # show one, with its turns numbered; <id>:2-5 shows only those turns
+serane rename <id> <title>  # give one another title
+serane usage                # tokens and cost per day and model
 
 serane --session <id> --fork --at 3             # continue a copy of its first 3 turns (also with -c and -r)
 serane --attach <id>:2-5 "do the same here"     # give the model part of a past conversation (can be repeated)
@@ -393,6 +400,7 @@ In an interactive session, `<chat>` is an id or a number from the last `/history
 | `/show [<chat>]` | show this conversation or another one |
 | `/resume [<chat>]` | switch to another conversation from this folder |
 | `/fork [<n>]` | switch to a copy of this conversation, or of its first `n` turns |
+| `/rename <title>` | give this conversation another title, shown by `-r` and `/history`. A copy keeps its own |
 | `/handoff [<provider>[:<model>]] [<message>]` | carry on with another provider or model. Alone, it offers the providers that are set up |
 | `/attach <chat>` | attach a past conversation to your next message. `/attach` lists them, `/detach` removes them |
 
@@ -492,6 +500,8 @@ providers' keys are withheld as before.
   callback. `tool_ms` is cumulative execution time including waits, excluding approvals. `parallel_reads` counts reads
   dispatched to workers. `cost_usd` is the request's cost at list prices, for models priced in `src/catalog.cpp` (left out
   for others). `SERANE_USAGE_LOG` names another file, or `off`. ACP clients get the token counts with each prompt's response.
+- `/usage` shows this session's tokens and cost, and `serane usage` the totals per day and model from that log. A price that
+  isn't known is said to be unknown, and requests on a ChatGPT plan aren't priced.
 - Prompt caching follows a catalog of providers and models (`src/catalog.cpp`), since each asks for it differently: Claude
   gets `cache_control`, OpenAI and xAI a cache key, OpenAI's GPT-5.6 and later `prompt_cache_options`, Claude through the
   Vercel gateway `caching: "auto"` with `x-session-affinity`, and OpenCode its session header. `SERANE_CACHE_RETENTION` sets

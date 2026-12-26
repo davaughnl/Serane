@@ -4,6 +4,8 @@ All notable changes to Serane are recorded here, by release version and date.
 
 ## Unreleased
 
+- What is typed and not sent is kept and restored after a crash or restart.
+- `/rename` and `serane rename` set a conversation's title. `/usage` shows cost, and `serane usage` totals it by day and model.
 - `serane ask [--json] "prompt"` runs one prompt for scripts, from the arguments or stdin. `--json` prints one JSON
   object with the reply, tool calls, refused approvals, tokens, cost and error.
 - "Don't ask again" is kept per folder across sessions; `/permissions` lists and removes the rules.

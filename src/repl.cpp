@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "composer.hpp"
+#include "digest.hpp"
 #include "permissions.hpp"
 #include "plugin_cli.hpp"
 #include "plugins.hpp"
@@ -28,13 +29,14 @@ std::vector<CommandInfo>& command_list() {
       {"/history", "saved conversations from this folder (all: from everywhere)"},
       {"/resume", "switch to another conversation"},
       {"/fork", "a copy of this conversation, or of its first n turns"},
+      {"/rename", "give this conversation another title: /rename <title>"},
       {"/handoff", "carry on with another provider: /handoff [provider[:model]] [message]"},
       {"/show", "this conversation, or another one, with turns numbered"},
       {"/attach", "give the model a past conversation with your next message"},
       {"/detach", "take back what /attach added"},
       {"/compact", "summarize the conversation now"},
       {"/clear", "start a new conversation"},
-      {"/usage", "tokens used in this session"},
+      {"/usage", "tokens used and cost in this session"},
       {"/model", "switch models, of any connected provider: /model [number, id or provider:id]"},
       {"/login", "connect a provider: sign in or add its API key"},
       {"/logout", "disconnect a provider"},
@@ -107,7 +109,7 @@ void stop_process(Term& term, Processes& processes, const std::string& input) {
   list_processes(term, processes);
 }
 
-void print_usage(Term& term, const Usage& u, int64_t context) {
+void print_usage(Term& term, const Usage& u, int64_t context, const std::string& cost) {
   const std::pair<const char*, int64_t> counts[] = {{"input ", u.input},
                                                     {" · cache read ", u.cache_read},
                                                     {" · cache write ", u.cache_write},
@@ -115,7 +117,7 @@ void print_usage(Term& term, const Usage& u, int64_t context) {
                                                     {" · context ", context}};
   std::string line;
   for (const auto& [name, count] : counts) line += name + fmt_tokens(count);
-  term.out(line + "\n");
+  term.out(line + (cost.empty() ? "" : " · cost " + cost) + "\n");
 }
 
 // Sends what was typed, or woke the agent, to the model, with messages typed meanwhile held by the composer.
@@ -162,7 +164,7 @@ ReadResult next_input(Repl& repl, Composer& composer, WakeHub* hub, std::string&
     }
     term.styled(ansi::bold, "›");
     term.out(" ");
-    r = read_prompt(input, term, hub ? &idle : nullptr);
+    if (!composer.prompt(input, r, hub ? &idle : nullptr)) r = read_prompt(input, term, hub ? &idle : nullptr);
   }
   return r;
 }
@@ -264,6 +266,7 @@ bool open_session(const Open& what, Config& cfg, std::unique_ptr<SessionLog>& lo
   if (!set_provider(cfg, info.provider, what.model.empty() ? info.model : what.model, error)) return false;
   log = std::make_unique<SessionLog>();
   if (what.fork ? !log->fork(what.id, what.turns, what.ours, saved, error) : !log->open(what.id, saved, error)) return false;
+  saved.title = info.title;  // as renamed
   if (what.model.empty()) cfg.model = saved.model;
   cfg.effort = what.effort.empty() ? saved.effort : what.effort;
   return true;
@@ -324,10 +327,10 @@ void Repl::continue_with(const Open& next) {
   std::string error;
   if (!open_session(next, next_cfg, next_log, next_saved, error)) return warn(error);
   if (!agent_->attachments().empty()) warn("the chats you attached weren't sent; attach them again here");
-  const Usage used = agent_->totals();
   agent_->clear();  // stops its processes and closes its file
-  set_agent(std::make_unique<Agent>(next_cfg, fe_, &mcp_, &g_cancel));
-  agent_->add_usage(used);
+  auto next_agent = std::make_unique<Agent>(next_cfg, fe_, &mcp_, &g_cancel);
+  next_agent->add_usage(*agent_);
+  set_agent(std::move(next_agent));
   const std::string next_title = next_saved.title;
   agent_->resume(std::move(next_log), std::move(next_saved), next.fork);
   print_start();
@@ -338,8 +341,17 @@ void Repl::continue_with(const Open& next) {
 bool Repl::history_command(const std::string& input) {
   const size_t space = input.find_first_of(" \t");
   const std::string name = input.substr(0, space);
-  if (!any_of_names(name, {"/history", "/show", "/resume", "/fork", "/attach", "/detach"})) return false;
+  if (!any_of_names(name, {"/history", "/show", "/resume", "/fork", "/rename", "/attach", "/detach"})) return false;
   const std::string arg = trimmed(space == std::string::npos ? "" : input.substr(space), " \t");
+  if (name == "/rename") {
+    std::string error;
+    const std::string id = agent_->session_id();
+    if (id.empty()) warn("this conversation isn't saved");
+    else if (arg.empty()) warn("use /rename <title>");
+    else if (!rename_session(id, arg, error)) warn(error);
+    else term_.out("renamed\n");
+    return true;
+  }
   if (arg.find_first_of(" \t\n") != std::string::npos) warn(name + " takes one thing at most (see serane --help)");
   else if (name == "/history") list_history(arg);
   else if (name == "/show") show_chat(arg);
@@ -514,7 +526,7 @@ bool Repl::session_command(const std::string& input) {
        }},
       {"/plugins", [](Repl& r) { print_plugins(r.term_, r.agent_->config().plugins.get()); }},
       {"/skills", [](Repl& r) { print_skills(r.term_, r.agent_->config().plugins.get()); }},
-      {"/usage", [](Repl& r) { print_usage(r.term_, r.agent_->totals(), r.agent_->context_tokens()); }},
+      {"/usage", [](Repl& r) { print_usage(r.term_, r.agent_->totals(), r.agent_->context_tokens(), r.agent_->cost_note()); }},
   };
   for (const auto& [line, run] : kBare)
     if (input == line) {
@@ -554,6 +566,8 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
   if (const std::string setup = repl.setup_command(); !setup.empty()) issue(repl, setup);
   Composer composer(term, is_command);
   fe.set_composer(&composer);
+  if (const Config& cfg = repl.agent().config(); cfg.save)
+    composer.keep_in(expand_home("~/.serane/drafts/") + hex_encode(sha256(cfg.cwd)).substr(0, 32));
   // The terminal keeps what is typed until Enter, so connect while the first prompt is being written.
   if (can_ask_user() && repl.setup_command().empty()) repl.agent().expect_prompt();
   Updater updater;

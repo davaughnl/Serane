@@ -41,7 +41,7 @@ serane_sources(writing_progress turn_summary notify term_markdown term_ui termin
                composer dialog team_dialog choices session history events wakes repl repl_settings repl_models
                repl_plugins repl_handoff handoff acp_agent acp_client acp_agents login_env ask)
 # updates, diagnostics, plugins and hooks
-serane_sources(update update_cli doctor plugins plugin_prompts plugin_cli hooks)
+serane_sources(update update_cli doctor plugins plugin_prompts plugin_cli hooks usage_report)
 target_include_directories(axcore PUBLIC src)
 # Builds a file's text into generated/<header>, and reconfigures when the file changes.
 function(serane_embed variable file header)
@@ -168,6 +168,9 @@ if(Python3_FOUND)
   serane_e2e(cli cli TIMEOUT 400)
   serane_e2e(defaults defaults)
   serane_e2e(queue queue TIMEOUT 200)
+  serane_e2e(draft draft TIMEOUT 90)
+  serane_e2e(rename rename)
+  serane_e2e(usage usage)
   serane_e2e(undo undo TIMEOUT 200)
   serane_e2e(undo-cleanup undo_cleanup)
   serane_e2e(mcp mcp TIMEOUT 200)

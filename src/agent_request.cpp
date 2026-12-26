@@ -2,6 +2,7 @@
 #include "agent.hpp"
 #include "image_context.hpp"
 #include "agent_internal.hpp"
+#include "turn_summary.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -676,8 +677,8 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
 void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, size_t bytes, int64_t elapsed_ms) {
   const int64_t prompt = u.input + u.cache_read + u.cache_write;
   const std::optional<double> cost = request_cost(info_, u, retention() == "long");  // list prices
-  if (prompt || u.output) ++(cost ? priced_requests_ : unpriced_requests_);
-  if (cost) cost_ += *cost;
+  if (prompt || u.output) ++(cfg_.provider == "chatgpt" ? plan_requests_ : cost ? priced_requests_ : unpriced_requests_);
+  if (cost && cfg_.provider != "chatgpt") cost_ += *cost;
   if (cfg_.usage_log.empty() || (!prompt && !u.output && ok)) return;
   // Numbers only, never content: so that where the tokens went can be worked out afterwards.
   const auto& checks = feedback_.metrics();
@@ -720,6 +721,15 @@ void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, si
   if (cost) line.set("cost_usd", *cost);
   if (!cfg_.role.empty()) line.set("role", cfg_.role);
   append_line(cfg_.usage_log, line.dump());
+}
+
+std::string Agent::cost_note() const {
+  std::string note;
+  if (priced_requests_) note = fmt_cost(cost_);
+  if (unpriced_requests_)
+    note += note.empty() ? "unknown" : " plus " + std::to_string(unpriced_requests_) + " request(s) of unknown price";
+  if (plan_requests_) note += std::string(note.empty() ? "" : " · ") + "ChatGPT plan";
+  return note;
 }
 
 void Agent::note_usage(const Usage& u, bool compact_now, bool ok, long status, size_t bytes, int64_t elapsed_ms) {

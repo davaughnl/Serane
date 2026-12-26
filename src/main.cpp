@@ -21,6 +21,7 @@
 #include "calls.hpp"
 #include "chatgpt.hpp"
 #include "composer.hpp"
+#include "usage_report.hpp"
 #include "defaults.hpp"
 #include "doctor.hpp"
 #include "history.hpp"
@@ -61,6 +62,8 @@ void usage() {
       "  serane acp                     run as an ACP agent on stdio (for Zed, the gx app, ...)\n"
       "  serane sessions [--all]        list the conversations saved in this folder, or in all of them\n"
       "  serane sessions <chat>         show one\n"
+      "  serane rename <id> <title>     give a saved conversation another title\n"
+      "  serane usage                   tokens and cost per day and model, from the usage log\n"
       "  serane agents                  list ACP agents serane can drive\n"
       "  serane plugin add <folder or git URL[#tag]> | list | remove <name>\n"
       "                                  plugins: skills, commands and MCP servers (-y: don't ask)\n"
@@ -175,6 +178,7 @@ void usage() {
       "  /undo  /redo      undo the file changes of the last turn, or take that back\n"
       "  /restore [<id>]   list the saved states of this project's files, or go back to one\n"
       "  /fork [<n>]       switch to a copy of this conversation, or of its first n turns\n"
+      "  /rename <title>   give this conversation another title (serane rename <id> <title> from the shell)\n"
       "  /handoff [<provider>[:<model>]] [<message>]\n"
       "                    carry on with another provider or model, which gets an account of this conversation\n"
       "  /model            switch models, of any connected provider\n"
@@ -347,7 +351,8 @@ const Option* find_option(const Option (&options)[N], const std::string& arg) {
 // Fills `in` from the arguments. Returns the status to exit with, if there is nothing more to do.
 std::optional<int> parse_arguments(int argc, char** argv, Invocation& in) {
   static const std::vector<std::string> commands = {"acp",  "agents", "mcp",     "login",        "logout", "models", "undo",
-                                                    "redo", "restore", "undo-cleanup", "team", "plugin", "sessions"};
+                                                    "redo", "restore", "undo-cleanup", "team", "plugin", "sessions",
+                                                    "rename", "usage"};
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "-h" || a == "--help") {
@@ -552,10 +557,21 @@ int mcp_command(ax::Config& cfg, ax::Term& term, bool may_ask) {
   std::_Exit(0);  // skip orderly MCP shutdown; children see EOF
 }
 
+int rename_command(const Invocation& in, ax::Term& term) {
+  const size_t space = in.prompt.find(' ');
+  std::string error;
+  if (space == std::string::npos) error = "use: serane rename <id> <title>";
+  else if (ax::rename_session(in.prompt.substr(0, space), in.prompt.substr(space + 1), error)) return 0;
+  term.styled(ax::ansi::yellow, ax::visible(error) + "\n");
+  return 1;
+}
+
 // Every command but team, which needs what a session needs.
 int run_command(Invocation& in, ax::Term& term, bool may_ask) {
   const std::string& command = in.command;
   if (command == "sessions") return sessions_command(in, term);
+  if (command == "rename") return rename_command(in, term);
+  if (command == "usage" && in.prompt.empty()) return ax::print_usage_report(in.cfg.usage_log, term);
   if (command == "plugin")
     return ax::plugin_cli(in.plugin_args, in.cfg.cwd, in.cfg.approvals == ax::ApprovalMode::Sudo, term);
   if (command == "undo-cleanup") return undo_cleanup_command(in);
