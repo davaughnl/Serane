@@ -1,6 +1,0 @@
-{
-  'server': 'edge-01',
-  "port": 8080,
-  "features": ["cache", "tls",],
-  "ssl": false,
-}

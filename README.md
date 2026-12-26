@@ -6,7 +6,7 @@
 
 Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
-[GitHub](https://github.com/davaughnl/Serane) &nbsp;·&nbsp; [Quick start](#quick-start) &nbsp;·&nbsp; [Features](#what-it-does) &nbsp;·&nbsp; [Providers](#providers) &nbsp;·&nbsp; [Benchmarks](benchmarks/README.md) &nbsp;·&nbsp; [Migration](docs/migration.md) &nbsp;·&nbsp; [FAQ](docs/faq.md)
+[GitHub](https://github.com/davaughnl/Serane) &nbsp;·&nbsp; [Quick start](#quick-start) &nbsp;·&nbsp; [Features](#what-it-does) &nbsp;·&nbsp; [Providers](#providers) &nbsp;·&nbsp; [Benchmarks](benchmarks/proof/README.md) &nbsp;·&nbsp; [Migration](docs/migration.md) &nbsp;·&nbsp; [FAQ](docs/faq.md)
 
 </div>
 
@@ -209,7 +209,7 @@ success covers only parsing.
 
 File identity includes change time and inode, and replacing a file compares a SHA-256 fingerprint of the bytes the model read
 immediately before writing. Unsafe compiler flags and git settings aren't used. `--no-feedback` turns off checks and notes
-but keeps overwrite protection. See [SPEC.md](SPEC.md) and the [paired feedback benchmark](benchmarks/README.md).
+but keeps overwrite protection. See [SPEC.md](SPEC.md).
 
 ### Approvals
 
@@ -732,12 +732,6 @@ On the release build, the fixed token prefix is **~1,893 tokens** in core mode a
 tokens), and the median repeat files-mode search in this repository (about 510 files) is **0.78 ms**. Run the
 [proof package](benchmarks/proof/README.md) with `--serane <binary>` to reproduce them; the recorded
 [results](benchmarks/proof/RESULTS.md) are from this release build.
-
-Earlier macOS figures are kept separate, as platform and build differ: a build from December 24, 2026 (with plugins and
-`serane ssh`) was 2.4 MB on disk (1.43 MB download), used 11.3 MB of memory (RSS) in an idle interactive session on an Apple
-M4 Pro and showed its first output about 8 ms after launch. The [launch benchmark](benchmarks/launch-numbers.md) has the
-method and the comparison with other agents. Those figures are measurements of that build and machine, not guarantees for
-other workloads, and long-session peak memory wasn't measured.
 
 The macOS build links system libcurl, zlib and libc++. QuickJS is included by default and can be disabled at build time.
 

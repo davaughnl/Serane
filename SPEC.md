@@ -124,9 +124,7 @@ Rules for everything in this section:
       recorded session against the mock API. Catches harness regressions. Recorded replies don't react to
       different notes, so replay can't measure turns or tokens saved.
 - [ ] **F8 — Live benchmark.** 10–20 small tasks with a live model, with and without `--no-feedback`, several
-      runs each, within an agreed budget: success rate, turns, tokens, cost, time. The paired runner and smoke
-      fixtures are in `benchmarks/`; dry-run is the default, and live requests require `--execute`.
-      Usage logs include the feedback switch, cumulative feedback/check timing, count, skip and timeout metrics, and
+      runs each, within an agreed budget: success rate, turns, tokens, cost, time. Usage logs include the feedback switch, cumulative feedback/check timing, count, skip and timeout metrics, and
       reasoning tokens, so written output and thinking can be told apart.
 
 ### Sidecar (optional, model-assisted)

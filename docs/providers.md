@@ -81,7 +81,7 @@ request that fails with `request_outcome_unknown`, so serane doesn't retry that 
 ## WebSocket requests
 
 The Responses API also works over a WebSocket kept open for the session (OpenAI's WebSocket mode), which `openai` and
-`chatgpt` offer. It is off by default, as benchmarks showed no measurable difference in speed or tokens over HTTP. Turn it on
+`chatgpt` offer. It is off by default; turn it on
 with `--websocket` or `SERANE_WEBSOCKET=on`, and off with `--no-websocket` or `SERANE_WEBSOCKET=off`; the flag wins. While a
 conversation has only grown since the last reply, a request sends just the new input items with `previous_response_id`, so
 the server continues from what it holds instead of rereading the history, shortening the wait before every reply. Anything

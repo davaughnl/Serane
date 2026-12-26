@@ -1,5 +1,0 @@
-Contact Alice at Alice.Example@Example.COM or her alias alice.example@example.com.
-Billing goes to billing@shop.io; escalations to ESCALATIONS@Shop.IO.
-Ping bob_99@mail-server.net and bob_99@MAIL-server.net (same person, two spellings).
-Carol can be reached at carol.diaz@university.edu and CAROL.DIAZ@University.EDU.
-Also: ok.person+tag@sub.domain.org is a real address.
