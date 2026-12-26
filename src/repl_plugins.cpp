@@ -2,6 +2,7 @@
 #include "mcp.hpp"
 #include "plugins.hpp"
 #include "repl.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -59,7 +60,7 @@ void Repl::ask_plugin(const PluginCommand& command, const std::string& arguments
   if (!reply.ok) return warn(command.name + " failed: " + (reply.message.empty() ? "the plugin sent no answer" : reply.message));
   // It may complain, show something, and give the model a prompt, each on its own.
   if (const std::string& error = reply.result["error"].as_str(); !error.empty()) warn(error);
-  if (const std::string text = trim(reply.result["text"].as_str()); !text.empty()) term_.out(visible(text) + "\n");
+  if (const std::string text = trimmed(reply.result["text"].as_str()); !text.empty()) term_.out(visible(text) + "\n");
   message_ = reply.result["prompt"].as_str();
 }
 

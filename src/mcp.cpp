@@ -155,18 +155,6 @@ Value convert_content(const Value& result, std::string& plain) {
   return Value(std::move(blocks));
 }
 
-// The result or error of a JSON-RPC response.
-void read_response(const Value& message, RpcPeer::Reply& reply) {
-  if (const Value* result = message.find("result")) {
-    reply.ok = true;
-    reply.result = *result;
-    return;
-  }
-  reply.code = static_cast<int>(message["error"]["code"].as_num());
-  reply.message = message["error"]["message"].as_str();
-  reply.data = message["error"]["data"];
-}
-
 // What an HTTP status that isn't a success means.
 void read_failure(const HttpResult& res, RpcPeer::Reply& reply) {
   reply.code = static_cast<int>(res.status);

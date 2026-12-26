@@ -437,6 +437,18 @@ std::string StderrTail::text(size_t last_n, bool gone) const {
   return out;
 }
 
+void read_response(const json::Value& message, RpcPeer::Reply& reply) {
+  if (const json::Value* result = message.find("result")) {
+    reply.ok = true;
+    reply.result = *result;
+    return;
+  }
+  const json::Value& error = message["error"];
+  reply.code = static_cast<int>(error["code"].as_num());
+  reply.message = error["message"].as_str();
+  reply.data = error["data"];
+}
+
 struct RpcPeer::State {
   int rfd, wfd;
   std::mutex write_mu;
@@ -460,22 +472,10 @@ struct RpcPeer::State {
     if (!reply) {
       if (handler) handler(msg);
     } else if (id->is_number()) {
-      settle(static_cast<int64_t>(id->as_num()), to_reply(msg));
+      Reply answer;
+      read_response(msg, answer);
+      settle(static_cast<int64_t>(id->as_num()), std::move(answer));
     }
-  }
-
-  static Reply to_reply(const json::Value& msg) {
-    Reply reply;
-    if (const json::Value* result = msg.find("result")) {
-      reply.ok = true;
-      reply.result = *result;
-    } else {
-      const json::Value& error = msg["error"];
-      reply.code = static_cast<int>(error["code"].as_num());
-      reply.message = error["message"].as_str();
-      reply.data = error["data"];
-    }
-    return reply;
   }
 
   // Replies nobody waits for any more are dropped.

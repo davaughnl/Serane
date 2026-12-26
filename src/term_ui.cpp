@@ -118,6 +118,15 @@ ReadResult read_prompt(std::string& input, Term& term, const IdleWait* wait) {
   return r == ReadResult::Line || !input.empty() ? ReadResult::Line : ReadResult::Eof;
 }
 
+bool ask_yes(Term& term, const char* style, const std::string& question) {
+  discard_pending_input();
+  term.styled(style, question);
+  std::string answer;
+  const ReadResult read = read_line(answer);
+  term.mark_line_start();
+  return read == ReadResult::Line && (answer == "y" || answer == "Y" || answer == "yes");
+}
+
 std::string fmt_tokens(int64_t n) {
   char buf[32];
   if (n < 1000) std::snprintf(buf, sizeof buf, "%lld", static_cast<long long>(n));
@@ -182,11 +191,6 @@ void Term::reply(std::string_view s) {
   TermMarkdown md = markdown_on(*this);
   md.feed(s);
   md.finish();
-}
-
-void Term::report(const std::string& sequence) {
-  std::lock_guard<std::recursive_mutex> g(mu_);
-  control(sequence);
 }
 
 void Term::diff(const std::vector<DiffLine>& lines) {

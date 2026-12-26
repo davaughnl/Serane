@@ -42,7 +42,4 @@ class TerminalDialog : public Dialog {
   SessionStatus* status_;  // told that the user is being asked
 };
 
-// Without spaces and newlines around it.
-std::string trim(const std::string& s);
-
 }  // namespace ax

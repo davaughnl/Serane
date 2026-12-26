@@ -44,8 +44,6 @@ void show(Term& term, const Question& q) {
 
 }  // namespace
 
-std::string trim(const std::string& s) { return trimmed(s); }
-
 std::optional<std::string> TerminalDialog::pick(Choices choices) {
   const SessionStatus::Asking asking(status_, ProgramStatus::Kind::Question, choices.title);
   if (!choices.subtitle.empty()) choices.title += "\n" + choices.subtitle;
@@ -69,7 +67,7 @@ std::optional<std::string> TerminalDialog::ask(const Question& q) {
   }
   term_.mark_line_start();
   if (read != ReadResult::Line) return {};
-  text = trim(text);
+  text = trimmed(text);
   if (text.empty()) text = q.text;
   if (text.empty() && !q.optional) return {};
   return text;

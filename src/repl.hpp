@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -38,6 +39,8 @@ struct Open {
 // Opens or forks a saved conversation and sets cfg up for it. Everything else that can fail
 // is checked first, so a fork isn't left behind.
 bool open_session(const Open& what, Config& cfg, std::unique_ptr<SessionLog>& log, SavedSession& saved, std::string& error);
+// The number `text` is, if it is nothing but one.
+std::optional<size_t> as_number(std::string_view text);
 // Text-terminal picker, with viewing. Returns the chosen id, or "".
 std::string choose_session(const std::vector<SessionInfo>& sessions, Term& term);
 

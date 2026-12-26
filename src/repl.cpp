@@ -59,12 +59,6 @@ Choices session_choices(const char* title, const std::vector<SessionInfo>& sessi
   return choices;
 }
 
-// The whole of `text` as a number, or false.
-bool all_digits(std::string_view text, size_t& out) {
-  const auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), out);
-  return err == std::errc() && end == text.data() + text.size();
-}
-
 // The last part of a reply, cut between characters.
 std::string tail_of(std::string reply) {
   constexpr size_t kShown = 1500;
@@ -206,6 +200,13 @@ bool take_line(Repl& repl, Composer& composer, TerminalFrontend& fe, std::string
 }
 }  // namespace
 
+std::optional<size_t> as_number(std::string_view text) {
+  size_t number = 0;
+  const auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), number);
+  if (err != std::errc() || end != text.data() + text.size()) return std::nullopt;
+  return number;
+}
+
 const std::vector<CommandInfo>& session_commands() { return command_list(); }
 void add_session_command(CommandInfo command) { command_list().push_back(std::move(command)); }
 
@@ -232,8 +233,8 @@ std::string choose_session(const std::vector<SessionInfo>& sessions, Term& term)
     term.mark_line_start();
     if (r != ReadResult::Line || ans.empty()) return "";
     const bool view = ans[0] == 'v';
-    size_t k = 0;
-    if (!all_digits(std::string_view(ans).substr(view ? 1 : 0), k) || k < 1 || k > n) continue;
+    const size_t k = as_number(std::string_view(ans).substr(view ? 1 : 0)).value_or(0);
+    if (k < 1 || k > n) continue;
     if (!view) return sessions[k - 1].id;
     std::string error;
     if (!print_chat(term, {sessions[k - 1].id}, error)) term.styled(ansi::yellow, visible(error) + "\n");
@@ -385,8 +386,10 @@ void Repl::fork_here(const std::string& arg) {
   Open next;
   next.id = agent_->session_id();
   next.fork = next.ours = true;
-  if (!arg.empty() && (!all_digits(arg, next.turns) || next.turns < 1))
-    return warn("/fork takes how many turns to keep; /show numbers them");
+  if (!arg.empty()) {
+    next.turns = as_number(arg).value_or(0);
+    if (next.turns < 1) return warn("/fork takes how many turns to keep; /show numbers them");
+  }
   if (next.id.empty()) return warn("there's nothing to fork: this conversation isn't saved");
   next.model = agent_->config().model;
   next.effort = agent_->config().effort;

@@ -220,12 +220,7 @@ std::vector<ax::McpServerConfig> mcp_servers(const std::string& cwd, ax::Term& t
         continue;
       }
       term.styled(ax::ansi::yellow, f.path + " wants to start MCP servers: " + names + "\n");
-      ax::discard_pending_input();
-      term.styled(ax::ansi::dim, "  they run commands on this machine. Trust this folder? [y/N] ");
-      std::string ans;
-      ax::ReadResult r = ax::read_line(ans);
-      term.mark_line_start();
-      if (r != ax::ReadResult::Line || (ans != "y" && ans != "Y" && ans != "yes")) continue;
+      if (!ax::ask_yes(term, ax::ansi::dim, "  they run commands on this machine. Trust this folder? [y/N] ")) continue;
       ax::trust_project(cwd);
     }
     for (auto& s : f.servers) out.push_back(std::move(s));
@@ -667,7 +662,7 @@ int run_session(Invocation& in, ax::Term& term, bool may_ask, const std::string&
   if (in.resuming()) agent->resume(std::move(log), std::move(saved), in.what.fork);
   ax::Repl repl(term, mcp, fe, std::move(agent));
   if (isatty(STDOUT_FILENO))
-    repl.status().set_host(ax::make_terminal_host(env, resume_token, [&](const std::string& s) { term.report(s); }));
+    repl.status().set_host(ax::make_terminal_host(env, resume_token, [&](const std::string& s) { term.control(s); }));
   fe.set_status(&repl.status());
   repl.set_message(first);
   auto attach_all = [&] {

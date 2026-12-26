@@ -8,8 +8,6 @@
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 
 #include <curl/curl.h>
 
@@ -17,6 +15,7 @@
 #include "credentials.hpp"
 #include "defaults.hpp"
 #include "display_path.hpp"
+#include "file_io.hpp"
 #include "json.hpp"
 #include "mcp.hpp"
 #include "provider.hpp"
@@ -85,11 +84,9 @@ DoctorCheck update_check(bool online) {
     return {"update", "ok", "Serane v" SERANE_VERSION " is the latest version", ""};
   }
   // Offline: only what the last check remembered. Never claim "latest" from a cache or a failure.
-  std::ifstream in(expand_home("~/.serane/update.json"));
-  std::stringstream text;
-  text << in.rdbuf();
   json::Value cache;
-  const std::string latest = json::try_parse(text.str(), cache) ? release_version(cache["latest"].as_str()) : "";
+  const std::string saved = read_text_or_empty(expand_home("~/.serane/update.json"));
+  const std::string latest = json::try_parse(saved, cache) ? release_version(cache["latest"].as_str()) : "";
   if (newer(latest, SERANE_VERSION))
     return {"update", "warn", "Serane v" + latest + " is available (from the last check)", kUpgrade};
   if (!latest.empty())

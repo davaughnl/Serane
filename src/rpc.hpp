@@ -127,4 +127,7 @@ class RpcPeer {
   std::shared_ptr<State> st_;
 };
 
+// Takes the result or the error of a JSON-RPC response into `reply`.
+void read_response(const json::Value& message, RpcPeer::Reply& reply);
+
 }  // namespace ax

@@ -23,6 +23,7 @@
 #include "file_io.hpp"
 #include "term_ui.hpp"
 #include "undo.hpp"
+#include "util.hpp"
 
 namespace fs = std::filesystem;
 
@@ -601,7 +602,7 @@ class Session {
       term_.out("serane commands: /undo  /redo  /restore [id]  /mode [id]  /model [id]  /exit — anything else is sent to " +
                 spec_.label + "\n");
     } else if (word == "/undo" || word == "/redo" || word == "/restore") {
-      undo_files(word.substr(1), input.substr(word.size()));
+      undo_files(word.substr(1), trimmed(input.substr(word.size()), " \t"));
     } else if (const auto mode = argument_of(input, "/mode")) {
       mode->empty() ? list_modes() : set_mode(*mode);
     } else if (const auto model = argument_of(input, "/model")) {
@@ -614,9 +615,7 @@ class Session {
     return true;
   }
 
-  void undo_files(const std::string& name, std::string arg) {
-    arg.erase(0, std::min(arg.size(), arg.find_first_not_of(" \t")));
-    arg.erase(arg.find_last_not_of(" \t") + 1);
+  void undo_files(const std::string& name, const std::string& arg) {
     std::string news;
     undo_command(term_, undo_, name, arg, true, news);
     if (!news.empty()) note_ += (note_.empty() ? "" : " ") + news;

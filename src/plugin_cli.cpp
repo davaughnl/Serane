@@ -29,14 +29,7 @@ void warn(Term& term, const std::vector<std::string>& warnings) {
   for (const auto& w : warnings) term.styled(ansi::yellow, "warning: " + visible(w) + "\n");
 }
 
-bool confirm(Term& term, const std::string& question) {
-  discard_pending_input();
-  term.styled(ansi::yellow, question + " [y/N] ");
-  std::string answer;
-  const ReadResult r = read_line(answer);
-  term.mark_line_start();
-  return r == ReadResult::Line && (answer == "y" || answer == "Y" || answer == "yes");
-}
+bool confirm(Term& term, const std::string& question) { return ask_yes(term, ansi::yellow, question + " [y/N] "); }
 
 // The words, each with `before` it, or `first` before the first one.
 std::string spread(const std::vector<std::string>& words, const char* first, const char* before) {

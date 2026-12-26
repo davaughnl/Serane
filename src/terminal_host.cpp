@@ -27,8 +27,7 @@ std::string one_line(const std::string& s, size_t max) {
   const size_t begin = s.rfind('\n', first) + 1;  // 0 when there is no line before
   std::string line = visible(s.substr(begin, s.find('\n', first) - begin));
   std::replace_if(line.begin(), line.end(), [](char c) { return c == '\t' || c == '\r'; }, ' ');
-  line.erase(0, std::min(line.size(), line.find_first_not_of(' ')));
-  line.erase(line.find_last_not_of(' ') + 1);
+  line = trimmed(line, " ");
   return line.size() > max ? clip_text(line, max - 3) + "…" : line;
 }
 

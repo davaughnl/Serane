@@ -25,12 +25,7 @@ std::string joined_or(const std::vector<std::string>& ids, const char* none) {
 
 bool ask_trust(const std::string& project, Term& term) {
   term.styled(ansi::yellow, project + " sets up team mode: which providers and models run tasks, and their tools\n");
-  discard_pending_input();
-  term.styled(ansi::dim, "  Trust this folder? [y/N] ");
-  std::string answer;
-  const ReadResult read = read_line(answer);
-  term.mark_line_start();
-  return read == ReadResult::Line && (answer == "y" || answer == "Y" || answer == "yes");
+  return ask_yes(term, ansi::dim, "  Trust this folder? [y/N] ");
 }
 
 // Whether the folder's own team.json counts. Asks, if it has one, isn't trusted yet and `may_ask`.

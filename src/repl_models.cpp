@@ -1,6 +1,5 @@
 // /model, /login and /logout: one list of every connected provider's models, and connecting providers.
 #include <algorithm>
-#include <charconv>
 #include <optional>
 
 #include "connect.hpp"
@@ -9,6 +8,7 @@
 #include "provider.hpp"
 #include "relay.hpp"
 #include "repl.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -33,14 +33,6 @@ Choices model_choices(const ModelList& list, const std::string& provider, const 
   }
   choices.items.push_back({provider.empty() ? "+ Connect a provider" : "All providers' models", "", "more", 0, true});
   return choices;
-}
-
-// The number `text` is, if it is nothing but one.
-std::optional<size_t> as_number(const std::string& text) {
-  size_t number = 0;
-  const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), number);
-  if (ec != std::errc() || end != text.data() + text.size()) return std::nullopt;
-  return number;
 }
 }  // namespace
 
@@ -176,7 +168,7 @@ bool Repl::model_command(const std::string& input) {
   const size_t space = input.find_first_of(" \t\n");
   const std::string name = input.substr(0, space);
   if (name != "/model" && name != "/login" && name != "/logout") return false;
-  const std::string arg = trim(space == std::string::npos ? "" : input.substr(space));
+  const std::string arg = trimmed(space == std::string::npos ? "" : input.substr(space));
   if (name != "/model") login_command(name, arg);
   else if (!arg.empty()) model_by_name(arg);
   else if (dialog) choose_model();

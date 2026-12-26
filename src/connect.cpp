@@ -1,6 +1,5 @@
 #include "connect.hpp"
 
-#include <cstdlib>
 #include <functional>
 #include <optional>
 #include <string>
@@ -11,17 +10,12 @@
 #include "credentials.hpp"
 #include "provider.hpp"
 #include "term_ui.hpp"
+#include "util.hpp"
 #include "web.hpp"
 
 namespace ax {
 
 namespace {
-
-// Whether a key is in the environment variable, which wins over a saved one.
-bool in_environment(const char* name) {
-  const char* value = std::getenv(name);
-  return value && *value;
-}
 
 std::string how(const Provider& p) {
   switch (connection(p)) {
@@ -43,7 +37,8 @@ bool saved_here(const Provider& p) {
 // Web search isn't a model provider, but its key is kept and entered the same way.
 std::string web_how() {
   const char* env = web_backend().key_env();
-  if (in_environment(env)) return std::string("✓ connected with $") + env;
+  // A key in the environment variable wins over a saved one.
+  if (!env_value(env).empty()) return std::string("✓ connected with $") + env;
   return saved_key(env).empty() ? "works without a key, up to a limit" : "✓ connected with a saved key";
 }
 
@@ -120,7 +115,7 @@ bool ask_key(Dialog& dialog, Term& term, const std::string& label, const std::st
 
 void connect_web(Dialog& dialog, Term& term) {
   const WebBackend& web = web_backend();
-  if (in_environment(web.key_env())) {
+  if (!env_value(web.key_env()).empty()) {
     term.out(std::string(web.label()) + " uses $" + web.key_env() + "\n");
     return;
   }

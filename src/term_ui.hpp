@@ -63,9 +63,6 @@ class Term {
   bool color() const { return color_; }
   void mark_line_start() { last_ = '\n'; }
 
-  // Sends the terminal a sequence that draws nothing.
-  void report(const std::string& sequence);
-
  private:
   std::recursive_mutex mu_;
   bool color_;
@@ -112,6 +109,9 @@ class TerminalFrontend : public Frontend {
   bool show_thinking_;
   bool in_thinking_ = false;
 };
+
+// Prints `question` in the given style; true if the answer is y, Y or yes. Typed-ahead input doesn't count.
+bool ask_yes(Term& term, const char* style, const std::string& question);
 
 std::string fmt_tokens(int64_t n);
 
