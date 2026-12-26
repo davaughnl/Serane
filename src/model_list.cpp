@@ -19,17 +19,16 @@ ModelList connected_models(const Config& base, const std::string& only) {
     std::string error;
   };
   std::vector<Reply> replies(ready.size());
-  {
-    std::vector<std::jthread> threads;
+  std::vector<std::thread> threads;  // not jthread: Apple's libc++ lacks it
     for (size_t i = 0; i < ready.size(); ++i)
-      threads.emplace_back([&, i] {
-        Config cfg = base;
-        const Provider& p = *ready[i];
-        Reply& r = replies[i];
-        if (p.id == base.provider || set_provider(cfg, p.id, p.models[0].id, r.error))
-          list_models(cfg, r.ids, r.error, kTimeoutMs);
-      });
-  }
+    threads.emplace_back([&, i] {
+      Config cfg = base;
+      const Provider& p = *ready[i];
+      Reply& r = replies[i];
+      if (p.id == base.provider || set_provider(cfg, p.id, p.models[0].id, r.error))
+        list_models(cfg, r.ids, r.error, kTimeoutMs);
+    });
+  for (std::thread& t : threads) t.join();
 
   ModelList out;
   for (size_t i = 0; i < ready.size(); ++i) {
