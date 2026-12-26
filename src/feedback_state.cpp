@@ -17,10 +17,19 @@ constexpr size_t kMaxEntries = 32, kMaxNote = 1800, kSummaryBytes = 4000;
 bool failed(const FeedbackEvidence& e) { return e.status == CheckStatus::Failed; }
 
 CheckStatus status_from(const std::string& name) {
-  for (auto status : {CheckStatus::Passed, CheckStatus::Failed, CheckStatus::Skipped, CheckStatus::TimedOut,
-                      CheckStatus::Cancelled, CheckStatus::Stale})
-    if (name == check_status_name(status)) return status;
-  return CheckStatus::Skipped;
+  constexpr CheckStatus kAll[] = {CheckStatus::Passed,   CheckStatus::Failed,    CheckStatus::Skipped,
+                                  CheckStatus::TimedOut, CheckStatus::Cancelled, CheckStatus::Stale};
+  const auto found = std::ranges::find_if(kAll, [&](CheckStatus s) { return name == check_status_name(s); });
+  return found == std::end(kAll) ? CheckStatus::Skipped : *found;
+}
+
+// Everything about one file that shows whether it has changed.
+std::string stamp_record(const std::string& path, const FileStamp& stamp) {
+  std::string record = std::to_string(path.size()) + ":" + path;
+  for (const auto& field : {std::to_string(stamp.mtime_ns), std::to_string(stamp.ctime_ns), std::to_string(stamp.size),
+                            std::to_string(stamp.mode), std::to_string(stamp.inode), std::to_string(stamp.device)})
+    record += ":" + field;
+  return record + "\n";
 }
 
 }  // namespace
@@ -28,14 +37,7 @@ CheckStatus status_from(const std::string& name) {
 std::string snapshot_revision(const Snapshot& snapshot) {
   if (!snapshot.ok) return "";
   Sha256 digest;
-  for (const auto& [path, stamp] : snapshot.files) {
-    std::string record = std::to_string(path.size()) + ":" + path;
-    for (const auto& field : {std::to_string(stamp.mtime_ns), std::to_string(stamp.ctime_ns),
-                              std::to_string(stamp.size), std::to_string(stamp.mode), std::to_string(stamp.inode),
-                              std::to_string(stamp.device)})
-      record += ":" + field;
-    digest.update(record + "\n");
-  }
+  for (const auto& [path, stamp] : snapshot.files) digest.update(stamp_record(path, stamp));
   return hex_encode(digest.finish());
 }
 
@@ -66,11 +68,19 @@ bool depends_on_workspace(const FeedbackEvidence& e) { return e.path.empty() || 
 
 // Marks a result stale if what it was about has changed since. `revision` is the workspace's, or "".
 void expire(FeedbackEvidence& e, const std::string& revision) {
+  if (e.stale) return;
   const bool moved_on = revision.empty() || e.revision != revision;
-  if (e.path.empty())
-    e.stale = e.stale || moved_on;
-  else
-    e.stale = e.stale || stamp_of(e.path) != e.version || (!e.revision.empty() && moved_on);
+  if (e.path.empty()) e.stale = moved_on;
+  else e.stale = stamp_of(e.path) != e.version || (!e.revision.empty() && moved_on);
+}
+
+// Pointers to the results, in the order `before` puts them.
+template <class Entries, class Order>
+auto sorted(Entries& entries, Order before) {
+  std::vector<decltype(&entries.begin()->second)> out;
+  for (auto& [key, entry] : entries) out.push_back(&entry);
+  std::sort(out.begin(), out.end(), before);
+  return out;
 }
 
 std::string summary_line(const FeedbackEvidence& e, const std::string& cwd) {
@@ -107,12 +117,8 @@ std::string FeedbackState::summary(const std::string& cwd) {
   const bool needed = std::ranges::any_of(
       entries_, [](const auto& e) { return depends_on_workspace(e.second) && !e.second.stale; });
   const std::string revision = needed ? snapshot_revision(take_snapshot(cwd)) : "";
-  std::vector<const FeedbackEvidence*> ordered;
-  for (auto& [key, entry] : entries_) {
-    expire(entry, revision);
-    ordered.push_back(&entry);
-  }
-  std::sort(ordered.begin(), ordered.end(), shown_before);
+  for (auto& [key, entry] : entries_) expire(entry, revision);
+  const auto ordered = sorted(entries_, shown_before);
   std::string note =
       "[serane feedback state] Latest recorded checks. Stale results require another check; syntax checks cover only parsing.";
   size_t shown = 0;
@@ -127,10 +133,8 @@ std::string FeedbackState::summary(const std::string& cwd) {
 }
 
 json::Value FeedbackState::save() const {
-  std::vector<const FeedbackEvidence*> ordered;
-  for (const auto& [key, e] : entries_) ordered.push_back(&e);
   // Oldest first, so restoring preserves eviction order.
-  std::sort(ordered.begin(), ordered.end(), [](const auto* a, const auto* b) { return a->sequence < b->sequence; });
+  const auto ordered = sorted(entries_, [](const auto* a, const auto* b) { return a->sequence < b->sequence; });
   json::Array entries;
   for (const auto* e : ordered)
     entries.emplace_back(json::Object{{"key", e->key}, {"path", e->path}, {"note", e->note},

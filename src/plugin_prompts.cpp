@@ -20,18 +20,25 @@ std::string one_line(std::string s) {
   return s;
 }
 
-// The command `text` starts with, among those a server answers (`answered`) or those sent to the model.
-const PluginCommand* typed(const std::vector<Plugin>& plugins, const std::string& text, bool answered, std::string& arguments) {
-  if (text.empty() || text[0] != '/') return nullptr;
-  const size_t end = text.find_first_of(" \t\n");
-  const std::string name = text.substr(0, end);
+// The command of that name, among those a server answers (`answered`) or those sent to the model.
+const PluginCommand* find_command(const std::vector<Plugin>& plugins, const std::string& name, bool answered) {
   for (const Plugin& p : plugins)
     for (const PluginCommand& c : p.commands)
-      if (c.name == name && c.server.empty() != answered) {
-        arguments = end == text.npos ? "" : trimmed(text.substr(end));
-        return &c;
-      }
+      if (c.name == name && c.server.empty() != answered) return &c;
   return nullptr;
+}
+
+// The command `text` starts with, and what follows it.
+const PluginCommand* typed(const std::vector<Plugin>& plugins, const std::string& text, bool answered, std::string& arguments) {
+  if (!text.starts_with('/')) return nullptr;
+  const size_t end = text.find_first_of(" \t\n");
+  const PluginCommand* command = find_command(plugins, text.substr(0, end), answered);
+  if (command) arguments = end == text.npos ? "" : trimmed(text.substr(end));
+  return command;
+}
+
+std::string catalog_line(const Skill& s) {
+  return "\n- " + s.name + ": " + one_line(clip_text(s.description, kMaxDescription)) + " (" + one_line(s.path) + ")";
 }
 
 }  // namespace
@@ -46,24 +53,29 @@ namespace {
 
 bool starts_indented(const std::string& line) { return !line.empty() && std::isspace(static_cast<unsigned char>(line[0])); }
 
+// An indented line continues the value above, as after `description: >`.
+void continue_value(const std::string& line, decltype(FrontMatter::fields)& fields) {
+  const std::string more = trimmed(line);
+  if (fields.empty() || more.empty()) return;
+  std::string& value = fields.back().second;
+  if (!value.empty()) value += " ";
+  value += more;
+}
+
+// What a value written after its key stands for.
+std::string header_value(const std::string& written) {
+  if (written == ">" || written == "|" || written == ">-" || written == "|-") return "";  // the lines below have it
+  const bool quoted = written.size() > 1 && (written.front() == '"' || written.front() == '\'') &&
+                      written.back() == written.front();
+  return quoted ? written.substr(1, written.size() - 2) : written;
+}
+
 // Takes one line of a header into `fields`.
 void read_header_line(const std::string& line, decltype(FrontMatter::fields)& fields) {
-  if (starts_indented(line)) {
-    // An indented line continues the value above, as after `description: >`.
-    const std::string more = trimmed(line);
-    if (fields.empty() || more.empty()) return;
-    std::string& value = fields.back().second;
-    value += value.empty() ? more : " " + more;
-    return;
-  }
+  if (starts_indented(line)) return continue_value(line, fields);
   const size_t colon = line.find(':');
   if (colon == line.npos || line[0] == '#') return;
-  std::string value = trimmed(line.substr(colon + 1));
-  const bool block_marker = value == ">" || value == "|" || value == ">-" || value == "|-";
-  const bool quoted = value.size() > 1 && (value.front() == '"' || value.front() == '\'') && value.back() == value.front();
-  if (block_marker) value.clear();
-  else if (quoted) value = value.substr(1, value.size() - 2);
-  fields.emplace_back(trimmed(line.substr(0, colon)), value);
+  fields.emplace_back(trimmed(line.substr(0, colon)), header_value(trimmed(line.substr(colon + 1))));
 }
 
 // The word number of "$1" to "$9" at the start of `rest`, or -1. Longer numbers are amounts, such as $100.
@@ -78,19 +90,13 @@ FrontMatter parse_front_matter(const std::string& text) {
   const FrontMatter no_header{{}, text};
   std::istringstream in(text);
   std::string line;
-  if (!std::getline(in, line) || trimmed(line) != "---") return no_header;
+  const auto fence = [&] { return trimmed(line) == "---"; };
+  if (!std::getline(in, line) || !fence()) return no_header;
   FrontMatter out;
-  while (std::getline(in, line)) {
-    if (trimmed(line) != "---") {
-      read_header_line(line, out.fields);
-      continue;
-    }
-    std::ostringstream rest;
-    rest << in.rdbuf();
-    out.body = rest.str();
-    return out;
-  }
-  return no_header;  // never closed, so it wasn't a header
+  while (std::getline(in, line) && !fence()) read_header_line(line, out.fields);
+  if (!in) return no_header;  // never closed, so it wasn't a header
+  out.body.assign(std::istreambuf_iterator<char>(in), {});
+  return out;
 }
 
 std::string fill_arguments(const std::string& body, const std::string& args) {
@@ -99,21 +105,19 @@ std::string fill_arguments(const std::string& body, const std::string& args) {
   const std::vector<std::string> words{std::istream_iterator<std::string>(in), {}};
   std::string out;
   bool used = false;
-  for (std::string_view rest = body; !rest.empty();) {
-    size_t taken = 1;
-    if (rest.starts_with(kAll)) {
-      out += args;
-      taken = kAll.size();
-      used = true;
-    } else if (const int word = positional(rest); word >= 0) {
-      if (static_cast<size_t>(word) < words.size()) out += words[static_cast<size_t>(word)];
-      taken = 2;
-      used = true;
-    } else {
-      out += rest.front();
-    }
-    rest.remove_prefix(taken);
+  size_t from = 0;  // of what hasn't been copied
+  for (size_t at = body.find('$'); at != std::string::npos; at = body.find('$', std::max(at + 1, from))) {
+    const std::string_view rest = std::string_view(body).substr(at);
+    const bool all = rest.starts_with(kAll);
+    const int word = all ? -1 : positional(rest);
+    if (!all && word < 0) continue;
+    out.append(body, from, at - from);
+    if (all) out += args;
+    else if (static_cast<size_t>(word) < words.size()) out += words[static_cast<size_t>(word)];
+    from = at + (all ? kAll.size() : 2);
+    used = true;
   }
+  out.append(body, from);
   out = trimmed(out);
   return used || args.empty() ? out : out + "\n\n" + args;
 }
@@ -129,18 +133,18 @@ const PluginCommand* PluginSet::answered(const std::string& text, std::string& a
 }
 
 std::string PluginSet::skill_catalog() const {
-  std::string out;
+  std::string listed;
   size_t left_out = 0;
   for (const Plugin& p : plugins_)
-    for (const Skill& s : p.skills) {
-      const std::string line = "\n- " + s.name + ": " + one_line(clip_text(s.description, kMaxDescription)) + " (" + one_line(s.path) + ")";
-      if (out.size() + line.size() > kMaxCatalog) ++left_out;
-      else out += line;
+    for (const Skill& skill : p.skills) {
+      const std::string line = catalog_line(skill);
+      if (listed.size() + line.size() > kMaxCatalog) ++left_out;
+      else listed += line;
     }
-  if (out.empty()) return "";
-  if (left_out) out += "\n- and " + std::to_string(left_out) + " more, which don't fit here";
+  if (listed.empty()) return "";
+  if (left_out) listed += "\n- and " + std::to_string(left_out) + " more, which don't fit here";
   return "Skills from the user's plugins: instructions for certain kinds of task. If one fits the task, read its file with "
-         "read_file first and follow it. Paths in it are relative to its folder. Skills can't approve actions." + out;
+         "read_file first and follow it. Paths in it are relative to its folder. Skills can't approve actions." + listed;
 }
 
 }  // namespace ax

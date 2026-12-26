@@ -14,118 +14,27 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <utility>
 
 namespace fs = std::filesystem;
 namespace ax {
 namespace {
 constexpr size_t kMaxCheckErrors = 8;
-bool read_text(const std::string& path, std::string& out) {
-  std::ifstream f(path, std::ios::binary);
-  if (!f) return false;
-  out.clear();
-  char buffer[8192];
-  while (f.read(buffer, sizeof buffer) || f.gcount()) {
-    if (out.size() + static_cast<size_t>(f.gcount()) > (16 << 20)) return false;
-    out.append(buffer, static_cast<size_t>(f.gcount()));
-  }
-  return f.eof();
-}
+constexpr size_t kMaxFileBytes = 16 << 20;
+
+// ---- What a check says ----
+
+CheckResult result_of(CheckStatus status, const std::string& text) { return {status, "[serane check] " + text}; }
+CheckResult skipped(const std::string& why) { return result_of(CheckStatus::Skipped, "skipped: " + why); }
 
 std::string clip_note(std::string s, size_t max = 1500) {
-  while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
+  s.erase(s.find_last_not_of("\n ") + 1);
   if (s.size() > max) s = s.substr(0, max) + " …";
   return s;
 }
 
-bool is_header(const std::string& ext) {
-  static const std::set<std::string> headers = {".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp"};
-  return headers.count(ext) > 0;
-}
-bool is_c_family(const std::string& ext) {
-  static const std::set<std::string> sources = {".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm"};
-  return sources.count(ext) > 0 || is_header(ext);
-}
-
-// Splits a compile_commands.json "command" string the way a shell would quote it.
-std::vector<std::string> split_command(const std::string& s) {
-  std::vector<std::string> out;
-  std::optional<std::string> word;  // present even when empty, so that "" is still a word
-  char quote = 0;
-  const auto add = [&](char c) {
-    if (!word) word.emplace();
-    word->push_back(c);
-  };
-  const auto finish = [&] {
-    if (word) out.push_back(*std::move(word));
-    word.reset();
-  };
-  for (size_t i = 0; i < s.size(); ++i) {
-    const char c = s[i];
-    if (quote && c == quote) {
-      quote = 0;
-    } else if (c == '\\' && quote != '\'' && i + 1 < s.size()) {
-      add(s[++i]);
-    } else if (quote) {
-      add(c);
-    } else if (c == '\'' || c == '"') {
-      quote = c;
-      if (!word) word.emplace();
-    } else if (c == ' ' || c == '\t' || c == '\n') {
-      finish();
-    } else {
-      add(c);
-    }
-  }
-  finish();
-  return out;
-}
-
-// Where compile_commands.json may be: cwd, then its build-looking subdirectories in name order.
-std::vector<std::string> database_paths(const std::string& cwd) {
-  std::vector<std::string> paths = {(fs::path(cwd) / "compile_commands.json").string()};
-  std::error_code ec;
-  for (fs::directory_iterator it(cwd, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
-       it.increment(ec)) {
-    const std::string name = it->path().filename().string();
-    if (it->is_directory(ec) && (name.starts_with("build") || name.starts_with("cmake-build-") || name == "out"))
-      paths.push_back((it->path() / "compile_commands.json").string());
-  }
-  std::sort(paths.begin() + 1, paths.end());
-  return paths;
-}
-
-SyntaxChecks::CompileEntry read_entry(const json::Value& e) {
-  SyntaxChecks::CompileEntry entry;
-  entry.directory = e["directory"].as_str();
-  fs::path file(e["file"].as_str());
-  if (file.is_relative()) file = fs::path(entry.directory) / file;
-  entry.file = file.lexically_normal().string();
-  if (!e["arguments"].is_array()) {
-    entry.args = split_command(e["command"].as_str());
-    return entry;
-  }
-  for (const json::Value& arg : e["arguments"].items()) entry.args.push_back(arg.as_str());
-  return entry;
-}
-
-bool read_database(const std::string& path, const std::string& cwd, json::Value& db) {
-  std::error_code ec;
-  std::string text;
-  return fs::exists(path, ec) && !sensitive_file(path, cwd) && read_text(path, text) && json::try_parse(text, db) &&
-         db.is_array();
-}
-
-// The entries of the first database that has any.
-std::vector<SyntaxChecks::CompileEntry> load_database(const std::vector<std::string>& paths, const std::string& cwd) {
-  std::vector<SyntaxChecks::CompileEntry> out;
-  for (const std::string& path : paths) {
-    json::Value db;
-    if (!read_database(path, cwd, db)) continue;
-    for (const json::Value& e : db.items())
-      if (auto entry = read_entry(e); !entry.args.empty()) out.push_back(std::move(entry));
-    if (!out.empty()) break;
-  }
-  return out;
+bool is_error_line(const std::string& line) {
+  return line.find(": error:") != line.npos || line.find(": fatal error:") != line.npos;
 }
 
 // Only the error lines: compilers repeat context the model doesn't need.
@@ -133,9 +42,10 @@ std::string summarize_diagnostics(const std::string& out, const std::string& lab
   std::string errors;
   size_t count = 0;
   std::istringstream lines(out);
-  for (std::string line; std::getline(lines, line);)
-    if (line.find(": error:") != line.npos || line.find(": fatal error:") != line.npos)
-      if (++count <= kMaxCheckErrors) errors += "\n" + clip_note(line, 300);
+  for (std::string line; std::getline(lines, line);) {
+    if (!is_error_line(line)) continue;
+    if (++count <= kMaxCheckErrors) errors += "\n" + clip_note(line, 300);
+  }
   if (!count) return "";
   std::string s = "[serane check] " + label + ": " + std::to_string(count) + (count == 1 ? " error" : " errors") + errors;
   if (count > kMaxCheckErrors) s += "\n… " + std::to_string(count - kMaxCheckErrors) + " more";
@@ -144,22 +54,153 @@ std::string summarize_diagnostics(const std::string& out, const std::string& lab
 
 // The result for a checker that never gave an answer, if it didn't.
 std::optional<CheckResult> no_answer(const ProcResult& r) {
-  if (r.interrupted) return CheckResult{CheckStatus::Cancelled, "[serane check] cancelled"};
-  if (r.timed_out) return CheckResult{CheckStatus::TimedOut, "[serane check] timed out"};
-  if (!r.spawn_error.empty() || r.code == 127)
-    return CheckResult{CheckStatus::Skipped, "[serane check] skipped: checker unavailable"};
+  if (r.interrupted) return result_of(CheckStatus::Cancelled, "cancelled");
+  if (r.timed_out) return result_of(CheckStatus::TimedOut, "timed out");
+  if (!r.spawn_error.empty() || r.code == 127) return skipped("checker unavailable");
   return std::nullopt;
 }
 
+// ---- Kinds of file ----
+
+bool is_header(const std::string& ext) {
+  static const std::set<std::string> headers = {".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp"};
+  return headers.count(ext) > 0;
+}
+
+bool is_c_family(const std::string& ext) {
+  static const std::set<std::string> sources = {".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm"};
+  return sources.count(ext) > 0 || is_header(ext);
+}
+
+bool read_text(const std::string& path, std::string& out) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return false;
+  out.clear();
+  char buffer[8192];
+  do {
+    f.read(buffer, sizeof buffer);
+    const size_t got = static_cast<size_t>(f.gcount());
+    if (out.size() + got > kMaxFileBytes) return false;
+    out.append(buffer, got);
+  } while (f);
+  return f.eof();
+}
+
+// ---- compile_commands.json ----
+
+// Splits a compile_commands.json "command" string the way a shell would quote it.
+class CommandSplitter {
+ public:
+  std::vector<std::string> split(const std::string& s) {
+    for (size_t i = 0; i < s.size(); ++i) {
+      const char c = s[i];
+      if (c == '\\' && quote_ != '\'' && i + 1 < s.size()) add(s[++i]);
+      else if (quote_) quoted(c);
+      else unquoted(c);
+    }
+    finish();
+    return std::move(words_);
+  }
+
+ private:
+  void quoted(char c) {
+    if (c == quote_) quote_ = 0;
+    else add(c);
+  }
+
+  void unquoted(char c) {
+    if (c == '\'' || c == '"') {
+      quote_ = c;
+      open_ = true;  // so that "" is still a word
+    } else if (c == ' ' || c == '\t' || c == '\n') {
+      finish();
+    } else {
+      add(c);
+    }
+  }
+
+  void add(char c) {
+    word_ += c;
+    open_ = true;
+  }
+
+  void finish() {
+    if (open_) words_.push_back(std::exchange(word_, {}));
+    open_ = false;
+  }
+
+  std::vector<std::string> words_;
+  std::string word_;
+  bool open_ = false;  // there is a word, which may be empty
+  char quote_ = 0;
+};
+
+// Where compile_commands.json may be: cwd, then its build-looking subdirectories in name order.
+std::vector<std::string> database_paths(const std::string& cwd) {
+  constexpr const char* kName = "compile_commands.json";
+  std::vector<std::string> nested;
+  std::error_code ec;
+  for (fs::directory_iterator it(cwd, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    const std::string name = it->path().filename().string();
+    const bool build = name.starts_with("build") || name.starts_with("cmake-build-") || name == "out";
+    if (it->is_directory(ec) && build) nested.push_back((it->path() / kName).string());
+  }
+  std::sort(nested.begin(), nested.end());
+  nested.insert(nested.begin(), (fs::path(cwd) / kName).string());
+  return nested;
+}
+
+std::vector<std::string> arguments_of(const json::Value& entry) {
+  if (!entry["arguments"].is_array()) return CommandSplitter().split(entry["command"].as_str());
+  std::vector<std::string> args;
+  for (const json::Value& arg : entry["arguments"].items()) args.push_back(arg.as_str());
+  return args;
+}
+
+SyntaxChecks::CompileEntry read_entry(const json::Value& e) {
+  const std::string& directory = e["directory"].as_str();
+  fs::path file(e["file"].as_str());
+  if (file.is_relative()) file = fs::path(directory) / file;
+  return {directory, file.lexically_normal().string(), arguments_of(e)};
+}
+
+// The entries in one database that say how to compile something.
+std::vector<SyntaxChecks::CompileEntry> read_database(const std::string& path, const std::string& cwd) {
+  std::vector<SyntaxChecks::CompileEntry> out;
+  std::error_code ec;
+  std::string text;
+  json::Value db;
+  if (!fs::exists(path, ec) || sensitive_file(path, cwd) || !read_text(path, text) || !json::try_parse(text, db) ||
+      !db.is_array())
+    return out;
+  for (const json::Value& e : db.items())
+    if (auto entry = read_entry(e); !entry.args.empty()) out.push_back(std::move(entry));
+  return out;
+}
+
+// The entries of the first database that has any.
+std::vector<SyntaxChecks::CompileEntry> load_database(const std::vector<std::string>& paths, const std::string& cwd) {
+  for (const std::string& path : paths)
+    if (auto entries = read_database(path, cwd); !entries.empty()) return entries;
+  return {};
+}
+
+// ---- C and C++ ----
+
+struct Flags {
+  const SyntaxChecks::CompileEntry* entry;
+  bool borrowed;  // another file's
+};
+
 // The entry for this file, or else a neighbour's, or any: headers and new files borrow flags.
-const SyntaxChecks::CompileEntry& flags_for(const std::vector<SyntaxChecks::CompileEntry>& db, const std::string& path,
-                                            bool& borrowed) {
+Flags flags_for(const std::vector<SyntaxChecks::CompileEntry>& db, const std::string& path) {
   const auto own = std::ranges::find(db, path, &SyntaxChecks::CompileEntry::file);
-  borrowed = own == db.end();
-  if (!borrowed) return *own;
-  const std::string dir = fs::path(path).parent_path().string();
-  const auto near = std::ranges::find_if(db, [&](const auto& e) { return fs::path(e.file).parent_path().string() == dir; });
-  return near == db.end() ? db.front() : *near;
+  if (own != db.end()) return {&*own, false};
+  const auto folder = [](const std::string& file) { return fs::path(file).parent_path().string(); };
+  const std::string dir = folder(path);
+  const auto near = std::ranges::find_if(db, [&](const auto& e) { return folder(e.file) == dir; });
+  return {near == db.end() ? &db.front() : &*near, true};
 }
 
 // Never run the compiler path from the database, only a known compiler name from PATH.
@@ -168,6 +209,18 @@ std::string compiler_for(const SyntaxChecks::CompileEntry& entry, bool c_source)
   const std::string name = fs::path(entry.args[0]).filename().string();
   if (known.count(name)) return name;
   return c_source ? "cc" : "c++";
+}
+
+std::vector<std::string> syntax_only(const SyntaxChecks::CompileEntry& entry, const std::string& path,
+                                     const std::string& ext) {
+  const bool c_source = lower_extension(entry.file) == ".c";
+  std::vector<std::string> argv = {compiler_for(entry, c_source), "-fsyntax-only"};
+  const std::vector<std::string> flags = safe_compile_flags(entry.args);
+  argv.insert(argv.end(), flags.begin(), flags.end());
+  argv.push_back("-fdiagnostics-color=never");
+  if (is_header(ext)) argv.insert(argv.end(), {"-x", ext == ".h" && c_source ? "c-header" : "c++-header"});
+  argv.push_back(path);
+  return argv;
 }
 
 std::string passed_note(const std::string& compiler, std::chrono::steady_clock::time_point since) {
@@ -183,44 +236,42 @@ std::string failed_note(const std::string& compiler, const std::string& output) 
   return "[serane check] " + compiler + " -fsyntax-only failed:\n" + clip_note(output);
 }
 
+std::string caveat(const Flags& flags) {
+  if (!flags.borrowed) return "";
+  return "\n(flags borrowed from " + fs::path(flags.entry->file).filename().string() +
+         "; this file has no compile_commands.json entry, so the result may be wrong)";
+}
+
 CheckResult check_c_family(SyntaxChecks& checks, const std::string& path, const std::string& ext, const std::string& cwd,
                            const std::atomic<bool>* cancel, long timeout_ms) {
   const auto& db = checks.compile_database(cwd);
-  if (db.empty()) return {CheckStatus::Skipped, "[serane check] skipped: no compile_commands.json entries"};
-  bool borrowed = false;
-  const SyntaxChecks::CompileEntry& entry = flags_for(db, path, borrowed);
-  const bool c_source = lower_extension(entry.file) == ".c";
-  const std::string compiler = compiler_for(entry, c_source);
+  if (db.empty()) return skipped("no compile_commands.json entries");
+  const Flags flags = flags_for(db, path);
+  const std::vector<std::string> argv = syntax_only(*flags.entry, path, ext);
+  const std::string& compiler = argv.front();
+  const std::string& directory = flags.entry->directory;
 
-  std::vector<std::string> argv = {compiler, "-fsyntax-only"};
-  const std::vector<std::string> flags = safe_compile_flags(entry.args);
-  argv.insert(argv.end(), flags.begin(), flags.end());
-  argv.push_back("-fdiagnostics-color=never");
-  if (is_header(ext)) argv.insert(argv.end(), {"-x", ext == ".h" && c_source ? "c-header" : "c++-header"});
-  argv.push_back(path);
-
-  const std::string caveat =
-      borrowed ? "\n(flags borrowed from " + fs::path(entry.file).filename().string() +
-                     "; this file has no compile_commands.json entry, so the result may be wrong)"
-               : "";
   const auto started = std::chrono::steady_clock::now();
-  const ProcResult r = run_process(argv, entry.directory.empty() ? cwd : entry.directory, timeout_ms, cancel);
+  const ProcResult r = run_process(argv, directory.empty() ? cwd : directory, timeout_ms, cancel);
   if (auto none = no_answer(r)) return *none;
-  if (r.code == 0) return {CheckStatus::Passed, passed_note(compiler, started) + caveat};
-  return {CheckStatus::Failed, failed_note(compiler, r.output) + caveat};
+  if (r.code == 0) return {CheckStatus::Passed, passed_note(compiler, started) + caveat(flags)};
+  return {CheckStatus::Failed, failed_note(compiler, r.output) + caveat(flags)};
 }
+
+// ---- Other languages ----
 
 CheckResult check_json(const std::string& path) {
   std::string text, error;
-  if (!read_text(path, text)) return {CheckStatus::Skipped, "[serane check] skipped: file cannot be read"};
+  if (!read_text(path, text)) return skipped("file cannot be read");
   json::Value v;
-  if (json::try_parse(text, v, &error)) return {CheckStatus::Passed, "[serane check] valid JSON"};
-  return {CheckStatus::Failed, "[serane check] invalid JSON: " + clip_note(error, 300)};
+  if (json::try_parse(text, v, &error)) return result_of(CheckStatus::Passed, "valid JSON");
+  return result_of(CheckStatus::Failed, "invalid JSON: " + clip_note(error, 300));
 }
 
 struct ToolCheck {
   const char* label;
-  std::vector<std::string> argv;  // the file path is appended
+  std::vector<std::string> argv;         // the file path is appended
+  std::vector<std::string> extensions;
 };
 
 const ToolCheck* tool_check_for(const std::string& ext) {
@@ -230,14 +281,17 @@ const ToolCheck* tool_check_for(const std::string& ext) {
       "try: ast.parse(open(p,'rb').read(),p)\n"
       "except SyntaxError as e:\n"
       "  print(f'{p}:{e.lineno}:{e.offset}: error: {e.msg}'); sys.exit(1)\n";
-  static const ToolCheck python{"python ast", {"python3", "-I", "-c", kPy}}, bash{"bash -n", {"bash", "-n"}},
-      node{"node --check", {"node", "--check"}}, gofmt{"gofmt -e", {"gofmt", "-e", "-l"}},
-      ruby{"ruby -c", {"ruby", "-c"}}, php{"php -l", {"php", "-l"}};
-  static const std::map<std::string, const ToolCheck*> by_extension = {
-      {".py", &python}, {".pyi", &python}, {".sh", &bash}, {".bash", &bash}, {".js", &node},
-      {".mjs", &node},  {".cjs", &node},   {".go", &gofmt}, {".rb", &ruby},  {".php", &php}};
-  const auto it = by_extension.find(ext);
-  return it == by_extension.end() ? nullptr : it->second;
+  static const ToolCheck checks[] = {
+      {"python ast", {"python3", "-I", "-c", kPy}, {".py", ".pyi"}},
+      {"bash -n", {"bash", "-n"}, {".sh", ".bash"}},
+      {"node --check", {"node", "--check"}, {".js", ".mjs", ".cjs"}},
+      {"gofmt -e", {"gofmt", "-e", "-l"}, {".go"}},
+      {"ruby -c", {"ruby", "-c"}, {".rb"}},
+      {"php -l", {"php", "-l"}, {".php"}},
+  };
+  for (const ToolCheck& check : checks)
+    if (std::ranges::find(check.extensions, ext) != check.extensions.end()) return &check;
+  return nullptr;
 }
 
 CheckResult run_tool_check(const ToolCheck& check, const std::string& path, const std::string& cwd,
@@ -247,27 +301,27 @@ CheckResult run_tool_check(const ToolCheck& check, const std::string& path, cons
   argv.push_back(rel.empty() || rel.starts_with("..") ? path : "./" + rel);  // "./": never parsed as an option
   const ProcResult r = run_process(argv, cwd, timeout_ms, cancel);
   if (auto none = no_answer(r)) return *none;
-  if (r.code == 0) return {CheckStatus::Passed, std::string("[serane check] syntax ok (") + check.label + ")"};
-  return {CheckStatus::Failed,
-          std::string("[serane check] ") + check.label + " reports a syntax error:\n" + clip_note(r.output)};
+  if (r.code == 0) return result_of(CheckStatus::Passed, std::string("syntax ok (") + check.label + ")");
+  return result_of(CheckStatus::Failed, std::string(check.label) + " reports a syntax error:\n" + clip_note(r.output));
 }
 
 // Picks the checker for the file, unless it must not or need not run.
 CheckResult run_check(SyntaxChecks& checks, const std::string& path, const std::string& cwd,
                       const std::atomic<bool>* cancel, long timeout_ms) {
-  if (sensitive_file(path, cwd)) return {CheckStatus::Skipped, "[serane check] skipped: sensitive or outside-workspace path"};
-  if (cancel && cancel->load()) return {CheckStatus::Cancelled, "[serane check] cancelled"};
+  if (sensitive_file(path, cwd)) return skipped("sensitive or outside-workspace path");
+  if (cancel && cancel->load()) return result_of(CheckStatus::Cancelled, "cancelled");
   const std::string ext = lower_extension(path);
   if (ext == ".json") return check_json(path);
   if (is_c_family(ext)) return check_c_family(checks, path, ext, cwd, cancel, timeout_ms);
   if (const ToolCheck* check = tool_check_for(ext)) return run_tool_check(*check, path, cwd, cancel, timeout_ms);
-  return {CheckStatus::Skipped, "[serane check] skipped: no parse-only checker for " +
-                                    (ext.empty() ? std::string("files without an extension") : ext)};
+  return skipped("no parse-only checker for " + (ext.empty() ? std::string("files without an extension") : ext));
 }
 
-}  // namespace
+// ---- Flags that are safe to pass on ----
 
-std::vector<std::string> safe_compile_flags(const std::vector<std::string>& args) {
+enum class Flag { Drop, Keep, DropWithValue, KeepWithValue };
+
+Flag classify(const std::string& flag) {
   // Flags followed by a value, kept.
   static const std::set<std::string> keep_pair = {"-I", "-isystem", "-iquote", "-idirafter", "-D", "-U",
                                                   "-include", "-F", "-isysroot", "-target", "-arch"};
@@ -283,19 +337,29 @@ std::vector<std::string> safe_compile_flags(const std::vector<std::string>& args
   static const char* const joined[] = {"-I", "-isystem", "-iquote", "-D", "-U", "-F", "-std=", "--std=",
                                        "-stdlib=", "--sysroot=", "--target=", "-march=", "-mcpu=",
                                        "-mmacosx-version-min="};
+  if (drop_pair.count(flag)) return Flag::DropWithValue;
+  if (keep_pair.count(flag)) return Flag::KeepWithValue;
+  const bool attached =
+      std::any_of(std::begin(joined), std::end(joined), [&](const char* start) { return flag.starts_with(start); });
+  return exact.count(flag) || attached ? Flag::Keep : Flag::Drop;
+}
+
+// A value that may follow a kept flag: an @file would be read for more arguments.
+bool plain_value(const std::string& value) { return !value.empty() && value.front() != '@'; }
+
+}  // namespace
+
+std::vector<std::string> safe_compile_flags(const std::vector<std::string>& args) {
   std::vector<std::string> out;
   for (size_t i = 1; i < args.size(); ++i) {
-    const std::string& a = args[i];
-    if (drop_pair.count(a)) {
-      ++i;
-    } else if (keep_pair.count(a)) {
-      if (++i < args.size() && !args[i].empty() && args[i][0] != '@') {
-        out.push_back(a);
-        out.push_back(args[i]);
-      }
-    } else if (exact.count(a) ||
-               std::any_of(std::begin(joined), std::end(joined), [&](const char* p) { return a.starts_with(p); })) {
-      out.push_back(a);
+    const std::string& arg = args[i];
+    switch (classify(arg)) {
+      case Flag::Drop: break;
+      case Flag::Keep: out.push_back(arg); break;
+      case Flag::DropWithValue: ++i; break;
+      case Flag::KeepWithValue:
+        if (++i < args.size() && plain_value(args[i])) out.insert(out.end(), {arg, args[i]});
+        break;
     }
   }
   return out;

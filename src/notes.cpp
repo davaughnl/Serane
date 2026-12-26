@@ -29,22 +29,20 @@ void NoteSink::clear() {
 
 namespace {
 
-void join(std::string& out, const std::string& text) { out += (out.empty() ? "" : "\n") + text; }
-
-// The notes that fit in `room` bytes once joined, chosen by importance and by the order added among notes of
-// one kind. The one that no longer fits is clipped. Returns which to keep.
+// Keeps the notes that fit in `room` bytes once joined by newlines, chosen by importance and by the order added
+// among notes of one kind. The one that no longer fits is clipped, and nothing after it is kept.
 template <class Notes>
 std::vector<bool> fit(Notes& notes, size_t room) {
   std::vector<size_t> order(notes.size());
   std::iota(order.begin(), order.end(), 0);
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return notes[a].kind < notes[b].kind; });
+  std::ranges::stable_sort(order, {}, [&](size_t i) { return notes[i].kind; });
   std::vector<bool> keep(notes.size(), false);
   size_t used = 0;
-  for (size_t i : order) {
-    const size_t separator = used ? 1 : 0;  // every kept note but one is joined by a newline
+  for (const size_t i : order) {
+    const size_t separator = used ? 1 : 0;
     if (used + separator >= room) break;
-    const size_t left = room - used - separator;
     std::string& text = notes[i].text;
+    const size_t left = room - used - separator;
     keep[i] = true;
     if (text.size() > left) {
       text = clip_text(text, left);
@@ -55,19 +53,27 @@ std::vector<bool> fit(Notes& notes, size_t room) {
   return keep;
 }
 
+template <class Notes>
+std::string joined(const Notes& notes, const std::vector<bool>& keep) {
+  std::string out;
+  for (size_t i = 0; i < notes.size(); ++i) {
+    if (!keep[i]) continue;
+    if (!out.empty()) out += '\n';
+    out += notes[i].text;
+  }
+  return out;
+}
+
 }  // namespace
 
 std::string NoteSink::take(size_t budget, std::string_view suffix) {
   const bool everything = bytes() <= budget;
   auto notes = std::move(notes_);
   clear();
-  if (!everything && budget <= suffix.size()) return clip_text(std::string(suffix), budget);
-  const std::vector<bool> keep = everything ? std::vector<bool>(notes.size(), true) : fit(notes, budget - suffix.size());
-  std::string out;
-  for (size_t i = 0; i < notes.size(); ++i)
-    if (keep[i]) join(out, notes[i].text);
-  if (!everything) out += suffix;
-  return out;
+  if (everything) return joined(notes, std::vector<bool>(notes.size(), true));
+  if (budget <= suffix.size()) return clip_text(std::string(suffix), budget);
+  const std::vector<bool> keep = fit(notes, budget - suffix.size());
+  return joined(notes, keep).append(suffix);
 }
 
 size_t NoteBudget::available(bool checks) const {

@@ -14,24 +14,28 @@ namespace {
 
 std::string defaults_file() { return expand_home("~/.serane/defaults.json"); }
 
-// The saved choices; an empty object if none were saved yet.
-bool load(json::Value& root, std::string& error) {
-  const std::string file = defaults_file();
-  std::error_code ec;
-  const bool exists = std::filesystem::exists(file, ec);
-  if (ec) {
-    error = ec.message();
-    return false;
-  }
-  if (!exists) {
-    root = json::Object{};
-    return true;
-  }
+bool parse(const std::string& file, json::Value& root, std::string& error) {
   std::string data;
   if (!read_all(file, data, error)) return false;
   if (json::try_parse(data, root, &error) && root.is_object()) return true;
   error = "invalid defaults file: " + file;
   return false;
+}
+
+// The saved choices; an empty object if none were saved yet.
+bool load(json::Value& root, std::string& error) {
+  const std::string file = defaults_file();
+  std::error_code ec;
+  const bool exists = std::filesystem::exists(file, ec);
+  if (ec) error = ec.message();
+  else if (exists) return parse(file, root, error);
+  else root = json::Object{};
+  return !ec;
+}
+
+bool known_effort(const std::string& effort) {
+  static const std::set<std::string> efforts{"default", "low", "medium", "high", "xhigh", "max"};
+  return efforts.count(effort) > 0;
 }
 
 // Loads, lets `change` edit, and writes the file back if it says there was a change.
@@ -45,14 +49,12 @@ bool update_file(std::string& error, Change change) {
 }  // namespace
 
 void apply_defaults(Config& cfg, bool model_set, bool effort_set) {
-  static const std::set<std::string> efforts{"default", "low", "medium", "high", "xhigh", "max"};
   json::Value root;
   std::string error;
   if (!load(root, error)) return;
-  const auto& saved = root[cfg.provider];
-  const std::string &model = saved["model"].as_str(), &effort = saved["effort"].as_str();
-  if (!model_set && !model.empty()) cfg.model = model;
-  if (!effort_set && efforts.count(effort)) cfg.effort = effort;
+  const json::Value& saved = root[cfg.provider];
+  if (const std::string& model = saved["model"].as_str(); !model_set && !model.empty()) cfg.model = model;
+  if (const std::string& effort = saved["effort"].as_str(); !effort_set && known_effort(effort)) cfg.effort = effort;
 }
 
 std::string default_provider() {

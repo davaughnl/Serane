@@ -6,6 +6,8 @@
 #include <sys/wait.h>
 
 #include <iterator>
+#include <map>
+#include <optional>
 #include <random>
 
 #include "file_io.hpp"
@@ -54,25 +56,54 @@ void touch(const std::string& path) {
 
 bool exists(const std::string& path) { return access(path.c_str(), F_OK) == 0; }
 
+// Runs git and keeps what it prints. It must succeed within `ms`, and print less than `max`.
+std::optional<std::string> ask_git(const std::vector<std::string>& args, const std::string& cwd, long ms, size_t max) {
+  std::vector<std::string> command = plain_git();
+  command.insert(command.end(), args.begin(), args.end());
+  std::string said;
+  const ProcResult r = run_process(command, cwd, ms, nullptr, git_safe_env(), [&](std::string_view s) {
+    said += s;
+    return said.size() < max;
+  });
+  if (!r.spawn_error.empty() || r.code != 0) return std::nullopt;
+  return said;
+}
+
 // The top of the git work tree that `cwd` is in, or "".
 std::string work_tree_top(const std::string& cwd) {
-  std::vector<std::string> command = plain_git();
-  command.insert(command.end(), {"rev-parse", "--show-toplevel"});
-  std::string top;
-  const ProcResult r = run_process(command, cwd, 5000, nullptr, git_safe_env(),
-                                   [&](std::string_view s) { top.append(s); return top.size() < 8192; });
-  if (!r.spawn_error.empty() || r.code != 0 || top.empty() || top[0] != '/') return "";
-  if (top.back() == '\n') top.pop_back();
+  std::string top = ask_git({"rev-parse", "--show-toplevel"}, cwd, 5000, 8192).value_or("");
+  if (!top.starts_with('/')) return "";
+  if (top.ends_with('\n')) top.pop_back();
   return top;
 }
 
 // The repository around `cwd` if it doesn't take in the home folder, else `cwd` itself.
 fs::path project_root(const fs::path& cwd, const fs::path& home) {
   const std::string top = work_tree_top(cwd.string());
-  if (top.empty()) return cwd;
   std::error_code ec;
+  if (top.empty()) return cwd;
   const fs::path found = fs::canonical(top, ec);
-  return !ec && path_inside(cwd, found) && !path_inside(home, found) ? found : cwd;
+  if (ec || !path_inside(cwd, found) || path_inside(home, found)) return cwd;
+  return found;
+}
+
+// A project's folder and the one its work starts from, both as they really are.
+struct Project {
+  std::string cwd, root;
+};
+
+// Why the project in `folder` can't have saves, or null with `out` filled in.
+const char* find_project(const std::string& folder, Project& out) {
+  std::error_code ec;
+  const fs::path cwd = fs::canonical(folder, ec);
+  if (ec) return "this folder can't be read";
+  const std::string home_dir = expand_home("~");
+  if (!home_dir.starts_with('/')) return "HOME isn't set";
+  if (which("git").empty()) return "it needs git";
+  const fs::path home = fs::weakly_canonical(home_dir, ec);
+  if (ec || path_inside(home, cwd)) return "it doesn't work in your home folder, or one that contains it";
+  out = {cwd.string(), project_root(cwd, home).string()};
+  return nullptr;
 }
 
 // When the last turn that changed files from the folder `cwd` was saved in `dir`, or 0.
@@ -134,29 +165,101 @@ void start_detached(const std::vector<std::string>& argv, const std::string& cwd
 // Sets `cancel` once another ax asks for the saves, until destroyed.
 class YieldWatch {
  public:
-  YieldWatch(std::string wanted, std::atomic<bool>& cancel, bool enabled) {
-    thread_ = std::thread([this, wanted = std::move(wanted), &cancel, enabled] {
-      block_sigint();
-      while (!done_ && enabled) {
-        if (exists(wanted)) cancel = true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
-      }
-    });
-  }
+  YieldWatch(std::string wanted, std::atomic<bool>& cancel, bool enabled)
+      : thread_([this, wanted = std::move(wanted), &cancel, enabled] { watch(wanted, cancel, enabled); }) {}
   ~YieldWatch() {
     done_ = true;
     thread_.join();
   }
 
  private:
+  void watch(const std::string& wanted, std::atomic<bool>& cancel, bool enabled) const {
+    block_sigint();
+    while (enabled && !done_) {
+      if (exists(wanted)) cancel = true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+  }
+
   std::atomic<bool> done_{false};
-  std::thread thread_;
+  std::thread thread_;  // after done_, which it reads
 };
 
 // The turn a save belongs to, or "".
 std::string turn_of(const Undo::Point& p) {
   if (p.kind == "step") return p.turn;
-  return p.kind == "undo" || p.kind == "redo" ? p.of : std::string();
+  if (p.kind == "undo" || p.kind == "redo") return p.of;
+  return "";
+}
+
+// The first and last save of a turn.
+struct Span {
+  size_t first, last;
+};
+
+std::map<std::string, Span> turn_spans(const std::vector<Undo::Point>& points) {
+  std::map<std::string, Span> spans;
+  for (size_t i = 0; i < points.size(); ++i)
+    if (const std::string turn = turn_of(points[i]); !turn.empty())
+      spans.try_emplace(turn, Span{i, i}).first->second.last = i;
+  return spans;
+}
+
+// Where the latest turns, and saves outside turns, that are always kept begin. Nothing if there are too few.
+std::optional<size_t> kept_from(const std::vector<Undo::Point>& points, const std::map<std::string, Span>& spans) {
+  size_t from = points.size(), kept = 0;
+  for (size_t i = points.size(); i-- > 0 && kept < kKeep;) {
+    const std::string turn = turn_of(points[i]);
+    size_t start = i;
+    if (!turn.empty()) {
+      const Span& span = spans.at(turn);
+      if (i != span.last) continue;  // counted at its last save
+      start = span.first;
+    }
+    from = std::min(from, start);
+    ++kept;
+  }
+  if (kept < kKeep) return std::nullopt;
+  return from;
+}
+
+// Deletes whatever no save needs. Only safe with the lock. If this ax is killed, git keeps the lock until it has
+// finished, because it has the same open file as its input.
+bool pack(const std::string& dir, const std::string& root, const EnvList& env, int lock_fd,
+          const std::atomic<bool>& cancel, std::string& error) {
+  std::error_code ec;
+  fs::remove(dir + "/objects/info/commit-graph", ec);
+  fs::remove_all(dir + "/objects/info/commit-graphs", ec);
+  const ProcResult r = run_process({"git", "gc", "--quiet", "--prune=now"}, root, kCleanMs, &cancel, env, {}, false, lock_fd);
+  if (!r.spawn_error.empty()) {
+    error = r.spawn_error;
+    return false;
+  }
+  if (r.code == 0 && !r.interrupted && !r.timed_out) return true;
+  error = "git gc failed: " + one_line(r.output, 300);
+  return false;
+}
+
+// What a git command that didn't succeed has to say. `errors` is the file its errors went to.
+std::string git_failure(const ProcResult& r, const std::string& command, int errors) {
+  if (!r.spawn_error.empty()) return r.spawn_error;
+  if (r.interrupted) return "interrupted";
+  if (r.timed_out) return "git took too long";
+  char said[400];
+  const ssize_t n = pread(errors, said, sizeof said, 0);
+  std::string out = "git " + command + " failed";
+  if (n > 0) out += ": " + one_line(std::string(said, static_cast<size_t>(n)), 300);
+  return out;
+}
+
+// A number from the environment above 0 and below a million, or `normal`.
+double setting(const char* name, double normal) {
+  const char* text = std::getenv(name);
+  if (!text) return normal;
+  char* end = nullptr;
+  const double v = std::strtod(text, &end);
+  const bool number = end != text && *end == '\0';
+  return number && v > 0 && v < 1e6 ? v : normal;
 }
 
 // Another project's saves.
@@ -202,12 +305,14 @@ EnvList Undo::env() const {
                  {"GIT_INDEX_FILE", dir_ + "/index"},
                  {"GIT_OBJECT_DIRECTORY", dir_ + "/objects"}};
   out.insert(out.end(), std::begin(kIsolated), std::end(kIsolated));
-  out.emplace_back("GIT_CONFIG_COUNT", std::to_string(std::size(kConfig)));
   if (!shallow_.empty()) out.emplace_back("GIT_SHALLOW_FILE", shallow_);
-  for (size_t i = 0; i < std::size(kConfig); ++i) {
-    out.emplace_back("GIT_CONFIG_KEY_" + std::to_string(i), kConfig[i].first);
-    out.emplace_back("GIT_CONFIG_VALUE_" + std::to_string(i), kConfig[i].second);
+  int count = 0;
+  for (const auto& [key, value] : kConfig) {
+    const std::string number = std::to_string(count++);
+    out.emplace_back("GIT_CONFIG_KEY_" + number, key);
+    out.emplace_back("GIT_CONFIG_VALUE_" + number, value);
   }
+  out.emplace_back("GIT_CONFIG_COUNT", std::to_string(count));
   return out;
 }
 
@@ -215,56 +320,43 @@ bool Undo::git(const std::vector<std::string>& args, const std::string& input, c
                const std::atomic<bool>* cancel, bool ours) const {
   std::vector<std::string> argv = ours ? std::vector<std::string>{"git"} : plain_git();
   argv.insert(argv.end(), args.begin(), args.end());
-  const Fd in{input.empty() ? -1 : temp_fd(dir_, input)};
+  const bool has_input = !input.empty();
+  const Fd in{has_input ? temp_fd(dir_, input) : -1};
   const Fd err{temp_fd(dir_, "")};
-  if ((in.fd < 0 && !input.empty()) || err.fd < 0) {
-    error = std::string("cannot write to ") + dir_ + ": " + std::strerror(errno);
+  if ((has_input && in.fd < 0) || err.fd < 0) {
+    error = "cannot write to " + dir_ + ": " + std::strerror(errno);
     return false;
   }
   const ProcResult r = run_process(argv, root_, kGitMs, cancel, ours ? env() : git_safe_env(), sink, false, in.fd, err.fd);
   if (r.spawn_error.empty() && r.code == 0 && !r.timed_out && !r.interrupted) return true;
-  if (!r.spawn_error.empty()) error = r.spawn_error;
-  else if (r.interrupted) error = "interrupted";
-  else if (r.timed_out) error = "git took too long";
-  else {
-    char said[400];
-    const ssize_t n = pread(err.fd, said, sizeof said, 0);
-    error = "git " + args[0] + " failed";
-    if (n > 0) error += ": " + one_line(std::string(said, static_cast<size_t>(n)), 300);
-  }
+  error = git_failure(r, args[0], err.fd);
   return false;
 }
 
 bool Undo::git(const std::vector<std::string>& args, const std::string& input, std::string& output, std::string& error,
                const std::atomic<bool>* cancel, bool ours) const {
   output.clear();
-  return git(args, input, [&](std::string_view s) { output.append(s); return true; }, error, cancel, ours);
+  const Sink append = [&](std::string_view s) {
+    output += s;
+    return true;
+  };
+  return git(args, input, append, error, cancel, ours);
 }
 
 // Finds the project and where its saves go. Makes nothing.
 bool Undo::open(std::string& error) {
-  if (!root_.empty() || !problem_.empty()) {
-    error = problem_;
-    return problem_.empty();
+  if (root_.empty() && problem_.empty()) {
+    Project project;
+    if (const char* why = find_project(cwd_, project)) {
+      problem_ = why;
+    } else {
+      cwd_ = project.cwd;
+      root_ = project.root;
+      dir_ = expand_home("~/.serane/undo/") + saves_name(root_);
+    }
   }
-  const auto no = [&](const char* why) {
-    error = problem_ = why;
-    return false;
-  };
-  std::error_code ec;
-  const fs::path cwd = fs::canonical(cwd_, ec);
-  if (ec) return no("this folder can't be read");
-  const std::string home_dir = expand_home("~");
-  if (home_dir.empty() || home_dir[0] != '/') return no("HOME isn't set");
-  if (which("git").empty()) return no("it needs git");
-  const fs::path home = fs::weakly_canonical(home_dir, ec);
-  if (ec || path_inside(home, cwd)) return no("it doesn't work in your home folder, or one that contains it");
-
-  const fs::path root = project_root(cwd, home);
-  cwd_ = cwd.string();
-  root_ = root.string();
-  dir_ = expand_home("~/.serane/undo/") + saves_name(root);
-  return true;
+  error = problem_;
+  return problem_.empty();
 }
 
 std::unique_ptr<Undo> Undo::elsewhere() {
@@ -274,8 +366,9 @@ std::unique_ptr<Undo> Undo::elsewhere() {
   const fs::path home = fs::weakly_canonical(expand_home("~"), ec);
   if (ec) return nullptr;
   const fs::path all = fs::path(dir_).parent_path();
+  // The folder above this one, or this one, whose saves had the latest turn from here.
+  std::pair<std::string, std::string> found;  // its root and saves
   int64_t latest = last_turn_from(dir_, cwd_);
-  std::unique_ptr<Undo> out;
   for (fs::path root = cwd_; !path_inside(home, root); root = root.parent_path()) {
     const std::string dir = (all / saves_name(root)).string();
     if (dir == dir_) continue;
@@ -283,10 +376,12 @@ std::unique_ptr<Undo> Undo::elsewhere() {
     std::string saved;
     if (when <= latest || !current_text(dir + "/root", saved) || saved != root.string()) continue;
     latest = when;
-    out = std::make_unique<Undo>(cwd_);
-    out->root_ = root.string();
-    out->dir_ = dir;
+    found = {root.string(), dir};
   }
+  if (found.first.empty()) return nullptr;
+  auto out = std::make_unique<Undo>(cwd_);
+  out->root_ = found.first;
+  out->dir_ = found.second;
   return out;
 }
 
@@ -299,24 +394,24 @@ bool Undo::prepare(std::string& error) {
   if (!open(error)) return false;
   if (ready_ && exists(dir_ + "/root")) return true;
   ready_ = false;
-  const fs::path undo = fs::path(dir_).parent_path();
-  mkdir(undo.parent_path().c_str(), 0700);
-  if (!private_dir(undo.string(), error) || !private_dir(dir_, error)) return false;
-  Lock lock(dir_, error);
+  const fs::path all = fs::path(dir_).parent_path();
+  mkdir(all.parent_path().c_str(), 0700);
+  if (!private_dir(all.string(), error) || !private_dir(dir_, error)) return false;
+  const Lock lock(dir_, error);
   if (!lock) return false;
   std::string root;
-  if (current_text(dir_ + "/root", root)) {
-    if (root != root_) {
-      error = dir_ + " is for another folder";
-      return false;
-    }
-    return ready_ = true;
+  if (!current_text(dir_ + "/root", root)) {
+    // "root" is written last, so if this is cut short it is done again. The attributes come before any
+    // .gitattributes in the project, so files are saved exactly as they are.
+    ready_ = init_repository(dir_, error) &&
+             write_all(dir_ + "/info/attributes", "* -text -eol -crlf -filter -ident -working-tree-encoding\n", error) &&
+             write_all(dir_ + "/root", root_, error);
+  } else if (root != root_) {
+    error = dir_ + " is for another folder";
+  } else {
+    ready_ = true;
   }
-  // "root" is written last, so if this is cut short it is done again. The attributes come before any
-  // .gitattributes in the project, so files are saved exactly as they are.
-  return ready_ = init_repository(dir_, error) &&
-                  write_all(dir_ + "/info/attributes", "* -text -eol -crlf -filter -ident -working-tree-encoding\n", error) &&
-                  write_all(dir_ + "/root", root_, error);
+  return ready_;
 }
 
 std::unique_ptr<Undo::Lock> Undo::lock(std::string& error, const std::atomic<bool>* cancel) {
@@ -340,13 +435,6 @@ std::unique_ptr<Undo::Lock> Undo::lock(std::string& error, const std::atomic<boo
 // --- Keeping it small
 
 Undo::Limits Undo::limits() {
-  const auto setting = [](const char* name, double normal) {
-    const char* text = std::getenv(name);
-    if (!text) return normal;
-    char* end = nullptr;
-    const double v = std::strtod(text, &end);
-    return end != text && *end == '\0' && v > 0 && v < 1e6 ? v : normal;
-  };
   Limits out;
   out.total = static_cast<int64_t>(setting("SERANE_UNDO_GB", 5) * (1 << 30));
   out.project = out.total / 5;
@@ -362,39 +450,40 @@ Undo::Usage Undo::usage() {
 
 void Undo::tidy() {
   if (!ready_) return;
-  std::string error, report;
   bool cleaned = false;
   const int64_t size_then = size_after_clean_up(dir_, &cleaned);
-  bool due = std::time(nullptr) - modified(dir_ + (cleaned ? "/cleaned" : "/root")) > kDay;
-  if (!due) {
-    if (!git({"count-objects", "-v"}, "", report, error)) return;
+  const auto too_much = [&] {
+    std::string error, report;
+    if (!git({"count-objects", "-v"}, "", report, error)) return false;
     const int64_t loose = counted(report, "size") * 1024, total = loose + counted(report, "size-pack") * 1024;
+    if (counted(report, "count") > kMaxLooseFiles || loose > kMaxLoose) return true;
     // If it is still over the limit after a clean-up, what is left can't be dropped yet. Don't keep trying.
-    due = counted(report, "count") > kMaxLooseFiles || loose > kMaxLoose ||
-          (total > limits().project && total > size_then / 4 * 5);
-  }
+    return total > limits().project && total > size_then / 4 * 5;
+  };
+  const bool a_day_old = std::time(nullptr) - modified(dir_ + (cleaned ? "/cleaned" : "/root")) > kDay;
+  if (!a_day_old && !too_much()) return;
   const std::string self = own_path();
-  if (due && !self.empty()) start_detached({self, "undo-cleanup"}, root_);
+  if (!self.empty()) start_detached({self, "undo-cleanup"}, root_);
 }
 
 bool Undo::clean_up(std::string& error) {
   if (!open(error)) return false;
   const auto lower_priority = [] { setpriority(PRIO_PROCESS, 0, 10); };
   const Limits limits = Undo::limits();
+  // Once there is twice as much as there should be, finish it, and let the saves wait. Otherwise turns
+  // that follow each other closely could stop every clean-up, and there would be no limit.
+  const auto too_big = [&] {
+    const int64_t after = size_after_clean_up(dir_), size = disk_size(dir_);
+    return size > 2 * limits.project && size > after / 4 * 5;
+  };
   if (!is_first()) {
-    // Once there is twice as much as there should be, finish it, and let the saves wait. Otherwise turns
-    // that follow each other closely could stop every clean-up, and there would be no limit.
-    const auto too_big = [&] {
-      const int64_t after = size_after_clean_up(dir_), size = disk_size(dir_);
-      return size > 2 * limits.project && size > after / 4 * 5;
-    };
     const bool finish = too_big();
     if (!finish) lower_priority();  // but not while a turn may be waiting for it
     std::string busy;
-    Lock lock(dir_, busy, nullptr, finish);
+    const Lock lock(dir_, busy, nullptr, finish);
     if (!lock || (finish && !too_big())) return true;  // another one is doing it, or just did
     std::atomic<bool> cancel{false};
-    bool ok;
+    bool ok = false;
     {
       const YieldWatch watch(dir_ + "/wanted", cancel, !finish);
       ok = clean_project(lock, limits, cancel, error);
@@ -407,33 +496,19 @@ bool Undo::clean_up(std::string& error) {
   return true;
 }
 
+// Where the saves can be cut: at points[i], keeping it and what follows.
 std::vector<size_t> Undo::cuts(const std::vector<Point>& points) {
-  std::map<std::string, std::pair<size_t, size_t>> spans;  // the first and last save of each turn
-  for (size_t i = 0; i < points.size(); ++i)
-    if (const std::string turn = turn_of(points[i]); !turn.empty())
-      spans.emplace(turn, std::make_pair(i, i)).first->second.second = i;
+  const std::map<std::string, Span> spans = turn_spans(points);
+  const std::optional<size_t> end = kept_from(points, spans);
+  if (!end) return {};
 
-  // `end`: where the latest turns, and saves outside turns, that are always kept begin.
-  size_t end = points.size(), kept = 0;
-  std::set<std::string> seen;
-  for (size_t i = points.size(); i-- > 0 && kept < kKeep;) {
-    const std::string turn = turn_of(points[i]);
-    if (!turn.empty() && !seen.insert(turn).second) continue;
-    end = std::min(end, turn.empty() ? i : spans[turn].first);
-    ++kept;
-  }
-  if (kept < kKeep) return {};
-
-  std::vector<int> change(points.size() + 1);  // in the number of turns a cut would split, at each save
-  for (const auto& [turn, span] : spans) {
-    ++change[span.first];
-    --change[span.second];
-  }
+  std::vector<size_t> ends(points.size(), 0);  // the last save of the turn that begins at each
+  for (const auto& [turn, span] : spans) ends[span.first] = span.last;
   std::vector<size_t> out;
-  int splits = change[0];
-  for (size_t i = 1; i < end; ++i) {  // the save at `end` needs the one before it
-    splits += change[i];
-    if (splits == 0) out.push_back(i);
+  size_t open_to = 0;  // of the turns begun so far. A turn needs the save before its first
+  for (size_t i = 0; i < *end; ++i) {  // the save at `end` needs the one before it
+    open_to = std::max(open_to, ends[i]);
+    if (i > 0 && open_to <= i) out.push_back(i);
   }
   return out;
 }
@@ -464,45 +539,36 @@ bool Undo::clean_project(const Lock& lock, const Limits& limits, const std::atom
     std::reverse(points.begin(), points.end());
     return true;
   };
-  // Only safe with the lock, since it deletes whatever no save needs. If this ax is killed, git keeps
-  // the lock until it has finished, because it has the same open file as its input.
-  const auto pack = [&] {
-    std::error_code ec;
-    fs::remove(dir_ + "/objects/info/commit-graph", ec);
-    remove_tree(dir_ + "/objects/info/commit-graphs");
-    const ProcResult r = run_process({"git", "gc", "--quiet", "--prune=now"}, root_, kCleanMs, &cancel, env(), {}, false, lock.fd());
-    if (r.spawn_error.empty() && r.code == 0 && !r.interrupted && !r.timed_out) return true;
-    error = r.spawn_error.empty() ? "git gc failed: " + one_line(r.output, 300) : r.spawn_error;
-    return false;
-  };
+  const auto repack = [&] { return pack(dir_, root_, env(), lock.fd(), cancel, error); };
   if (!load()) return false;
 
   // Keep the last save before the oldest time that can be gone back to: it is how things were then.
-  size_t first = 0;
   const std::time_t oldest = std::time(nullptr) - limits.seconds;
+  size_t first = 0;
   for (const size_t i : cuts(points))
     if (points[i].when <= oldest) first = i;
   if (first > 0 && (!cut(points, first, error) || !load())) return false;
-  if (!pack()) return false;
+  if (!repack()) return false;
 
   int64_t size = disk_size(dir_);
   const std::vector<size_t> possible = cuts(points);
   if (size > limits.project && !possible.empty()) {
-    // How much would be left if it were cut there. Well below the limit, so this isn't needed again soon.
-    const std::string path = dir_ + "/shallow-test";
+    const std::string trial = dir_ + "/shallow-test";
     bool failed = false;
+    // Whether what would be left if it were cut there is well below the limit, so this isn't needed again
+    // soon. True on failure too, which ends the search.
     const auto fits = [&](size_t i) {
-      std::string out;
-      failed = failed || cancel || !write_all(path, points[i].id + "\n", error);
+      failed = failed || cancel || !write_all(trial, points[i].id + "\n", error);
       if (failed) return true;
-      shallow_ = path;
+      std::string out;
+      shallow_ = trial;
       failed = !git({"rev-list", "--objects", "--disk-usage", kRef}, "", out, error, &cancel);
       shallow_.clear();
       return failed || std::atoll(out.c_str()) <= limits.project / 10 * 7;
     };
     const auto at = std::partition_point(possible.begin(), possible.end(), [&](size_t i) { return !fits(i); });
-    unlink(path.c_str());
-    if (failed || !cut(points, at == possible.end() ? possible.back() : *at, error) || !pack()) return false;
+    unlink(trial.c_str());
+    if (failed || !cut(points, at == possible.end() ? possible.back() : *at, error) || !repack()) return false;
     size = disk_size(dir_);
   }
   return !cancel && write_all(dir_ + "/cleaned", std::to_string(size) + "\n", error);

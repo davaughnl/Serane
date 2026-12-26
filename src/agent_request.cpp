@@ -9,6 +9,7 @@
 #include <ctime>
 #include <initializer_list>
 #include <iterator>
+#include <optional>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -120,6 +121,60 @@ void tune_completions(const std::string& provider, const std::string& model, Val
   body.set("top_p", 1.0);
 }
 
+template <class Messages>
+std::string completions_payload(const Config& cfg, const std::string& effort, int output_limit, bool compact_now,
+                                const Value& system, const Value& tools, const Messages& messages, size_t count) {
+  CompletionsRequest req{cfg.model, effort, output_limit, false, false, compact_now, cfg.completions};
+  if (const ProviderModel* model = find_provider_model(cfg.provider, cfg.model)) {
+    req.reasoning = model->reasoning;
+    req.images = model->images;
+  }
+  Value body = completions_body(req, system.at(0)["text"].as_str(), tools, messages, count);
+  tune_completions(cfg.provider, cfg.model, body);
+  return body.dump();
+}
+
+ResponsesRequest responses_request(const Config& cfg, const ModelInfo& info, const std::string& effort,
+                                   const std::string& session, const std::string& kept, bool compact_now) {
+  ResponsesRequest req{cfg.model, effort, session, compact_now};
+  if (kept == "none" || info.cache.style == CacheInfo::Style::OpenCode) req.cache_key.clear();  // OpenCode: see headers()
+  req.custom_tools = info.custom_tools;
+  req.lite = info.responses_lite;
+  req.verbosity = info.verbosity;
+  add_cache_fields(req, info.cache.style, kept, info.cache.long_value);
+  return req;
+}
+
+template <class Messages>
+std::string responses_payload(const ResponsesRequest& req, const Value& system, const Value& tools,
+                              std::optional<int> output_limit, const Messages& messages, size_t count, bool effort_updates) {
+  const std::string& instructions = system.at(0)["text"].as_str();
+  Value body = responses_body(req, instructions, tools);
+  if (output_limit) body.set("max_output_tokens", *output_limit);
+  Array input = responses_input(req, instructions, tools, messages, count, effort_updates);
+  if (req.summarize) input.push_back(summary_request());
+  body.set("input", Value(std::move(input)));
+  return body.dump();
+}
+
+// The Messages API's fields ahead of the messages. A warming request writes or reads the cache and stops: no output
+// is billed. It can't be streamed.
+Object messages_head(const Config& cfg, const std::string& effort, int output_limit, const std::string& kept,
+                     const char* long_value, bool warm) {
+  Object head{{"model", cfg.model}, {"max_tokens", warm ? 0 : output_limit}, {"stream", !warm}};
+  // Automatic prompt caching: the whole prefix is reused across turns.
+  if (kept != "none" && cfg.messages.cache_control) {
+    Object control{{"type", "ephemeral"}};
+    if (kept == "long") control.emplace_back("ttl", long_value);
+    head.emplace_back("cache_control", Value(std::move(control)));
+  }
+  if (cfg.messages.thinking)
+    head.emplace_back("thinking",
+                      Value(Object{{"type", "adaptive"}, {"display", cfg.show_thinking ? "summarized" : "omitted"}}));
+  if (cfg.messages.effort) head.emplace_back("output_config", Value(Object{{"effort", effort}}));
+  return head;
+}
+
 // Serializes `head` with the history spliced in as "messages", without copying it into a temporary.
 template <class AppendMessages>
 std::string with_messages(Object head, AppendMessages append) {
@@ -204,6 +259,96 @@ std::string retry_notice(const std::string& problem, double wait, int attempt) {
   return msg;
 }
 
+// ---- sending ----
+
+// One conversation's request body, sent over the WebSocket where that can be used, else over HTTP.
+class Delivery {
+ public:
+  Delivery(const Config& cfg, ResponsesSocket& socket, HttpClient& http, const std::atomic<bool>& cancel,
+           std::string body)
+      : url_(cfg.base_url + std::string(request_path(cfg.api))),
+        socket_wanted_(cfg.websocket && cfg.api == Api::OpenAIResponses), socket_(socket), http_(http), cancel_(cancel),
+        body_(std::move(body)) {}
+
+  void replace(std::string body) {
+    body_ = std::move(body);
+    parsed_ = Value();
+  }
+  size_t size() const { return body_.size(); }
+
+  // `transport` gets how it went.
+  HttpResult post(const std::vector<std::string>& headers, StreamAccumulator& acc, const std::atomic<bool>* interrupt,
+                  const char*& transport) {
+    transport = "http";
+    if (socket_wanted_ && !socket_.unsupported()) {
+      if (parsed_.is_null()) parsed_ = json::parse(body_);
+      HttpResult r = socket_.stream(url_, headers, parsed_,
+                                    [&acc](std::string_view type, std::string_view data) { acc.handle(type, data); },
+                                    cancel_, interrupt);
+      if (!socket_.fell_back()) {
+        transport = socket_.last_was_incremental() ? "websocket-incremental" : "websocket";
+        return r;
+      }
+    }
+    SseParser sse([&acc](std::string_view ev, std::string_view data) { acc.handle(ev, data); });
+    return http_.post_stream(url_, headers, body_, [&sse](std::string_view d) { sse.feed(d); }, cancel_, 0, interrupt);
+  }
+
+ private:
+  const std::string url_;
+  const bool socket_wanted_;
+  ResponsesSocket& socket_;
+  HttpClient& http_;
+  const std::atomic<bool>& cancel_;
+  std::string body_;
+  Value parsed_;  // the body, for the WebSocket, which sends it inside a message
+};
+
+// What the user sees of the reply as it arrives.
+template <class Timing>
+StreamCallbacks show_reply(Frontend& fe, bool thinking, Timing& timing, std::string& partial, WritingProgress& writing,
+                           bool summaries) {
+  const auto visible_block = [thinking](const Value& b) { return thinking || b["type"].as_str() != "thinking"; };
+  return {
+      [&fe, &timing, visible_block](const Value& b) {
+        if (b["type"].as_str() == "tool_use") timing.mark(timing.first_tool);
+        if (visible_block(b)) fe.block_start(b["type"].as_str());
+      },
+      [&fe, &timing, &partial, thinking](std::string_view kind, std::string_view text) {
+        if (text.empty()) return;
+        timing.mark(timing.first_delta);
+        if (kind == "text") {
+          timing.mark(timing.first_text);
+          partial += text;
+          fe.text_delta(text);
+        } else if (thinking) {
+          fe.thinking_delta(text);
+        }
+      },
+      [&fe, visible_block](const Value& b) { if (visible_block(b)) fe.block_stop(b); },
+      [&writing](size_t block, const std::string& tool, bool raw, std::string_view text) { writing.feed(block, tool, raw, text); },
+      summaries,
+  };
+}
+
+// A failure that puts the request itself at fault: resending it as it is can't help.
+struct Fault {
+  bool too_long;
+  const std::string& wording;  // what the API said, which may state its limit
+};
+
+std::optional<Fault> at_fault(const HttpResult& r, const StreamAccumulator& acc, Api api, const std::string& problem) {
+  if (!r.error.empty()) return std::nullopt;
+  if (!answered(r)) {
+    if (r.status != 400 && r.status != 413) return std::nullopt;
+    return Fault{r.status == 413 || says_too_long(r.error_body), r.error_body};
+  }
+  if (acc.error_type.empty() || api == Api::AnthropicMessages) return std::nullopt;
+  const bool too_long = says_too_long(problem);
+  if (!too_long && acc.error_type != "invalid_prompt") return std::nullopt;
+  return Fault{too_long, problem};
+}
+
 // Appends in one write, so lines from several agents don't mix.
 void append_line(const std::string& path, std::string text) {
   text += '\n';
@@ -269,6 +414,51 @@ void withhold(Value& result, const std::string& problem) {
   result.set("is_error", true);
 }
 
+// How a request with results withheld went. failed: cancelled, or a failure that says nothing about the results.
+enum class Resend { accepted, refused, failed };
+
+// Sends again without the most likely result, then without any, until one is accepted. Otherwise they are put back.
+template <class Send>
+Resend without_results(const ToolResults& results, const std::string& problem, Send send) {
+  std::vector<std::vector<Value*>> attempts;
+  if (!results.suspects.empty()) attempts.push_back(results.suspects);
+  if (results.suspects.size() != results.all.size()) attempts.push_back(results.all);
+  std::vector<Value> originals;
+  for (const Value* b : results.all) originals.push_back(*b);
+
+  Resend went = Resend::refused;
+  for (size_t n = 0; n < attempts.size() && went == Resend::refused; ++n) {
+    for (Value* b : attempts[n]) withhold(*b, problem);
+    went = send();
+  }
+  if (went != Resend::accepted)
+    for (size_t i = 0; i < results.all.size(); ++i) *results.all[i] = std::move(originals[i]);
+  return went;
+}
+
+// ---- usage log ----
+
+template <class Metrics>
+void add_feedback(Value& line, const Metrics& checks, bool watching) {
+  line.set("feedback_ms", checks.elapsed_ms + checks.observation_ms);
+  line.set("feedback_check_ms", checks.elapsed_ms);
+  line.set("feedback_checks", checks.checks);
+  line.set("feedback_skipped", checks.skipped);
+  line.set("feedback_timed_out", checks.timed_out);
+  line.set("watch", watching);
+  line.set("full_snapshots", checks.full_snapshots);
+  line.set("incremental_snapshots", checks.incremental_snapshots);
+  line.set("watch_fallbacks", checks.watch_fallbacks);
+}
+
+// When the first of each thing arrived.
+template <class Timing>
+void add_timing(Value& line, const Timing& timing) {
+  if (timing.first_delta >= 0) line.set("first_delta_ms", timing.first_delta);
+  if (timing.first_text >= 0) line.set("first_text_ms", timing.first_text);
+  if (timing.first_tool >= 0) line.set("first_tool_ms", timing.first_tool);
+}
+
 }  // namespace
 
 std::string Agent::retention() const {
@@ -327,56 +517,24 @@ bool Agent::wants_summaries() const {
 }
 
 std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
-  const CacheInfo& cache = info_.cache;
   const std::string kept = retention();
   const int configured_limit = configured_output_limit(cfg_.provider, cfg_.model, cfg_.max_tokens);
   const int output_limit = configured_limit ? configured_limit : cfg_.max_tokens;
-
-  if (cfg_.api == Api::OpenAICompletions) {
-    CompletionsRequest req{cfg_.model, request_effort(), output_limit, false, false, compact_now, cfg_.completions};
-    if (const ProviderModel* model = find_provider_model(cfg_.provider, cfg_.model)) {
-      req.reasoning = model->reasoning;
-      req.images = model->images;
-    }
-    Value body = completions_body(req, system_.at(0)["text"].as_str(), tools_, messages_, count);
-    tune_completions(cfg_.provider, cfg_.model, body);
-    return body.dump();
-  }
-
+  if (cfg_.api == Api::OpenAICompletions)
+    return completions_payload(cfg_, request_effort(), output_limit, compact_now, system_, tools_, messages_, count);
   if (cfg_.api == Api::OpenAIResponses) {
-    ResponsesRequest req{cfg_.model, request_effort(), session_, compact_now};
-    if (kept == "none" || cache.style == CacheInfo::Style::OpenCode) req.cache_key.clear();  // OpenCode: see headers()
-    req.custom_tools = info_.custom_tools;
-    req.lite = info_.responses_lite;
-    req.verbosity = info_.verbosity;
+    ResponsesRequest req = responses_request(cfg_, info_, request_effort(), session_, kept, compact_now);
     req.summaries = wants_summaries() && !compact_now;
-    add_cache_fields(req, cache.style, kept, cache.long_value);
-    const std::string& instructions = system_.at(0)["text"].as_str();
-    Value body = responses_body(req, instructions, tools_);
-    if (configured_limit) body.set("max_output_tokens", output_limit);
-    Array input = responses_input(req, instructions, tools_, messages_, count, info_.effort_updates);
-    if (compact_now) input.push_back(summary_request());
-    body.set("input", Value(std::move(input)));
-    return body.dump();
+    return responses_payload(req, system_, tools_,
+                             configured_limit ? std::optional<int>(output_limit) : std::nullopt, messages_, count,
+                             info_.effort_updates);
   }
-
-  // A warming request writes or reads the cache and stops: no output is billed. It can't be streamed.
-  Object body{{"model", cfg_.model}, {"max_tokens", warm ? 0 : output_limit}, {"stream", !warm}};
-  auto field = [&body](const char* key, Value value) { body.emplace_back(key, std::move(value)); };
-  // Automatic prompt caching: the whole prefix is reused across turns.
-  if (kept != "none" && cfg_.messages.cache_control) {
-    Object control{{"type", "ephemeral"}};
-    if (kept == "long") control.emplace_back("ttl", cache.long_value);
-    field("cache_control", Value(std::move(control)));
-  }
-  if (cfg_.messages.thinking)
-    field("thinking", Value(Object{{"type", "adaptive"}, {"display", cfg_.show_thinking ? "summarized" : "omitted"}}));
-  if (cfg_.messages.effort) field("output_config", Value(Object{{"effort", request_effort()}}));
-  field("system", system_);
-  field("tools", tools_);
-  if (fallbacks()) field("fallbacks", "default");
-  if (compact_now) field("compaction", Value(Object{{"type", "summarize"}}));
-  return with_messages(std::move(body), [&](std::string& s) { append_messages(s, count); });
+  Object head = messages_head(cfg_, request_effort(), output_limit, kept, info_.cache.long_value, warm);
+  head.emplace_back("system", system_);
+  head.emplace_back("tools", tools_);
+  if (fallbacks()) head.emplace_back("fallbacks", "default");
+  if (compact_now) head.emplace_back("compaction", Value(Object{{"type", "summarize"}}));
+  return with_messages(std::move(head), [&](std::string& s) { append_messages(s, count); });
 }
 
 bool Agent::headers(bool compact_now, const std::string& rejected_token, std::vector<std::string>& out, std::string& token,
@@ -408,56 +566,15 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
   try { body = build_body(count, compact_now); }
   catch (const std::invalid_argument& e) { fe_->notice(Frontend::Level::Error, e.what()); return false; }
   const bool sent_long_cache = retention() == "long";
-  const std::string url = cfg_.base_url + std::string(request_path(cfg_.api));
+  Delivery delivery(cfg_, socket_, http_, *cancel_, std::move(body));
   std::string rejected_token;
   WritingProgress writing([this](const Writing& w) { fe_->tool_writing(w); });
-
-  // What the user sees of the reply as it arrives.
-  const auto visible_block = [this](const Value& b) { return cfg_.show_thinking || b["type"].as_str() != "thinking"; };
-  StreamCallbacks cbs = {
-      [this, visible_block](const Value& b) {
-        if (b["type"].as_str() == "tool_use") timing_.mark(timing_.first_tool);
-        if (visible_block(b)) fe_->block_start(b["type"].as_str());
-      },
-      [this](std::string_view kind, std::string_view text) {
-        if (text.empty()) return;
-        timing_.mark(timing_.first_delta);
-        if (kind == "text") {
-          timing_.mark(timing_.first_text);
-          partial_ += text;
-          fe_->text_delta(text);
-        } else if (cfg_.show_thinking) {
-          fe_->thinking_delta(text);
-        }
-      },
-      [this, visible_block](const Value& b) { if (visible_block(b)) fe_->block_stop(b); },
-      [&writing](size_t block, const std::string& tool, bool raw, std::string_view text) { writing.feed(block, tool, raw, text); },
-      wants_summaries(),
-  };
+  StreamCallbacks cbs = show_reply(*fe_, cfg_.show_thinking, timing_, partial_, writing, wants_summaries());
   const bool own_summary = cfg_.api != Api::AnthropicMessages && compact_now;  // an ordinary reply, which isn't for the user
   if (own_summary) {
     cbs = {};
     fe_->block_start("compaction");
   }
-
-  Value parsed;  // the body, for the WebSocket, which sends it inside a message
-  // One attempt: over the WebSocket where it can be used, else over HTTP.
-  const auto deliver = [&](const std::vector<std::string>& hdrs) {
-    const std::atomic<bool>* interrupt = compact_now ? nullptr : fe_->send_now();
-    transport_ = "http";
-    if (cfg_.websocket && cfg_.api == Api::OpenAIResponses && !socket_.unsupported()) {
-      if (parsed.is_null()) parsed = json::parse(body);
-      HttpResult r = socket_.stream(url, hdrs, parsed,
-                                    [&acc](std::string_view type, std::string_view data) { acc.handle(type, data); }, *cancel_,
-                                    interrupt);
-      if (!socket_.fell_back()) {
-        transport_ = socket_.last_was_incremental() ? "websocket-incremental" : "websocket";
-        return r;
-      }
-    }
-    SseParser sse([&acc](std::string_view ev, std::string_view data) { acc.handle(ev, data); });
-    return http_.post_stream(url, hdrs, body, [&sse](std::string_view d) { sse.feed(d); }, *cancel_, 0, interrupt);
-  };
 
   // Counts what an attempt used, even if it was cut off.
   const auto record = [&](const HttpResult& r, std::chrono::steady_clock::time_point started, bool complete) {
@@ -472,7 +589,7 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
     used += acc.compaction_usage;
     ++requests_;
     const auto elapsed = std::chrono::steady_clock::now() - started;
-    note_usage(used, compact_now, complete, r.error.empty() ? r.status : 0, body.size(),
+    note_usage(used, compact_now, complete, r.error.empty() ? r.status : 0, delivery.size(),
                std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
   };
 
@@ -490,13 +607,6 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
     return nullptr;
   };
 
-  // The request itself is at fault: leave it to the caller, who may be able to change it.
-  const auto reject = [&](const std::string& problem, bool too_long, const std::string& wording) {
-    rejected = {problem, too_long};
-    if (too_long) learn_window(wording);
-    return false;
-  };
-
   for (int attempt = 1;; ++attempt) {
     std::vector<std::string> hdrs;
     std::string token, sign_in_error;
@@ -510,7 +620,7 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
     const auto started = std::chrono::steady_clock::now();
     timing_ = {started};
     const HttpResult r = [&] {
-      HttpResult result = deliver(hdrs);
+      HttpResult result = delivery.post(hdrs, acc, compact_now ? nullptr : fe_->send_now(), transport_);
       if (!result.aborted && answered(result)) acc.finish();
       return result;
     }();
@@ -531,23 +641,24 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
     }
 
     std::string problem = describe_failure(r, acc);
-    if (r.error.empty() && !answered(r)) {
+    const bool http_error = r.error.empty() && !answered(r);
+    if (http_error) {
       if (r.status == 401 && cfg_.get_token && rejected_token.empty()) {
         rejected_token = token;  // get another one, once
         continue;
       }
       if (const char* dropped = give_up_option(r)) {
-        body = build_body(count, compact_now);
-        parsed = Value();
+        delivery.replace(build_body(count, compact_now));
         fe_->notice(Frontend::Level::Info, dropped);
         continue;
       }
-      if (r.status == 400 || r.status == 413)
-        return reject(problem, r.status == 413 || says_too_long(r.error_body), r.error_body);
-    } else if (r.error.empty() && !acc.error_type.empty() && cfg_.api != Api::AnthropicMessages &&
-               (says_too_long(problem) || acc.error_type == "invalid_prompt")) {
-      if (acc.got_content) fe_->reply_discarded();
-      return reject(problem, says_too_long(problem), problem);
+    }
+    // Left to the caller, who may be able to change the request.
+    if (const std::optional<Fault> fault = at_fault(r, acc, cfg_.api, problem)) {
+      if (!http_error && acc.got_content) fe_->reply_discarded();
+      rejected = {problem, fault->too_long};
+      if (fault->too_long) learn_window(fault->wording);
+      return false;
     }
 
     const bool can_retry = worth_retrying(r, acc);
@@ -592,16 +703,7 @@ void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, si
                     {"tool_previews", cfg_.tool_previews},
                     {"feedback", cfg_.feedback},
                     {"woken", woken_}});
-  const auto& checks = feedback_.metrics();
-  line.set("feedback_ms", checks.elapsed_ms + checks.observation_ms);
-  line.set("feedback_check_ms", checks.elapsed_ms);
-  line.set("feedback_checks", checks.checks);
-  line.set("feedback_skipped", checks.skipped);
-  line.set("feedback_timed_out", checks.timed_out);
-  line.set("watch", cfg_.feedback && cfg_.watch);
-  line.set("full_snapshots", checks.full_snapshots);
-  line.set("incremental_snapshots", checks.incremental_snapshots);
-  line.set("watch_fallbacks", checks.watch_fallbacks);
+  add_feedback(line, feedback_.metrics(), cfg_.feedback && cfg_.watch);
   line.set("tool_ms", tool_ms_);
   line.set("parallel_reads", parallel_reads_);
   line.set("tool_attempts", tool_attempts_);
@@ -612,9 +714,7 @@ void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, si
   line.set("output", u.output);
   line.set("reasoning", u.reasoning);
   if (std::string_view(kind) == "reply") {
-    if (timing_.first_delta >= 0) line.set("first_delta_ms", timing_.first_delta);
-    if (timing_.first_text >= 0) line.set("first_text_ms", timing_.first_text);
-    if (timing_.first_tool >= 0) line.set("first_tool_ms", timing_.first_tool);
+    add_timing(line, timing_);
     line.set("transport", transport_);
   }
   if (!ok && status) line.set("status", static_cast<double>(status));
@@ -687,28 +787,19 @@ bool Agent::send(StreamAccumulator& acc, bool compact_now, Rejected& rejected) {
   const bool shifted = cfg_.api == Api::AnthropicMessages && info_.effort_updates;
   ToolResults results = tool_results_from(messages_, from, shifted, rejected.problem);
   guess_suspects(results, rejected.too_long);
-  std::vector<std::vector<Value*>> attempts;
-  if (!results.suspects.empty()) attempts.push_back(results.suspects);
-  if (results.suspects.size() != results.all.size()) attempts.push_back(results.all);
-
-  std::vector<Value> originals;
-  for (const Value* b : results.all) originals.push_back(*b);
-  bool ok = false;
-  Rejected again;
-  for (size_t n = 0; n < attempts.size() && !ok; ++n) {
-    for (Value* b : attempts[n]) withhold(*b, rejected.problem);
-    ok = request(acc, messages_.size(), compact_now, again);
-    if (!ok && again.problem.empty()) break;  // cancelled, or a failure that says nothing about the results
-  }
-  if (ok) {
+  const Resend went = without_results(results, rejected.problem, [&] {
+    Rejected again;
+    if (request(acc, messages_.size(), compact_now, again)) return Resend::accepted;
+    return again.problem.empty() ? Resend::failed : Resend::refused;
+  });
+  if (went == Resend::accepted) {
     for (size_t i = from; i < messages_.size(); ++i) change(i, 1, {Value(messages_[i])});  // save what was replaced
     known_mcp_ = {};
     feedback_.forget_content();
     fe_->notice(Frontend::Level::Warn, "The API didn't accept a tool result, so the model was told that instead: " + rejected.problem);
     return true;
   }
-  for (size_t i = 0; i < results.all.size(); ++i) *results.all[i] = std::move(originals[i]);
-  if (!attempts.empty() && again.problem.empty()) {
+  if (went == Resend::failed) {
     rejected = {};  // already reported, or cancelled
     return false;
   }

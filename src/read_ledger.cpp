@@ -4,6 +4,38 @@
 #include <algorithm>
 
 namespace ax {
+namespace {
+
+using Ranges = std::map<long, long>;  // first line -> last, neither overlapping nor touching
+
+std::string span(long first, long last) { return std::to_string(first) + "-" + std::to_string(last); }
+
+std::string list(const Ranges& ranges) {
+  std::string out;
+  for (const auto& [first, last] : ranges) out += (out.empty() ? "" : ", ") + span(first, last);
+  return out;
+}
+
+bool covers(const Ranges& ranges, long first, long last) {
+  return std::any_of(ranges.begin(), ranges.end(),
+                     [&](const auto& range) { return range.first <= first && range.second >= last; });
+}
+
+// Adds a range, taking in those it overlaps or touches.
+void merge(Ranges& ranges, long first, long last) {
+  for (auto it = ranges.begin(); it != ranges.end();) {
+    if (it->first > last + 1 || it->second + 1 < first) {
+      ++it;
+      continue;
+    }
+    first = std::min(first, it->first);
+    last = std::max(last, it->second);
+    it = ranges.erase(it);
+  }
+  ranges[first] = last;
+}
+
+}  // namespace
 
 std::string ReadLedger::refuse_write(const std::string& name, const json::Value& input) const {
   const ToolContext context{cwd_, nullptr};
@@ -27,37 +59,29 @@ std::string ReadLedger::refuse_replace(const std::string& path, const std::strin
   if (same && read->seen && !read->digest.empty()) return "";
 
   const std::string how = " with read_file first, then write it, or " + instead + ".";
-  if (same && !read->seen && !read->lines.empty()) {
-    if (read->lines.size() == 1 && read->lines.begin()->first == 1 && read->lines.begin()->second == read->total)
-      return "Not written: line " + std::to_string(read->cut_line) + " of " + rel(path) +
-             " is too long for read_file to show in full, so you haven't seen all of it. Instead, " + instead + ".";
-    std::string ranges;
-    for (const auto& [first, last] : read->lines) {
-      if (!ranges.empty()) ranges += ", ";
-      ranges += std::to_string(first) + "-" + std::to_string(last);
-    }
-    return "Not written: you have only read lines " + ranges + " of " + rel(path) + ", which has " +
-           std::to_string(read->total) + ". Read the rest" + how;
+  if (!same || read->seen || read->lines.empty()) {
+    const char* why = !read || same ? " already exists and you haven't read its current content."
+                                    : " changed since you last read it.";
+    return "Not written: " + rel(path) + why + " Read it" + how;
   }
-  const char* why = !read || same ? " already exists and you haven't read its current content."
-                                  : " changed since you last read it.";
-  return "Not written: " + rel(path) + why + " Read it" + how;
+  // Every line was asked for, so what is missing is the rest of a line too long to show.
+  if (read->lines == Ranges{{1, read->total}})
+    return "Not written: line " + std::to_string(read->cut_line) + " of " + rel(path) +
+           " is too long for read_file to show in full, so you haven't seen all of it. Instead, " + instead + ".";
+  return "Not written: you have only read lines " + list(read->lines) + " of " + rel(path) + ", which has " +
+         std::to_string(read->total) + ". Read the rest" + how;
 }
 
 bool ReadLedger::after_read(const std::string& path, ToolResult& result, bool notes) {
   Read& read = reads_[path];
   const bool same_content = read.digest.empty() || result.file_digest.empty() || read.digest == result.file_digest;
   const bool changed = read.stamp != read_stamp_ || !same_content || read.stale;
-  long first = result.first_line, last = result.last_line;
+  const long first = result.first_line, last = result.last_line;
   // Unchanged lines read before are still in the conversation; showing them again would only add them to every
   // later request. Asking for exactly the same once more shows them.
-  if (notes && !changed && result.total_lines > 0) {
-    const bool covered = std::any_of(read.lines.begin(), read.lines.end(), [&](const auto& range) {
-      return range.first <= first && range.second >= last;
-    });
-    const std::string lines = std::to_string(first) + "-" + std::to_string(last);
-    const std::string key = path + ":" + lines;
-    if (covered && key != not_shown_) {
+  if (notes && !changed && result.total_lines > 0 && covers(read.lines, first, last)) {
+    const std::string lines = span(first, last);
+    if (const std::string key = path + ":" + lines; key != not_shown_) {
       not_shown_ = key;
       result.text = "[serane] Not shown again: lines " + lines + " of " + rel(path) +
                     " haven't changed since you read them earlier in this conversation, so they are above. If you "
@@ -69,20 +93,10 @@ bool ReadLedger::after_read(const std::string& path, ToolResult& result, bool no
   if (changed) read = Read{read_stamp_};
   if (!result.file_digest.empty()) read.digest = result.file_digest;
   if (read.seen || result.total_lines <= 0) return false;
-  // Merge in the ranges this one overlaps or touches.
-  for (auto it = read.lines.begin(); it != read.lines.end();) {
-    if (it->first > last + 1 || it->second + 1 < first) {
-      ++it;
-      continue;
-    }
-    first = std::min(first, it->first);
-    last = std::max(last, it->second);
-    it = read.lines.erase(it);
-  }
-  read.lines[first] = last;
+  merge(read.lines, first, last);
   read.total = result.total_lines;
   if (result.cut_line) read.cut_line = result.cut_line;
-  read.seen = !read.cut_line && first == 1 && last == read.total;
+  read.seen = !read.cut_line && read.lines == Ranges{{1, read.total}};
   return false;
 }
 
