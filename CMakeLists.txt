@@ -188,8 +188,7 @@ option(SERANE_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
 if(SERANE_SANITIZE)
   foreach(t axcore serane ax_tests provider_protocol_tests compaction_tests feedback_tests event_tests watch_tests wake_tests team_tests)
     target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-    target_link_options(${t} PRIVATE -fsanitize=address,undefined)
   endforeach()
-  # Every other test links the instrumented axcore too, so needs the runtime.
+  # Everything that links the instrumented axcore needs the runtime.
   target_link_options(axcore INTERFACE -fsanitize=address,undefined)
 endif()

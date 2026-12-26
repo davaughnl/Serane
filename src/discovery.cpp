@@ -123,9 +123,6 @@ class FunctionScope {
   Entry pending_{};
   std::vector<Entry> stack_;
 };
-}  // namespace
-
-namespace {
 
 // The declarations from line `offset` on, as many as fit.
 ToolResult outline_of(View data, long offset) {

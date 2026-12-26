@@ -47,6 +47,8 @@ bool window_size(int& rows, int& cols) {
   return rows >= kMinRows && cols >= kMinCols;
 }
 
+bool continuation_byte(char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; }
+
 // `s` on one line, with nothing in it that the terminal would act on.
 std::string one_line(const std::string& s) {
   std::string out;
@@ -62,7 +64,7 @@ std::string one_line(const std::string& s) {
 // take two, and some others are counted as two to be safe.
 std::string fit(const std::string& s, int width, bool keep_end) {
   const auto next = [&](size_t i) {
-    for (++i; i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80;) ++i;
+    for (++i; i < s.size() && continuation_byte(s[i]);) ++i;
     return i;
   };
   // U+1100 and up, except for the punctuation and symbols in U+2000-U+2E7F.
@@ -128,8 +130,6 @@ void ignore_resizes() {
   signal(SIGWINCH, SIG_DFL);
   g_resize_fd = -1;
 }
-
-bool continuation_byte(char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; }
 
 }  // namespace
 
@@ -243,7 +243,7 @@ std::vector<std::string> MessageQueue::take_messages() {
 std::string MessageQueue::take_next() {
   if (command_first()) return pop();
   std::string prompt;
-  while (!empty() && !command_first()) prompt += (prompt.empty() ? "" : "\n\n") + pop();
+  for (const std::string& message : take_messages()) prompt += (prompt.empty() ? "" : "\n\n") + message;
   return prompt;
 }
 

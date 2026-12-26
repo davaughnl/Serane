@@ -430,7 +430,7 @@ void Agent::finish_saving() {
 
 void Agent::expect_prompt() {
   // Without TLS there is little to wait for. A WebSocket is another connection, and is opened with the request.
-  if (cfg_.base_url.rfind("https://", 0) != 0 || (cfg_.websocket && cfg_.api == Api::OpenAIResponses)) return;
+  if (!cfg_.base_url.starts_with("https://") || (cfg_.websocket && cfg_.api == Api::OpenAIResponses)) return;
   http_.connect_early(cfg_.base_url);
 }
 
