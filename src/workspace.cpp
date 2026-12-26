@@ -12,7 +12,6 @@
 
 namespace fs = std::filesystem;
 namespace ax {
-namespace {
 constexpr size_t kMaxGitFiles = 100000, kMaxWalkFiles = 20000;
 constexpr long kSnapshotTimeoutMs = 5000;
 bool skipped_dir(const std::string& name) {
@@ -20,8 +19,6 @@ bool skipped_dir(const std::string& name) {
   static const std::set<std::string> heavy = {"node_modules", "target", "dist", "out", "__pycache__",
                                               "venv", "vendor", "Pods", "DerivedData"};
   return heavy.count(name) || name.rfind("build", 0) == 0 || name.rfind("cmake-build-", 0) == 0;
-}
-
 }
 
 bool in_dependency_dir(const std::string& path) {

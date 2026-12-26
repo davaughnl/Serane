@@ -27,7 +27,6 @@ enum class EventKind : uint8_t {
   Wake,             // wake rules fired and start a turn: text is what fired
   kCount
 };
-const char* event_kind_name(EventKind kind);
 
 struct Event {
   EventKind kind = EventKind::ToolCall;

@@ -3,6 +3,7 @@
 #include "file_io.hpp"
 #include "rpc.hpp"
 #include "run_process.hpp"
+#include "util.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -32,12 +33,6 @@ unsigned le16(std::string_view d, size_t at) {
 }
 unsigned le24(std::string_view d, size_t at) { return le16(d, at) | (static_cast<unsigned char>(d[at + 2]) << 16); }
 unsigned be32(std::string_view d, size_t at) { return (be16(d, at) << 16) | be16(d, at + 2); }
-
-std::string lower_extension(const std::string& path) {
-  std::string ext = fs::path(path).extension().string();
-  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
-  return ext;
-}
 
 const char* image_mime(std::string_view d) {
   if (d.starts_with("\x89PNG")) return "image/png";

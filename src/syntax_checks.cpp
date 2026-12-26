@@ -3,6 +3,7 @@
 #include "json.hpp"
 #include "path_policy.hpp"
 #include "run_process.hpp"
+#include "util.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -18,12 +19,6 @@ namespace fs = std::filesystem;
 namespace ax {
 namespace {
 constexpr size_t kMaxCheckErrors = 8;
-std::string lower_ext(const std::string& path) {
-  std::string e = fs::path(path).extension().string();
-  std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return e;
-}
-
 bool read_text(const std::string& path, std::string& out) {
   std::ifstream f(path, std::ios::binary);
   if (!f) return false;
@@ -167,7 +162,7 @@ CheckResult check_c_family(SyntaxChecks& checks, const std::string& path, const 
   // Never run the compiler path from the database, only a known compiler name from PATH.
   std::string comp = fs::path(entry->args[0]).filename().string();
   static const std::set<std::string> known = {"c++", "g++", "clang++", "cc", "gcc", "clang"};
-  bool borrowed_is_c = lower_ext(entry->file) == ".c";
+  bool borrowed_is_c = lower_extension(entry->file) == ".c";
   if (!known.count(comp)) comp = borrowed_is_c ? "cc" : "c++";
 
   std::vector<std::string> argv = {comp, "-fsyntax-only"};
@@ -275,7 +270,7 @@ std::vector<std::string> safe_compile_flags(const std::vector<std::string>& args
 
 static CheckResult run_check(SyntaxChecks& checks, const std::string& abs_path, const std::string& cwd,
                              const std::atomic<bool>* cancel, long timeout_ms) {
-  std::string ext = lower_ext(abs_path);
+  std::string ext = lower_extension(abs_path);
   if (ext == ".json") return check_json(abs_path);
   if (is_c_family(ext)) return check_c_family(checks, abs_path, ext, cwd, cancel, timeout_ms);
   ToolCheck tc;
@@ -322,7 +317,7 @@ CheckResult SyntaxChecks::run(const std::string& path, const std::string& cwd,
                        : cancel && cancel->load() ? CheckResult{CheckStatus::Cancelled, "[serane check] cancelled"}
                                                : run_check(*this, path, cwd, cancel, timeout_ms);
   result.version = version;
-  result.workspace_dependent = is_c_family(lower_ext(path)) &&
+  result.workspace_dependent = is_c_family(lower_extension(path)) &&
       (result.status == CheckStatus::Passed || result.status == CheckStatus::Failed);
   result.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
   if (stamp_of(path) != version) {

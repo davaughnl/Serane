@@ -24,11 +24,6 @@ namespace {
 constexpr size_t kMaxFiles = 20000;
 constexpr uintmax_t kMaxBytes = 64u << 20;  // hashed at every start, for a project's plugin
 
-std::string hex(const std::string& raw) {
-  std::string out;
-  for (unsigned char c : raw) out += "0123456789abcdef"[c >> 4], out += "0123456789abcdef"[c & 15];
-  return out;
-}
 
 // A regular file in the plugin, links resolved, or "" if there is none. A link must not lead to the user's other files.
 std::string own_file(const fs::path& path, const Plugin& p) {
@@ -139,7 +134,7 @@ constexpr void (*kLoaders[])(const Source&, Plugin&) = {load_servers, load_skill
 // ---- the user's approvals of project plugins
 
 // One line for each approval: a digest of where the plugin is and what was in it. Any change needs another.
-std::string approval_line(const Plugin& p, const std::string& digest) { return hex(sha256(p.dir + '\0' + digest)); }
+std::string approval_line(const Plugin& p, const std::string& digest) { return hex_encode(sha256(p.dir + '\0' + digest)); }
 std::string approvals_file() { return expand_home("~/.serane/trusted-plugins"); }
 
 bool approved(const std::string& line) {
@@ -204,7 +199,7 @@ std::string plugin_digest(const std::string& dir, std::string& error) {
     }
     if (!error.empty()) return "";
   }
-  return hex(sum.finish());
+  return hex_encode(sum.finish());
 }
 
 bool read_plugin(const std::string& dir, const std::string& cwd, Plugin& out, std::string& error,

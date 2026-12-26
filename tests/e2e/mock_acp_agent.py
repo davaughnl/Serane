@@ -1,4 +1,4 @@
-"""Mock ACP agent (like claude-agent-acp) for testing `ax -a`. argv[1]: log file."""
+"""Mock ACP agent (like claude-agent-acp) for testing `serane -a`. argv[1]: log file."""
 import json, sys
 
 log = open(sys.argv[1], "a")

@@ -1,4 +1,4 @@
-// `ax -a <agent>`: ax's terminal UI in front of another ACP agent. The agent
+// `serane -a <agent>`: Serane's terminal UI in front of another ACP agent. The agent
 // brings its own model access (Claude, ChatGPT or Gemini sign-in), so this works
 // with existing subscriptions and no API key.
 #include <signal.h>
@@ -35,14 +35,6 @@ namespace {
 using json::Array;
 using json::Object;
 using json::Value;
-
-std::string read_text(const std::string& p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return "";
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return std::move(ss).str();
-}
 
 // Text shown for a tool call's content when it finishes.
 std::string content_text(const Value& content) {
@@ -151,7 +143,7 @@ struct Client {
     std::string path = p["path"].as_str();
     if (path.empty() || path[0] != '/') return peer.respond_error(id, -32602, "path must be absolute");
     if (method == "fs/read_text_file") {
-      std::string data = read_text(path);
+      std::string data = read_text_or_empty(path);
       std::error_code ec;
       if (data.empty() && !fs::exists(path, ec)) return peer.respond_error(id, -32002, "file not found: " + path);
       long line = static_cast<long>(p["line"].as_num(0)), limit = static_cast<long>(p["limit"].as_num(0));

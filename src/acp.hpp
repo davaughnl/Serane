@@ -1,6 +1,6 @@
 // Agent Client Protocol (agentclientprotocol.com), protocol version 1.
-//   run_acp_agent:  `ax acp` — ax as an agent inside Zed, serane or any ACP client.
-//   run_acp_client: `ax -a <agent>` — ax's terminal UI driving another ACP agent
+//   run_acp_agent:  `serane acp` — Serane as an agent inside Zed, serane or any ACP client.
+//   run_acp_client: `serane -a <agent>` — Serane's terminal UI driving another ACP agent
 //                   (Claude Code, Codex, Gemini CLI, fx, opencode...).
 #pragma once
 

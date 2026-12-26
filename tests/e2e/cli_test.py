@@ -704,7 +704,7 @@ def test_instructions():
 
 
 def test_login_env():
-    """`ax acp` started with a bare PATH, as by an app from the Dock."""
+    """`serane acp` started with a bare PATH, as by an app from the Dock."""
     home, tools = os.path.join(work, "login_home"), os.path.join(work, "login tools")
     os.makedirs(home)
     os.makedirs(tools)
@@ -743,7 +743,7 @@ def test_login_env():
 
     setup = f'export PATH="{tools}:$PATH" LOGIN_VAR=yes KEPT=shell\n'
     out, err, _ = run('echo "Welcome $(pwd)"\necho noise >&2\n' + setup)
-    check("tool ran: yes editor" in out and not err, "ax acp finds tools from the login shell, and keeps the editor's values",
+    check("tool ran: yes editor" in out and not err, "serane acp finds tools from the login shell, and keeps the editor's values",
           out + err)
     out, err, _ = run(setup + 'export LOGIN_VAR="${ANTHROPIC_API_KEY:+had a key}"\n')
     check("tool ran: had a key editor" in out, "startup files can see which keys are set", out + err)
@@ -1738,9 +1738,9 @@ def test_acp_client():
         api = Api([])
         p = subprocess.run([AX, "-a", "mock", prompt], cwd=ws, env=api.env, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=30)
-        check(p.returncode == expected, f"ax -a: {prompt} exits {expected}", p.stdout + p.stderr)
+        check(p.returncode == expected, f"serane -a: {prompt} exits {expected}", p.stdout + p.stderr)
     code, screens, _ = on_terminal([], ["1"], ("-a", "mock", "ask"), "› ".encode())
-    check(code == 0 and "y" * 1000 + "END" in screens[0], "ax -a approvals show the whole input", repr(screens))
+    check(code == 0 and "y" * 1000 + "END" in screens[0], "serane -a approvals show the whole input", repr(screens))
 
 
 def test_caching():

@@ -8,6 +8,9 @@
 namespace ax {
 
 // Reads all of a file of at most 16 MB. Says why not in `error`.
+// Whole file, or "" if it can't be read. No size cap: for config-sized files the caller trusts.
+std::string read_text_or_empty(const std::filesystem::path& p);
+bool try_read_text(const std::filesystem::path& p, std::string& out);
 bool read_all(const std::filesystem::path& p, std::string& out, std::string& error);
 // Follows symlinks at the end of `p`, even to a file that doesn't exist yet. False for a loop or an unreadable link.
 bool follow_links(std::filesystem::path& p);

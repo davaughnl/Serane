@@ -106,7 +106,7 @@ In a session in the terminal, a plugin's server can ask which background process
 ```json
 {"jsonrpc": "2.0", "id": "a", "method": "serane/processes", "params": {}}
 {"jsonrpc": "2.0", "id": "a", "result": {"processes": [
-  {"id": 1, "command": "npm run dev", "running": true, "status": "still running", "log": "/tmp/ax-x/1.log"}]}}
+  {"id": 1, "command": "npm run dev", "running": true, "status": "still running", "log": "/tmp/serane-x/1.log"}]}}
 ```
 
 `log` is a file with the output so far, as plain text, which grows while the process runs. Once it ends, `<log>.end` says how.

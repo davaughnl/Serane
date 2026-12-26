@@ -1,5 +1,5 @@
 // Apps started from the macOS Dock or a Linux desktop get a bare environment, without the
-// PATH your shell sets up, so commands like npm or cargo aren't found. `ax acp` is started
+// PATH your shell sets up, so commands like npm or cargo aren't found. `serane acp` is started
 // by such apps, so it loads the login shell's environment once at startup.
 #pragma once
 

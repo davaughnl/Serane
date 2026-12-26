@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Export English PNG charts from the completed harness comparison."""
+"""Export English SVG charts from the completed harness comparison."""
 
 import html
 import json
 from pathlib import Path
-import subprocess
 
 RESULTS = Path(__file__).resolve().parent
 OUTPUT = RESULTS / "charts"
@@ -62,8 +61,7 @@ def export(filename, title, parts, note=""):
     svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="565" '
            'viewBox="0 0 1000 565" font-family="DejaVu Sans, sans-serif" fill="#223142">'
            + "".join(header + parts) + "</svg>")
-    subprocess.run(["rsvg-convert", "--width", "1600", "--output", str(OUTPUT / filename)],
-                   input=svg.encode(), check=True)
+    (OUTPUT / filename).write_text(svg, encoding="utf-8")
 
 
 def accuracy(row):
@@ -130,7 +128,7 @@ def efficiency_chart():
         parts.extend([label(left-15, y+16, NAMES.get(name, name), anchor="end"),
                       rect(left, y, width, 23, COLORS[name]),
                       label(left+width+12, y+16, f"{value:.4f}", bold=True)])
-    export("efficiency-ranking.png", "Efficiency ranking", parts,
+    export("efficiency-ranking.svg", "Efficiency ranking", parts,
            f"Higher is better · Success rate as a fraction · Median from {common} shared tasks · One Pi attempt lacks token usage")
 
 
@@ -138,22 +136,22 @@ def main():
     OUTPUT.mkdir(exist_ok=True)
     time_note = f"Timing uses the {common} tasks that all harnesses passed within the time limit."
     cost_note = "Costs are estimated from recorded tokens. One Pi attempt lacks token usage."
-    line_chart("success-vs-time.png", "Task success vs. time", "median_common_success_s", 60,
+    line_chart("success-vs-time.svg", "Task success vs. time", "median_common_success_s", 60,
                lambda v: f"{v:.0f} s", "Median time on shared tasks", accuracy, time_note)
-    line_chart("success-vs-cost.png", "Task success vs. cost", "usd", 1.20, money,
+    line_chart("success-vs-cost.svg", "Task success vs. cost", "usd", 1.20, money,
                "Estimated total cost (USD)", accuracy, cost_note)
-    line_chart("tool-success-vs-cost.png", "Tool-call success vs. cost", "usd", 1.20, money,
+    line_chart("tool-success-vs-cost.svg", "Tool-call success vs. cost", "usd", 1.20, money,
                "Estimated total cost (USD)", lambda row: row["tool_ok"]/row["tool_calls"], cost_note)
-    vertical_chart("success-ranking.png", "Task success ranking", accuracy, ascending=False, top_value=1,
+    vertical_chart("success-ranking.svg", "Task success ranking", accuracy, ascending=False, top_value=1,
                    tick=lambda value: f"{value:.0%}",
                    annotate=lambda row: f"{accuracy(row):.1%} ({row['solved']}/{row['graded']})",
                    note="The success rate uses all 24 graded tasks per harness.")
-    vertical_chart("time-ranking.png", "Median task time ranking",
+    vertical_chart("time-ranking.svg", "Median task time ranking",
                    lambda row: row["median_common_success_s"], ascending=True, top_value=60,
                    tick=lambda value: f"{value:.0f} s",
                    annotate=lambda row: f"{row['median_common_success_s']:.2f} s",
                    note=time_note)
-    vertical_chart("cost-ranking.png", "Estimated cost ranking", lambda row: row["usd"], ascending=True,
+    vertical_chart("cost-ranking.svg", "Estimated cost ranking", lambda row: row["usd"], ascending=True,
                    top_value=1.20, tick=money, annotate=lambda row: f"${row['usd']:.4f}", note=cost_note)
     efficiency_chart()
 

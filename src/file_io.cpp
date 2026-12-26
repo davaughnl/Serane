@@ -38,6 +38,23 @@ constexpr size_t kMaxReadBytes = 16 << 20;  // largest file read_all will load
 
 }  // namespace
 
+std::string read_text_or_empty(const fs::path& p) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f) return "";
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  return std::move(ss).str();
+}
+
+bool try_read_text(const fs::path& p, std::string& out) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f) return false;
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  out = ss.str();
+  return true;
+}
+
 bool read_all(const fs::path& p, std::string& out, std::string& error) {
   std::error_code ec;
   if (!fs::exists(p, ec)) { error = "file not found: " + p.string(); return false; }

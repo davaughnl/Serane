@@ -1,6 +1,7 @@
 #include "feedback_state.hpp"
 #include "digest.hpp"
 #include "tools.hpp"
+#include "util.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <vector>
@@ -8,11 +9,6 @@
 namespace ax {
 namespace {
 constexpr size_t kMaxEntries = 32, kMaxNote = 1800, kSummaryBytes = 4000;
-std::string hex(std::string_view data) {
-  std::string out;
-  for (unsigned char c : data) { out += "0123456789abcdef"[c >> 4]; out += "0123456789abcdef"[c & 15]; }
-  return out;
-}
 CheckStatus status_from(const std::string& s) {
   for (auto status : {CheckStatus::Passed, CheckStatus::Failed, CheckStatus::Skipped,
                       CheckStatus::TimedOut, CheckStatus::Cancelled, CheckStatus::Stale})
@@ -29,7 +25,7 @@ std::string snapshot_revision(const Snapshot& snapshot) {
             std::to_string(stamp.ctime_ns) + ":" + std::to_string(stamp.size) + ":" +
             std::to_string(stamp.mode) + ":" + std::to_string(stamp.inode) + ":" + std::to_string(stamp.device) + "\n");
   }
-  return hex(digest.finish());
+  return hex_encode(digest.finish());
 }
 
 void FeedbackState::record(FeedbackEvidence evidence) {

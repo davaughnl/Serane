@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include "acp.hpp"
+#include "file_io.hpp"
 #include "agent.hpp"
 #include "provider.hpp"
 #include "rpc.hpp"
@@ -36,15 +37,6 @@ bool line(const Value& v, const char* key, std::string& out, const std::string& 
     return false;
   }
   out = f->as_str();
-  return true;
-}
-
-bool read_file(const std::string& path, std::string& out) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return false;
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  out = ss.str();
   return true;
 }
 
@@ -124,7 +116,7 @@ bool read_role(const std::string& name, const Value& v, const std::string& where
       error = where + ".instructionsFile must be a path inside " + b;
       return false;
     }
-    if (!read_file(t, role.instructions)) { error = where + ".instructionsFile: can't read " + t; return false; }
+    if (!try_read_text(t, role.instructions)) { error = where + ".instructionsFile: can't read " + t; return false; }
   }
   if (role.instructions.size() > kMaxInstructions) {
     error = where + ": instructions are longer than " + std::to_string(kMaxInstructions) + " bytes";
@@ -238,7 +230,7 @@ bool load_team(const std::string& cwd, bool project_ok, TeamConfig& team, std::s
     }
     std::string text, parse_error;
     Value v;
-    if (!read_file(path, text)) { error = "can't read " + path; return false; }
+    if (!try_read_text(path, text)) { error = "can't read " + path; return false; }
     if (!json::try_parse(text, v, &parse_error)) { error = path + ": " + parse_error; return false; }
     if (!merge_team_file(team, v, path, fs::path(path).parent_path().string(), error)) return false;
     team.files.push_back(path);

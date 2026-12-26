@@ -24,6 +24,19 @@ inline std::string trimmed(std::string_view s, std::string_view space = " \t\r\n
   return from == std::string_view::npos ? "" : std::string(s.substr(from, s.find_last_not_of(space) - from + 1));
 }
 
+inline std::string_view trimmed_view(std::string_view s, std::string_view space = " \t\r\n") {
+  const size_t from = s.find_first_not_of(space);
+  return from == std::string_view::npos ? "" : s.substr(from, s.find_last_not_of(space) - from + 1);
+}
+inline std::string hex_encode(std::string_view data) {
+  std::string out;
+  for (unsigned char c : data) out += "0123456789abcdef"[c >> 4], out += "0123456789abcdef"[c & 15];
+  return out;
+}
+inline std::string lower_extension(const std::string& path) {
+  return lowered(std::filesystem::path(path).extension().string());
+}
+
 // Nothing but the given characters.
 inline bool blank(std::string_view s, std::string_view space = " \t\r\n") {
   return s.find_first_not_of(space) == std::string_view::npos;

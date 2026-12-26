@@ -70,13 +70,7 @@ ReadResult read_line(std::string& line, const IdleWait* wait) {
   }
 }
 
-namespace {
-std::atomic<bool> g_screen_owned{false};
-}  // namespace
-
-bool can_ask_user() { return isatty(STDIN_FILENO) && !g_screen_owned.load(); }
-
-void set_screen_owned(bool owned) { g_screen_owned.store(owned); }
+bool can_ask_user() { return isatty(STDIN_FILENO); }
 
 void discard_pending_input() {
   if (isatty(STDIN_FILENO)) tcflush(STDIN_FILENO, TCIFLUSH);
@@ -122,7 +116,6 @@ void Term::out(std::string_view s) {
   std::lock_guard<std::recursive_mutex> g(mu_);
   const std::string safe = tilde_home(visible(s));
   last_ = safe.back();
-  if (sink_) return sink_(safe, style_);
   std::fwrite(safe.data(), 1, safe.size(), stdout);
   std::fflush(stdout);
 }
@@ -143,28 +136,14 @@ TermMarkdown markdown_on(Term& term) {
 
 void Term::reply(std::string_view s) {
   std::lock_guard<std::recursive_mutex> g(mu_);
-  if (!sink_ && !color_) return out(s);
-  if (!sink_) {
-    TermMarkdown md = markdown_on(*this);
-    md.feed(s);
-    return md.finish();
-  }
-  const std::string safe = tilde_home(visible(s));
-  if (safe.empty()) return;
-  last_ = safe.back();
-  sink_(safe, ansi::markdown);
-}
-
-void Term::set_sink(Sink sink, std::function<void(const std::string&)> reports) {
-  std::lock_guard<std::recursive_mutex> g(mu_);
-  sink_ = std::move(sink);
-  reports_ = std::move(reports);
-  style_ = nullptr;
+  if (!color_) return out(s);
+  TermMarkdown md = markdown_on(*this);
+  md.feed(s);
+  md.finish();
 }
 
 void Term::report(const std::string& sequence) {
   std::lock_guard<std::recursive_mutex> g(mu_);
-  if (reports_) return reports_(sequence);
   control(sequence);
 }
 
@@ -181,14 +160,12 @@ void Term::diff(const std::vector<DiffLine>& lines) {
 
 void Term::style(const char* code) {
   std::lock_guard<std::recursive_mutex> g(mu_);
-  style_ = std::strcmp(code, ansi::reset) == 0 ? nullptr : code;
-  if (!color_ || sink_) return;
+  if (!color_) return;
   std::fputs(code, stdout);
 }
 
 void Term::control(const std::string& codes) {
   std::lock_guard<std::recursive_mutex> g(mu_);
-  if (sink_) return;
   std::fwrite(codes.data(), 1, codes.size(), stdout);
   std::fflush(stdout);
 }

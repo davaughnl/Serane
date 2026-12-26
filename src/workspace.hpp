@@ -20,6 +20,7 @@ FileStamp stamp_of(const std::string& abs_path);
 std::string relative_path(const std::string& cwd, const std::string& abs_path);
 // Whether a path is inside a folder of installed packages, caches or version control (node_modules,
 // .venv, __pycache__, .git and the like), which tools install and nobody edits by hand.
+bool skipped_dir(const std::string& name);
 bool in_dependency_dir(const std::string& path);
 // SHA-256 of a regular file up to 16 MB; empty on failure or a concurrent change.
 std::string file_digest(const std::string& path);

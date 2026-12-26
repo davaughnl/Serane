@@ -23,7 +23,6 @@ struct Choices {
   long typed = -1;
   std::string typed_prompt;
   bool search = false;   // typing narrows the list to what matches
-  bool replies = false;  // the choice goes back to a waiting Dialog, and isn't run as a command
 };
 // The items that have every word of `query` in their label or detail, in any case, and the pinned ones.
 std::vector<size_t> matching(const std::vector<Choice>& items, const std::string& query);

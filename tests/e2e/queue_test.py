@@ -540,7 +540,7 @@ def test_other_agents():
     ax.wait("heard wait")
     ax.type("one\rtwo\r")
     ax.wait("heard one//two")
-    check(logged() == ['prompt "wait"', 'prompt "one\\n\\ntwo"'], "ax -a sends queued messages as the next prompt", str(logged()))
+    check(logged() == ['prompt "wait"', 'prompt "one\\n\\ntwo"'], "serane -a sends queued messages as the next prompt", str(logged()))
     ax.prompt("forever")
     ax.wait("heard forever")
     ax.type("stop that" + CTRL_S)

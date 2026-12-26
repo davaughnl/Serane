@@ -9,8 +9,6 @@ __pycache__/
 /automation/node_modules/
 /sdk/node_modules/
 /sdk/dist/
-/site/node_modules/
-/site/dist/
 /dist/
 
 .claude/

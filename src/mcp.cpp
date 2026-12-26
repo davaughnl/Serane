@@ -13,6 +13,7 @@
 #include <string_view>
 #include <sstream>
 
+#include "file_io.hpp"
 #include "http.hpp"
 
 namespace fs = std::filesystem;
@@ -31,14 +32,6 @@ constexpr int kConnectTimeoutMs = 30000;  // npx-launched servers can be slow to
 constexpr int kProbeTimeoutMs = 3000;
 constexpr size_t kMaxImage = 10000000;  // base64 characters, the API's limit
 constexpr int kCallTimeoutMs = 10 * 60 * 1000;
-
-std::string read_text(const fs::path& p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return "";
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return std::move(ss).str();
-}
 
 std::string ax_dir() {
   const std::string dir = expand_home("~/.serane");
@@ -214,7 +207,7 @@ std::vector<McpConfigFile> load_mcp_config(const std::string& cwd, std::vector<s
     std::error_code ec;
     if (!fs::exists(path, ec)) continue;
     std::string err;
-    McpConfigFile f{path, project, parse_mcp_config(read_text(path), path, err)};
+    McpConfigFile f{path, project, parse_mcp_config(read_text_or_empty(path), path, err)};
     if (!err.empty()) warnings.push_back(path + ": " + err);
     files.push_back(std::move(f));
   }
@@ -222,7 +215,7 @@ std::vector<McpConfigFile> load_mcp_config(const std::string& cwd, std::vector<s
 }
 
 bool project_trusted(const std::string& cwd) {
-  std::istringstream in(read_text(ax_dir() + "/trusted"));
+  std::istringstream in(read_text_or_empty(ax_dir() + "/trusted"));
   std::string line;
   while (std::getline(in, line))
     if (line == cwd) return true;

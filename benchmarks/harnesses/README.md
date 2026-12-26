@@ -82,7 +82,7 @@ not which result is better.
 
 ## What was removed from the logs
 
-`collect.py` copied the logs from the machine that ran them. It removed only private data: encrypted
+The logs were copied from the machine that ran them, removing only private data: encrypted
 reasoning blobs, account, user and credential ids, the home folder path and the user name, and prompt
 sections about the user's other projects and installed skills (Codex's memory summary, approved command
 list and skill listing, and Pi's skill listing). Each removal is marked `[removed]`. Token counts are

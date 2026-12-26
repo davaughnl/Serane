@@ -5,6 +5,7 @@
 #include <sstream>
 
 #include "acp.hpp"
+#include "file_io.hpp"
 
 namespace ax {
 namespace {
@@ -12,16 +13,8 @@ namespace {
 using json::Object;
 using json::Value;
 
-std::string read_text(const std::string& p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return "";
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  return std::move(ss).str();
-}
-
 void add_user_agents(std::vector<AcpAgentSpec>& out, const std::string& path) {
-  std::string text = read_text(path);
+  std::string text = read_text_or_empty(path);
   if (text.empty()) return;
   Value v;
   if (!json::try_parse(text, v)) {

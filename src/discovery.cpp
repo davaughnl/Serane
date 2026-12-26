@@ -2,6 +2,7 @@
 #include "file_io.hpp"
 #include "path_policy.hpp"
 #include "regex_search.hpp"
+#include "util.hpp"
 #include "workspace.hpp"
 
 #include <algorithm>
@@ -21,30 +22,25 @@ using namespace json;
 using View = std::string_view;
 constexpr size_t kSearchBytes = 4000, kOutlineBytes = 1800;
 ToolResult fail(std::string why) { return {std::move(why), true}; }
-View trim(View line) {
-  auto first = line.find_first_not_of(" \t\r");
-  if (first == View::npos) return {};
-  return line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
-}
 bool ident(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$'; }
 
 // A lexical outline, not a compiler. Keep it linear even for untrusted, generated files.
 View declaration(View line) {
-  line = trim(line);
+  line = trimmed_view(line, " \t\r");
   if (line.empty() || line.starts_with("/") || line.starts_with("#") || line.starts_with("*")) return {};
   for (View prefix : {"export ", "default ", "public ", "private ", "protected ", "pub ", "async ", "static "})
-    if (line.starts_with(prefix)) line = trim(line.substr(prefix.size()));
+    if (line.starts_with(prefix)) line = trimmed_view(line.substr(prefix.size()), " \t\r");
   for (View keyword : {"class ", "struct ", "enum ", "interface ", "type ", "trait ", "def ", "fn ", "func ", "function "}) {
     if (!line.starts_with(keyword)) continue;
-    View name = trim(line.substr(keyword.size()));
-    if (name.starts_with("class ")) name = trim(name.substr(6));
+    View name = trimmed_view(line.substr(keyword.size()), " \t\r");
+    if (name.starts_with("class ")) name = trimmed_view(name.substr(6), " \t\r");
     size_t n = 0;
     while (n < name.size() && ident(name[n])) ++n;
     return name.substr(0, n);
   }
   auto paren = line.find('(');
   if (paren == View::npos || line.ends_with(';')) return {};
-  View head = trim(line.substr(0, paren));
+  View head = trimmed_view(line.substr(0, paren), " \t\r");
   if (head.empty() || head.find_first_of("=.{;}") != View::npos || head.starts_with("return ")) return {};
   size_t first = head.size();
   while (first && (ident(head[first-1]) || head[first-1] == ':' || head[first-1] == '~')) --first;
@@ -75,7 +71,7 @@ bool matches(View name, View query) {
 class FunctionScope {
  public:
   void visit(long n, View raw) {
-    const auto line = trim(raw);
+    const auto line = trimmed_view(raw, " \t\r");
     if (line.empty() || line.starts_with("//") || line.starts_with('#')) return;
     const size_t indent = raw.find_first_not_of(" \t");
     while (!stack_.empty() && indent <= stack_.back().indent) stack_.pop_back();
@@ -92,7 +88,7 @@ class FunctionScope {
                     (line.starts_with("const ") || line.starts_with("export const "));
     if (!python && brace != View::npos && line.find('}', brace) != View::npos) return;
     if (!js && declaration(line).empty()) return;
-    const View sig = trim(line.substr(0, brace));
+    const View sig = trimmed_view(line.substr(0, brace), " \t\r");
     if (python || brace != View::npos) stack_.push_back({indent, n, sig});
     else if (line.find(')', paren) != View::npos && !line.ends_with(';')) pending_ = {indent, n, sig};
   }
@@ -125,7 +121,7 @@ ToolResult select_symbol(const Value& in, View data, long& offset, long& limit) 
     size_t depth = line.find_first_not_of(" \t");
     if (outline) {
       if (n < offset) return true;
-      auto row = std::to_string(n) + " " + clip_text(std::string(trim(line).substr(0, 200)), 160) + "\n";
+      auto row = std::to_string(n) + " " + clip_text(std::string(trimmed_view(line, " \t\r").substr(0, 200)), 160) + "\n";
       if (out.size() + row.size() > kOutlineBytes) {
         out += "[Continue outline with offset " + std::to_string(n) + "]";
         return false;
@@ -182,13 +178,6 @@ FileStamp lstat_stamp(const std::filesystem::path& path) {
   return s;
 }
 
-bool heavy_dir(const std::string& name) {
-  if (name.empty() || name[0] == '.') return true;
-  static const std::set<std::string> heavy = {"node_modules", "target", "dist", "out", "__pycache__",
-                                              "venv", "vendor", "Pods", "DerivedData"};
-  return heavy.count(name) || name.rfind("build", 0) == 0 || name.rfind("cmake-build-", 0) == 0;
-}
-
 // Empty when there is too much to guard cheaply: then searches take a fresh snapshot, as before.
 std::map<std::string, FileStamp> guards_for(const std::string& cwd, const Snapshot& snap, int64_t snapshot_start_ns) {
   namespace fs = std::filesystem;
@@ -206,7 +195,7 @@ std::map<std::string, FileStamp> guards_for(const std::string& cwd, const Snapsh
     std::error_code ec2;
     const std::string name = e.path().filename().string();
     if (e.symlink_status(ec2).type() == fs::file_type::directory) {
-      if (heavy_dir(name)) { it.disable_recursion_pending(); continue; }
+      if (skipped_dir(name)) { it.disable_recursion_pending(); continue; }
       guard(e.path().lexically_relative(cwd).string());
     } else if (name == ".gitignore") {
       guard(e.path().lexically_relative(cwd).string());
@@ -359,7 +348,7 @@ ToolResult search_workspace(const Value& in, const ToolContext& ctx) {
         if (pos == View::npos || pos > line.size()) return true;
         const size_t from = !symbols && pos > 60 ? pos - 60 : 0;
         auto snippet = line.substr(from, 240);
-        Array row{n, (from ? "…" : "") + std::string(trim(snippet)) +
+        Array row{n, (from ? "…" : "") + std::string(trimmed_view(snippet, " \t\r")) +
                      (from + snippet.size() < line.size() ? "…" : "")};
         scope.annotate(n, row);
         return add(Value(std::move(row)));

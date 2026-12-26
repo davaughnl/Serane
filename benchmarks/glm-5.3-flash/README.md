@@ -14,8 +14,8 @@ Seven coding harnesses ran the same 24 tasks with `glm-5.3-flash` via Z.ai Codin
 
 ## Charts and data
 
-- Rankings: [success](charts/success-ranking.png), [time](charts/time-ranking.png), [cost](charts/cost-ranking.png), [combined efficiency](charts/efficiency-ranking.png).
-- Comparisons: [success vs. time](charts/success-vs-time.png), [success vs. cost](charts/success-vs-cost.png), [tool-call success vs. cost](charts/tool-success-vs-cost.png).
+- Rankings: [success](charts/success-ranking.svg), [time](charts/time-ranking.svg), [cost](charts/cost-ranking.svg), [combined efficiency](charts/efficiency-ranking.svg).
+- Comparisons: [success vs. time](charts/success-vs-time.svg), [success vs. cost](charts/success-vs-cost.svg), [tool-call success vs. cost](charts/tool-success-vs-cost.svg).
 - Data: [per-run CSV](runs.csv) and [full metrics JSON](summary.json). The JSON also includes paired timing summaries for four harnesses from an earlier round; only the final 168 runs feed these charts.
 
 To regenerate the seven charts from the recorded results, install Python 3 and `rsvg-convert`, then run `python3 benchmarks/glm-5.3-flash/charts.py` from the repository root. Rendering does not make model requests or run verifiers.

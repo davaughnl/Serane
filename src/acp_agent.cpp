@@ -1,4 +1,4 @@
-// `ax acp`: newline-delimited JSON-RPC on stdin/stdout. stdout carries protocol
+// `serane acp`: newline-delimited JSON-RPC on stdin/stdout. stdout carries protocol
 // messages only; diagnostics go to stderr.
 #include <unistd.h>
 
