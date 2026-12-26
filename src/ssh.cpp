@@ -48,7 +48,7 @@ constexpr const char* kUsage =
     "  -m, --model <id>        the model\n"
     "  -e, --effort <level>    low | medium | high | xhigh | max | default\n"
     "      --dir <folder>      where to work on the server (default: your login folder)\n"
-    "      --approvals <mode>  ask | read (default: looks around freely, and asks before any change) | auto | sudo\n"
+    "      --approvals <mode>  auto (default: edits, builds and tests run unasked) | ask | read | sudo\n"
     "  -y, --sudo              never ask\n"
     "      --max-requests <n>  how many requests this computer passes on (default 500)\n"
     "      --max-turns <n>     stop after n model requests per prompt\n"
@@ -336,7 +336,7 @@ bool parse_ssh_options(const std::vector<std::string>& args, SshOptions& out, st
       out.dir = value;
     } else if (takes("", "--approvals")) {
       out.approvals = value;
-      if (ApprovalMode mode; error.empty() && !parse_approval_mode(value, mode)) error = "--approvals needs ask, read, auto or sudo";
+      if (ApprovalMode mode; error.empty() && !parse_approval_mode(value, mode)) error = "--approvals needs " + approval_mode_names();
     } else if (takes("", "--max-requests")) {
       if (error.empty() && !positive(value, out.max_requests)) error = "--max-requests needs a positive number";
     } else if (takes("", "--max-turns")) {

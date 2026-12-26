@@ -25,9 +25,9 @@ using json::Value;
 
 const std::vector<ApprovalModeInfo>& approval_modes() {
   static const std::vector<ApprovalModeInfo> modes = {
+      {ApprovalMode::Auto, "auto", "edit, build, test and read freely; ask for the rest"},
       {ApprovalMode::Ask, "ask", "ask before anything but reading this folder"},
       {ApprovalMode::Read, "read", "read freely; ask before any change"},
-      {ApprovalMode::Auto, "auto", "edit, build, test and read freely; ask for the rest"},
       {ApprovalMode::Sudo, "sudo", "never ask"},
   };
   return modes;
@@ -36,7 +36,17 @@ const std::vector<ApprovalModeInfo>& approval_modes() {
 std::string approval_mode_name(ApprovalMode mode) {
   for (const ApprovalModeInfo& m : approval_modes())
     if (m.mode == mode) return m.name;
-  return "ask";
+  return approval_modes().front().name;
+}
+
+std::string approval_mode_names() {
+  std::string out;
+  const auto& modes = approval_modes();
+  for (size_t i = 0; i < modes.size(); ++i) {
+    if (i) out += i + 1 == modes.size() ? " or " : ", ";
+    out += modes[i].name;
+  }
+  return out;
 }
 
 bool parse_approval_mode(const std::string& name, ApprovalMode& out) {
@@ -46,15 +56,19 @@ bool parse_approval_mode(const std::string& name, ApprovalMode& out) {
 }
 
 ApprovalMode default_approval_mode() {
-  ApprovalMode mode = ApprovalMode::Auto;
+  ApprovalMode mode = approval_modes().front().mode;
   if (const char* env = std::getenv("SERANE_APPROVALS")) parse_approval_mode(env, mode);
   return mode;
 }
 
 AutoPolicy auto_policy(ApprovalMode mode) {
-  if (mode == ApprovalMode::Ask) return {};
-  if (mode == ApprovalMode::Read) return {.outside = true};
-  return {true, true, true};
+  switch (mode) {
+    case ApprovalMode::Ask: return {};
+    case ApprovalMode::Read: return {.outside = true};
+    case ApprovalMode::Auto:
+    case ApprovalMode::Sudo: return {true, true, true};
+  }
+  return {};
 }
 
 namespace {

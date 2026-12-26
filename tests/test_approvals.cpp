@@ -38,6 +38,10 @@ void modes() {
   expect(parse_approval_mode("auto", m) && m == ApprovalMode::Auto, "auto parses");
   expect(parse_approval_mode("sudo", m) && m == ApprovalMode::Sudo, "sudo parses");
   expect(!parse_approval_mode("sometimes", m) && m == ApprovalMode::Sudo, "an unknown mode changes nothing");
+  expect(approval_modes().front().mode == ApprovalMode::Auto, "auto is listed first");
+  expect(approval_mode_names() == "auto, ask, read or sudo", "mode names in display order");
+  unsetenv("SERANE_APPROVALS");
+  expect(default_approval_mode() == ApprovalMode::Auto, "auto is the default");
   for (const ApprovalModeInfo& i : approval_modes()) expect(approval_mode_name(i.mode) == i.name, "names round-trip");
   const AutoPolicy ask = auto_policy(ApprovalMode::Ask), autop = auto_policy(ApprovalMode::Auto);
   expect(!ask.edits && !ask.outside && !ask.dev, "ask adds nothing");

@@ -12,6 +12,7 @@
 #include "json.hpp"
 #include "rpc.hpp"
 #include "run_process.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -21,11 +22,6 @@ namespace {
 constexpr std::time_t kCheckEvery = 6 * 60 * 60;
 constexpr long kCheckTimeout = 10'000, kVersionTimeout = 10'000, kInstallTimeout = 15 * 60'000;
 using Phase = UpdateState::Phase;
-
-std::string env(const char* name) {
-  const char* v = std::getenv(name);
-  return v ? v : "";
-}
 
 std::vector<int> numbers(const std::string& version) {
   std::vector<int> out;
@@ -106,7 +102,7 @@ std::string install_release(const Installation& to, const std::string& version, 
 }  // namespace
 
 std::string releases_url() {
-  const std::string url = env("SERANE_RELEASES");
+  const std::string url = env_value("SERANE_RELEASES");
   return url.empty() ? "https://github.com/davaughnl/Serane/releases" : url;
 }
 
@@ -204,7 +200,7 @@ void run_update(const Installation& to, const std::atomic<bool>& cancel, const U
 }
 
 Updater::Updater(std::function<void()> changed)
-    : changed_(std::move(changed)), installation_(find_installation(own_path(), env("PATH"))) {}
+    : changed_(std::move(changed)), installation_(find_installation(own_path(), env_value("PATH"))) {}
 
 UpdateState Updater::state() const {
   std::lock_guard<std::mutex> g(mu_);
@@ -222,7 +218,7 @@ void Updater::set(UpdateState s) {
 
 void Updater::check() {
   // Only where it can be installed: a build folder's serane is updated by building it.
-  if (env("SERANE_UPDATE_CHECK") == "off" || installation_.kind == Installation::Kind::Other) return;
+  if (env_value("SERANE_UPDATE_CHECK") == "off" || installation_.kind == Installation::Kind::Other) return;
   const Found found = read_found();
   if (newer(found.latest, SERANE_VERSION)) set({Phase::Available, found.latest});
   const std::time_t age = std::time(nullptr) - found.checked;

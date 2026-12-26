@@ -5,7 +5,7 @@ Serane itself is under the [Apache License, Version 2.0](LICENSE). The binary al
 | Component | Used for | License | Source |
 |---|---|---|---|
 | QuickJS (quickjs-ng) v0.18.0 | the `exec` tool's JavaScript engine, compiled into the binary (`-DSERANE_EXEC=OFF` leaves it out) | MIT | https://github.com/quickjs-ng/quickjs |
-| AXTUI | the pixel interface on macOS, compiled into the binary (`-DSERANE_PIXEL_UI=OFF` leaves it out) | MIT | https://github.com/govijr/TUITron |
+| AXTUI | the pixel interface, compiled into the binary when available (`-DSERANE_PIXEL_UI=OFF` leaves it out) | MIT | local checkout or `SERANE_AXTUI_URL` |
 | libcurl | HTTP, linked from the system; compiled in at 8.24.0 in the static Linux build | curl (MIT-style) | https://curl.se |
 | Mbed TLS 3.6.8 | TLS in the static Linux build, compiled in | Apache-2.0 | https://github.com/Mbed-TLS/mbedtls |
 | Mozilla CA certificates (2026-12-03, as published by curl.se) | root certificates in the static Linux build, for systems that have none | MPL-2.0 | https://curl.se/docs/caextract.html |

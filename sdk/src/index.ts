@@ -7,7 +7,7 @@ export interface Options {
   provider?: string;
   model?: string;
   effort?: string;
-  approvals?: "ask" | "read" | "auto" | "sudo";
+  approvals?: "auto" | "ask" | "read" | "sudo";
   env?: Record<string, string | undefined>;
 }
 
@@ -149,7 +149,7 @@ export class Serane {
   private sessions = new Map<string, Conversation>();
 
   private constructor(options: Options) {
-    const args = ["acp", "--approvals", options.approvals ?? "ask"];
+    const args = ["acp", "--approvals", options.approvals ?? "auto"];
     if (options.provider) args.push("-s", options.provider);
     if (options.model) args.push("-m", options.model);
     if (options.effort) args.push("-e", options.effort);

@@ -84,8 +84,8 @@ void usage() {
       "  -m, --model <id>      model (or $SERANE_MODEL; the default depends on the provider)\n"
       "  -e, --effort <level>  low | medium | high | xhigh | max (default high), or default to let the\n"
       "                        model choose (for models without reasoning; not for Claude)\n"
-      "      --approvals <m>   ask | read (only reads run unasked) | auto (default: so do edits, builds and\n"
-      "                        tests) | sudo\n"
+      "      --approvals <m>   auto (default: edits, builds and tests run unasked) | ask | read (only\n"
+      "                        reads run unasked) | sudo\n"
       "  -y, --sudo            run tools without asking for approval (--approvals sudo)\n"
       "      --team, --no-team team mode: the model can run tasks in parallel child agents, in roles\n"
       "                        set in team.json (or $SERANE_TEAM=on|off; default off)\n"
@@ -141,7 +141,7 @@ void usage() {
       "                                   other Chat Completions endpoints\n"
       "  EXA_API_KEY                      for web search beyond Exa's limit without a key (or /login exa)\n"
       "  SERANE_MODELS_FILE                   another path instead of ~/.serane/models.json\n"
-      "  SERANE_APPROVALS                     ask | read | auto | sudo: the default for --approvals\n"
+      "  SERANE_APPROVALS                     auto | ask | read | sudo: the default for --approvals\n"
       "  SERANE_USAGE_LOG                     where token counts of each request go (default\n"
       "                                   ~/.serane/usage.jsonl; off to turn it off)\n"
       "  SERANE_TOOL_PREVIEWS                 off to disable compact build and MCP previews (default: on)\n"
@@ -285,7 +285,7 @@ int main(int argc, char** argv) {
     else if (a == "--approvals") {
       const std::string v = next("--approvals");
       if (!ax::parse_approval_mode(v, cfg.approvals)) {
-        std::fprintf(stderr, "serane: --approvals needs ask, read, auto or sudo\n");
+        std::fprintf(stderr, "serane: --approvals needs %s\n", ax::approval_mode_names().c_str());
         return 2;
       }
     }

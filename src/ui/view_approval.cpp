@@ -5,14 +5,12 @@
 #include "axtui/text.hpp"
 #include "axtui/widgets.hpp"
 #include "ui/view.hpp"
+#include "util.hpp"
 
 using namespace axtui;
 
 namespace ax::ui {
 
-namespace {
-bool blank(const std::string& s) { return s.find_first_not_of(" \n\t") == std::string::npos; }
-}  // namespace
 
 std::vector<View::Option> View::approval_options() const {
   std::vector<Option> out{{Option::Kind::Yes, "Yes", ""}};
@@ -53,7 +51,7 @@ void View::choose_option(size_t index) {
     case Option::Kind::Always: return answer(Answer::Always, "");
     case Option::Kind::No: return answer(Answer::Deny, "");
     case Option::Kind::Tell:
-      if (!blank(editor_.text())) answer(Answer::Deny, editor_.text());  // nothing typed yet: wait for it
+      if (!blank(editor_.text(), " \n\t")) answer(Answer::Deny, editor_.text());  // nothing typed yet: wait for it
       return;
   }
 }

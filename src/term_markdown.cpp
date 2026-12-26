@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "term_ui.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -16,10 +17,8 @@ constexpr size_t kMaxTable = 1 << 16;
 bool space(char c) { return c == ' ' || c == '\t' || c == '\n'; }
 bool word(char c) { return std::isalnum(static_cast<unsigned char>(c)) || static_cast<unsigned char>(c) >= 0x80; }
 
-std::string trimmed(const std::string& s) {
-  const size_t a = s.find_first_not_of(" \t");
-  return a == std::string::npos ? "" : s.substr(a, s.find_last_not_of(" \t") - a + 1);
-}
+// Table cells: spaces and tabs only, newlines are structure.
+std::string trimmed_cell(const std::string& s) { return trimmed(s, " \t"); }
 
 // Columns, near enough for aligning: characters from the wide scripts and emoji take two.
 int columns(std::string_view s) {
@@ -36,19 +35,19 @@ std::vector<std::string> cells(const std::string& row) {
   std::vector<std::string> out;
   std::string cell;
   bool code = false;
-  const std::string s = trimmed(row);
+  const std::string s = trimmed_cell(row);
   for (size_t i = s.rfind('|', 0) == 0 ? 1 : 0; i < s.size(); ++i) {
     if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == '|') {
       cell += s[++i];
     } else if (s[i] == '|' && !code) {
-      out.push_back(trimmed(cell));
+      out.push_back(trimmed_cell(cell));
       cell.clear();
     } else {
       code ^= s[i] == '`';
       cell += s[i];
     }
   }
-  if (!trimmed(cell).empty()) out.push_back(trimmed(cell));
+  if (!trimmed_cell(cell).empty()) out.push_back(trimmed_cell(cell));
   return out;
 }
 
@@ -101,7 +100,7 @@ void TermMarkdown::character(char c) {
 void TermMarkdown::start_line() {
   if (!fence_.empty()) {
     // Code is passed on at once, unless the line may close the block.
-    const std::string s = trimmed(line_);
+    const std::string s = trimmed_cell(line_);
     if (s.empty() || (s.size() < fence_.size() && fence_.compare(0, s.size(), s) == 0) || s.rfind(fence_, 0) == 0) return;
     print_(ansi::cyan, line_);
     line_.clear();
@@ -225,10 +224,10 @@ void TermMarkdown::inline_text(bool at_end) {
 void TermMarkdown::end_line(bool newline) {
   const char* nl = newline ? "\n" : "";
   if (!fence_.empty() && kind_ == Line::Unknown) {
-    if (trimmed(line_).rfind(fence_, 0) == 0) fence_.clear();
+    if (trimmed_cell(line_).rfind(fence_, 0) == 0) fence_.clear();
     else print_(ansi::cyan, line_ + nl);
   } else if (kind_ == Line::Fence) {
-    const std::string s = trimmed(line_);
+    const std::string s = trimmed_cell(line_);
     const size_t n = std::min(s.find_first_not_of(s[0]), s.size());
     if (s.find('`', n) != std::string::npos) {  // code in a line of text
       kind_ = Line::Text;

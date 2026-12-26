@@ -10,6 +10,7 @@
 #include "digest.hpp"
 #include "file_io.hpp"
 #include "rpc.hpp"
+#include "util.hpp"
 
 namespace fs = std::filesystem;
 
@@ -29,15 +30,11 @@ std::string hex(const std::string& raw) {
   return out;
 }
 
-bool inside(const fs::path& path, const fs::path& dir) {
-  return std::mismatch(dir.begin(), dir.end(), path.begin(), path.end()).first == dir.end();
-}
-
 // A regular file in the plugin, links resolved, or "" if there is none. A link must not lead to the user's other files.
 std::string own_file(const fs::path& path, const Plugin& p) {
   std::error_code ec;
   const fs::path real = fs::canonical(path, ec);
-  return !ec && fs::is_regular_file(real, ec) && inside(real, p.dir) ? real.string() : "";
+  return !ec && fs::is_regular_file(real, ec) && path_inside(real, p.dir) ? real.string() : "";
 }
 
 // What is in dir/<sub>, in order. A folder can't be read is the same as one that isn't there.
@@ -188,7 +185,7 @@ std::string plugin_digest(const std::string& dir, std::string& error) {
     if (lstat(file.c_str(), &st) != 0) error = "can't read " + name;
     else if (S_ISLNK(st.st_mode)) {
       const fs::path target = fs::read_symlink(file, ec), real = fs::canonical(file, ec);
-      if (ec || !inside(real, root)) error = name + " is a link that leads out of the plugin, or nowhere";
+      if (ec || !path_inside(real, root)) error = name + " is a link that leads out of the plugin, or nowhere";
       add("link"), add(name), add(target.string());
     } else if (!S_ISREG(st.st_mode)) {
       error = name + " is not a regular file";
@@ -291,7 +288,7 @@ bool PluginSet::in_skill(const std::string& path) const {
   if (ec) return false;
   for (const Plugin& p : plugins_)
     for (const Skill& s : p.skills)
-      if (inside(real, fs::path(s.path).parent_path())) return true;
+      if (path_inside(real, fs::path(s.path).parent_path())) return true;
   return false;
 }
 

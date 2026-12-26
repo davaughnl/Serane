@@ -4,7 +4,7 @@ All notable changes to Serane are recorded here.
 
 ## 1.0.0 (2026-12-25)
 
-- Version 1.0.0. Approval modes are `ask`, `read`, `auto` and `sudo`
+- Version 1.0.0. Approval modes are `auto`, `ask`, `read` and `sudo`
   (`--sudo`, `-y`, `--approvals sudo`, `$SERANE_APPROVALS`, `/approvals`).
 - Serane identity: clean horizon/orbit pixel interface with the Serane
   wordmark, matching site hero and README screenshot.

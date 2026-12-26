@@ -25,7 +25,7 @@ struct AgentTask {
   std::string brief;
   std::string cwd;                 // the project's
   std::vector<std::string> files;  // canonical absolute paths it may change
-  ApprovalMode approvals = ApprovalMode::Ask;
+  ApprovalMode approvals = ApprovalMode::Auto;
   // Plugins' pre_tool hooks. They check what the agent asks about and each change that is taken back, but can't see
   // the rest of what it does in its copy.
   std::shared_ptr<const HookRunner> hooks;

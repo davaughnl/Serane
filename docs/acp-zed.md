@@ -39,7 +39,7 @@ the PATH Zed inherits:
 ```
 
 Save the file, open Zed's Agent Panel, and choose **Serane** for a new
-thread. Serane exposes approval modes `ask`, `auto`, and `sudo`, with model
+thread. Serane exposes approval modes `auto`, `ask`, `read`, and `sudo`, with model
 and effort as ACP config options.
 
 At startup, `serane acp` loads your login shell environment so tools such as

@@ -3,13 +3,13 @@
 #include <curl/curl.h>
 #include <poll.h>
 
-#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <random>
 
 #include "chatgpt.hpp"  // base64url
 #include "tls_roots.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -23,12 +23,6 @@ CURL* handle(void* p) { return static_cast<CURL*>(p); }
 std::mt19937& rng() {
   thread_local std::mt19937 g{std::random_device{}()};
   return g;
-}
-
-std::string lower(std::string_view s) {
-  std::string out(s);
-  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return out;
 }
 
 std::string base64(std::string_view data) {
@@ -120,7 +114,7 @@ bool WebSocket::open(const std::string& url, const std::vector<std::string>& hea
                     "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " +
                     base64(nonce) + "\r\nUser-Agent: serane/" SERANE_VERSION "\r\n";
   for (const std::string& h : headers) {
-    const std::string name = lower(h.substr(0, h.find(':')));
+    const std::string name = lowered(h.substr(0, h.find(':')));
     if (name == "content-type" || name == "accept") continue;  // for the HTTP request, not the upgrade
     req += h + "\r\n";
   }
@@ -159,12 +153,12 @@ bool WebSocket::open(const std::string& url, const std::vector<std::string>& hea
     if (colon == std::string::npos) continue;
     std::string value = line.substr(colon + 1);
     while (!value.empty() && value.front() == ' ') value.erase(0, 1);
-    const std::string name = lower(line.substr(0, colon));
+    const std::string name = lowered(line.substr(0, colon));
     if (name == "retry-after") result.retry_after = std::strtod(value.c_str(), nullptr);
     if (name == "content-length") content_length = std::strtoul(value.c_str(), nullptr, 10);
     result.headers.emplace_back(name, value);
   }
-  if (result.status != 101 || lower(result.header("upgrade")) != "websocket") {
+  if (result.status != 101 || lowered(result.header("upgrade")) != "websocket") {
     open_ = false;
     content_length = std::min(content_length, kMaxHandshake);
     while (in_.size() < content_length && fill(cancel, nullptr, 10000, error, aborted)) {}

@@ -2,7 +2,7 @@
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 
-assert.deepEqual(process.argv.slice(2), ["acp", "--approvals", "ask", "-s", "demo", "-m", "tiny"]);
+assert.deepEqual(process.argv.slice(2), ["acp", "--approvals", "auto", "-s", "demo", "-m", "tiny"]);
 let count = 0;
 const running = new Map();
 const send = msg => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));

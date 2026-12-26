@@ -11,19 +11,12 @@
 #include "process.hpp"
 #include "provider.hpp"
 #include "team_cli.hpp"
+#include "util.hpp"
 #include "undo.hpp"
 #include "update_cli.hpp"
 #include "wakes.hpp"
 
 namespace ax {
-
-namespace {
-std::string trimmed(std::string s) {
-  s.erase(0, std::min(s.size(), s.find_first_not_of(" \t")));
-  s.erase(s.find_last_not_of(" \t") + 1);
-  return s;
-}
-}  // namespace
 
 namespace {
 std::vector<CommandInfo>& command_list() {
@@ -45,7 +38,7 @@ std::vector<CommandInfo>& command_list() {
       {"/login", "connect a provider: sign in or add its API key"},
       {"/logout", "disconnect a provider"},
       {"/effort", "show or change reasoning: /effort [level]"},
-      {"/approvals", "what runs without asking: /approvals [ask, auto or sudo]"},
+      {"/approvals", "what runs without asking: /approvals [" + approval_mode_names() + "]"},
       {"/ps", "the processes the model started"},
       {"/stop", "stop a process: /stop <id>"},
       {"/mcp", "MCP servers and their state"},
@@ -193,7 +186,7 @@ void Repl::continue_with(const Open& next) {
 bool Repl::history_command(const std::string& input) {
   const size_t space = input.find_first_of(" \t");
   const std::string name = input.substr(0, space);
-  const std::string arg = trimmed(space == std::string::npos ? "" : input.substr(space));
+  const std::string arg = trimmed(space == std::string::npos ? "" : input.substr(space), " \t");
   if (name != "/history" && name != "/show" && name != "/resume" && name != "/fork" && name != "/attach" && name != "/detach")
     return false;
   const std::string current = agent_->session_id();
@@ -372,7 +365,7 @@ bool Repl::run_command(const std::string& input, bool& quit) {
     if (input == "/restore" && present_choices && restore_choices()) return true;
     std::string note;
     // The command itself is the confirmation where the terminal can't ask.
-    undo_command(term_, agent_->undo(), word.substr(1), trimmed(input.substr(word.size())), can_ask_user(), note);
+    undo_command(term_, agent_->undo(), word.substr(1), trimmed(input.substr(word.size()), " \t"), can_ask_user(), note);
     if (!note.empty()) agent_->add_note(note);
     return true;
   }

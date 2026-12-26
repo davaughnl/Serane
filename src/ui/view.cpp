@@ -2,11 +2,11 @@
 #include "ui/view.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 
 #include "axtui/text.hpp"
 #include "display_path.hpp"
+#include "util.hpp"
 #include "ui/blocks.hpp"
 #include "ui/changes.hpp"
 #include "ui/prompt_layout.hpp"
@@ -19,12 +19,6 @@ namespace ax::ui {
 namespace {
 constexpr double kAnswerDelay = 0.5;  // seconds before a question takes keys, so typing ahead can't answer it
 
-bool blank(const std::string& s) { return s.find_first_not_of(" \n\t") == std::string::npos; }
-
-std::string lower(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
 
 // What only the view does.
 const std::vector<Command>& own_commands() {
@@ -133,7 +127,7 @@ void View::command_output(const std::vector<Styled>& pieces) {
   for (const Styled& p : pieces)
     if (!e.pieces.empty() && e.pieces.back().tone == p.tone) e.pieces.back().text += p.text;
     else e.pieces.push_back(p);
-  while (!e.pieces.empty() && blank(e.pieces.back().text)) e.pieces.pop_back();
+  while (!e.pieces.empty() && blank(e.pieces.back().text, " \n\t")) e.pieces.pop_back();
   if (!e.pieces.empty())
     while (!e.pieces.back().text.empty() && e.pieces.back().text.back() == '\n') e.pieces.back().text.pop_back();
   e.stale = true;
@@ -201,7 +195,7 @@ void View::note(const std::vector<Styled>& pieces) {
   // Output that arrives in parts, such as a list, is one note.
   Entry& e = add(Entry::Kind::Note);
   e.pieces = pieces;
-  while (!e.pieces.empty() && blank(e.pieces.back().text)) e.pieces.pop_back();
+  while (!e.pieces.empty() && blank(e.pieces.back().text, " \n\t")) e.pieces.pop_back();
   if (!e.pieces.empty()) {
     std::string& last = e.pieces.back().text;
     while (!last.empty() && last.back() == '\n') last.pop_back();
@@ -234,7 +228,7 @@ void View::turn_end(const std::string& why) {
 }
 
 void View::draft(const std::string& s) {
-  if (blank(s)) return;
+  if (blank(s, " \n\t")) return;
   editor_.set(s + (editor_.empty() ? "" : "\n" + editor_.text()));
   prompt_anchor_ = prompt_end_ = editor_.cursor();
 }
@@ -268,9 +262,9 @@ std::optional<View::Menu> View::menu() const {
   if (menu_closed_ || !approval_.empty() || question_ || s.empty()) return {};
   if (s[0] != '/' || s.find_first_of(" \n") != std::string::npos) return mentions();
   Menu m;
-  const std::string q = lower(s);
+  const std::string q = lowered(s);
   auto consider = [&](const Command& c) {
-    if (lower(c.name).rfind(q, 0) == 0) m.items.push_back({c.name.substr(1), c.about});
+    if (lowered(c.name).rfind(q, 0) == 0) m.items.push_back({c.name.substr(1), c.about});
   };
   for (const Command& c : backend_.commands()) consider(c);
   for (const Command& c : own_commands()) consider(c);
@@ -340,7 +334,7 @@ void View::enter(double) {
     editor_.set("/" + m->items[std::min(picked_, m->items.size() - 1)].id);
     picked_ = 0;
   }
-  if (blank(editor_.text())) return;
+  if (blank(editor_.text(), " \n\t")) return;
   std::string s = editor_.take();
   prompt_anchor_ = prompt_end_ = 0;
   menu_closed_ = false;
@@ -516,7 +510,7 @@ void View::mouse(const Event& e, double now) {
     std::vector<Piece> out;
     for (const Entry& x : entries_) selected(x.node, *font_, 0, x.y, select_, out);
     copied_ = join(std::move(out));
-    if (blank(copied_)) return;
+    if (blank(copied_, " \n\t")) return;
     if (term_) term_->copy(copied_);
     message_ = "copied";
     message_until_ = now + 1.5;

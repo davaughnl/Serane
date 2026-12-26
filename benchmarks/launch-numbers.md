@@ -80,7 +80,7 @@ Video-ready ratios: about **65× smaller** than Claude Code on disk, **17× less
 - **MCP client:** stdio + Streamable HTTP; one small `mcp` tool searches large tool catalogs instead of sending every definition.
 - **Team mode:** an orchestrator that runs parallel child agents, each role on its own provider and model.
 - **Browser and macOS computer use** (`--browser`, `--computer-use`).
-- **Safety:** ask / read / auto / sudo approval modes, secrets and outside-folder paths always ask, `/undo` of every change.
+- **Safety:** auto / ask / read / sudo approval modes, secrets and outside-folder paths always ask, `/undo` of every change.
 - **Pixel interface** in Ghostty, kitty, WezTerm and Rex (kitty graphics protocol), text UI elsewhere.
 - Saved and resumable conversations, project `AGENTS.md`, queued messages while it works.
 - Roadmap: 93 items done, 71 to do (SPEC.md).

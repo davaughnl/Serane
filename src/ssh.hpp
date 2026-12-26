@@ -12,7 +12,7 @@ struct SshOptions {
   std::string host;                   // whatever ssh takes: a name from ~/.ssh/config, user@host, ssh://user@host:port
   std::vector<std::string> ssh_args;  // for every ssh command
   std::string provider, model, effort;
-  std::string approvals = "read";
+  std::string approvals = "auto";
   std::string dir;                    // where to work there ("" for the login folder)
   std::string prompt;
   std::string max_turns;

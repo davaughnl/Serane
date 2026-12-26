@@ -15,7 +15,7 @@ async function inspect(session: Session) {
   }
 }
 
-const client = await Serane.connect({ approvals: "ask" });
+const client = await Serane.connect({ approvals: "auto" });
 try {
   await inspect(await client.createSession({ cwd: process.cwd() }));
 } finally {

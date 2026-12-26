@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "term_ui.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -41,16 +42,12 @@ bool ready(int ms) {
 }  // namespace
 
 std::vector<size_t> matching(const std::vector<Choice>& items, const std::string& query) {
-  auto lower = [](std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-  };
   std::vector<std::string> words;
-  std::istringstream in(lower(query));
+  std::istringstream in(lowered(query));
   for (std::string w; in >> w;) words.push_back(w);
   std::vector<size_t> out;
   for (size_t i = 0; i < items.size(); ++i) {
-    const std::string text = lower(items[i].label + " " + items[i].detail);
+    const std::string text = lowered(items[i].label + " " + items[i].detail);
     if (items[i].pinned || std::all_of(words.begin(), words.end(), [&](const std::string& w) { return text.find(w) != std::string::npos; }))
       out.push_back(i);
   }

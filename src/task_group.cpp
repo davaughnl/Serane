@@ -19,6 +19,7 @@
 #include "agent.hpp"
 #include "agent_task.hpp"
 #include "shell_policy.hpp"
+#include "util.hpp"
 
 namespace ax {
 namespace {
@@ -36,10 +37,6 @@ std::string canonical(const std::string& path, const std::string& cwd) {
   std::string s = c.string();
   while (s.size() > 1 && s.back() == '/') s.pop_back();
   return s;
-}
-
-bool inside(const std::string& path, const std::string& dir) {
-  return path == dir || (path.size() > dir.size() && path.compare(0, dir.size(), dir) == 0 && path[dir.size()] == '/');
 }
 
 bool valid_id(const std::string& id) {
@@ -203,7 +200,7 @@ std::string ToolPolicy::refuse(const std::string& name, const json::Value& input
     std::vector<std::string> paths = name == "apply_patch" ? patch_paths(input) : std::vector<std::string>{input["path"].as_str()};
     auto allowed = [&](const std::string& given) {
       const std::string path = canonical(given, cwd);
-      return !path.empty() && std::any_of(files.begin(), files.end(), [&](const std::string& f) { return inside(path, f); });
+      return !path.empty() && std::any_of(files.begin(), files.end(), [&](const std::string& f) { return text_path_inside(path, f); });
     };
     if (!paths.empty() && std::all_of(paths.begin(), paths.end(), allowed)) return "";
     return "Not run: task " + task + " may only change the files it was given. If another file must change, say so in your "
@@ -327,7 +324,7 @@ bool parse_task_request(const json::Value& input, const TeamConfig& team, const 
           return false;
         }
         const std::string path = canonical(f.as_str(), root);
-        if (path.empty() || path == root || !inside(path, root)) {
+        if (path.empty() || path == root || !text_path_inside(path, root)) {
           error = where + visible(f.as_str()) + " isn't inside the working directory";
           return false;
         }
@@ -338,7 +335,7 @@ bool parse_task_request(const json::Value& input, const TeamConfig& team, const 
     for (const TaskSpec& other : out.tasks)
       for (size_t i = 0; i < other.files.size(); ++i)
         for (size_t j = 0; j < spec.files.size(); ++j)
-          if (inside(other.files[i], spec.files[j]) || inside(spec.files[j], other.files[i])) {
+          if (text_path_inside(other.files[i], spec.files[j]) || text_path_inside(spec.files[j], other.files[i])) {
             error = "tasks " + other.id + " and " + spec.id + " would both change " + visible(other.shown[i]) +
                     (other.files[i] == spec.files[j] ? "" : " / " + visible(spec.shown[j])) +
                     "; give each file to one task";

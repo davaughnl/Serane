@@ -5,13 +5,11 @@
 
 #include "session_status.hpp"
 #include "term_ui.hpp"
+#include "util.hpp"
 
 namespace ax {
 
-std::string trim(const std::string& s) {
-  const size_t from = s.find_first_not_of(" \t\r\n");
-  return from == std::string::npos ? "" : s.substr(from, s.find_last_not_of(" \t\r\n") - from + 1);
-}
+std::string trim(const std::string& s) { return trimmed(s); }
 
 std::optional<std::string> TerminalDialog::pick(Choices choices) {
   const SessionStatus::Asking asking(status_, ProgramStatus::Kind::Question, choices.title);

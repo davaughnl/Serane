@@ -62,8 +62,9 @@ The first test uses a scripted executable; the second also runs a native turn wi
   authentication is checked here. Sessions can run concurrently; each accepts one
   prompt at a time. Use separate clients for different providers. No ACP resume
   or individual disposal: bound client lifetime to release sessions.
-- SDK default `ask` still allows local reads and read-only commands. `auto` also allows
-  ordinary local edits, builds and tests. `sudo` skips approvals. For requests the engine
+- SDK default `auto` allows ordinary local edits, builds and tests. `ask` still allows
+  local reads and read-only commands; `read` also allows reads outside the workspace.
+  `sudo` skips approvals. For requests the engine
   sends, show `toolCall` including its content and the offered `options`. Return `"allow"`
   once, `"always"` only for the offered session scope, or `"reject"` (default, also
   on handler failure). Async handlers supported. Treat model and tool data as untrusted.

@@ -10,9 +10,9 @@
 namespace ax {
 
 enum class ApprovalMode {
+  Auto,  // edits, builds, tests and reads outside the workspace; secrets and risky commands still ask
   Ask,   // asks for everything but reading the workspace
-  Read,  // also reads outside it; every change asks. What `serane ssh` uses
-  Auto,  // also edits, builds, tests and reads outside it; secrets and risky commands still ask
+  Read,  // also reads outside it; every change asks
   Sudo,  // never asks
 };
 
@@ -21,9 +21,12 @@ struct ApprovalModeInfo {
   const char* name;
   const char* about;
 };
-// Every mode, in order from the strictest.
+// Every mode, default first.
 const std::vector<ApprovalModeInfo>& approval_modes();
 std::string approval_mode_name(ApprovalMode mode);
+// The mode names in display order, for help and errors: "auto, ask, read or sudo".
+// Built from approval_modes(), so the order can only change in one place.
+std::string approval_mode_names();
 bool parse_approval_mode(const std::string& name, ApprovalMode& out);
 // $SERANE_APPROVALS if it names a mode, else auto.
 ApprovalMode default_approval_mode();
@@ -41,7 +44,6 @@ AutoPolicy auto_policy(ApprovalMode mode);
 // can edit anyway once edits run unprompted, so they are only allowed alongside `edits`.
 // Paths in them are still checked by the caller, and must stay in cwd.
 bool dev_command(const std::vector<std::string>& words);
-
 
 // ---------------------------------------------------------------- tool calls
 

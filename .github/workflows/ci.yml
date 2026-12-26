@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Pixel interface included: AXTUI is fetched at the commit pinned in cmake/axtui.cmake.
+          # Pixel interface included when an AXTUI checkout or SERANE_AXTUI_URL is available; text interface otherwise.
           - name: macOS
             os: macos-15
           # Pixel interface included via the portable FreeType backend.

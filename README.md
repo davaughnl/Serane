@@ -224,9 +224,9 @@ How much runs without asking is the approval mode: `--approvals <mode>`, `$SERAN
 
 | Mode | Runs without asking |
 |------|---------------------|
+| `auto` (default) | reading this folder and outside it (except secrets, hidden files in your home folder and `~/Library`), read-only commands in it, and changes that `/undo` puts back: edits to ordinary files here; `rm`, `mv`, `cp`, `chmod`, `sed -i` and `tee` on them; output redirected to them or to `/tmp`; local git commands (`add`, `commit`, `checkout`, `stash`, `reset`, ...); builds, tests and the folder's own scripts (`make`, `cmake --build`, `ctest`, `cargo test`, `npm test`, `pytest`, `./build/x`, ...), with `cd` into subfolders and plain `NAME=value` variables. Every path must stay in the folder |
 | `ask` | reading this folder, and read-only commands in it |
-| `read` | also reading outside it, except secrets, hidden files in your home folder and `~/Library`. `serane ssh` starts in this mode |
-| `auto` (default) | also changes that `/undo` puts back: edits to ordinary files here; `rm`, `mv`, `cp`, `chmod`, `sed -i` and `tee` on them; output redirected to them or to `/tmp`; local git commands (`add`, `commit`, `checkout`, `stash`, `reset`, ...); builds, tests and the folder's own scripts (`make`, `cmake --build`, `ctest`, `cargo test`, `npm test`, `pytest`, `./build/x`, ...), with `cd` into subfolders and plain `NAME=value` variables. Every path must stay in the folder. Also reads outside it, except secrets, hidden files in your home folder and `~/Library` |
+| `read` | also reading outside it, except secrets, hidden files in your home folder and `~/Library` |
 | `sudo` (`-y`) | everything |
 
 In every mode, secrets (`.env`, keys, `.ssh`, ...), hidden files such as `.git/hooks`, anything outside the folder,
@@ -572,7 +572,7 @@ needs no internet access. The host is whatever `ssh` takes, including names from
 1. Your own `ssh` makes one connection, so you sign in once.
 2. A static Linux Serane is copied to a temporary folder there. The first time, it is downloaded from this version's
    release to `~/.serane/remote`, and its checksum is checked.
-3. You work with it in your terminal. It reads logs and configuration without asking, and asks before any change (`--approvals`
+3. You work with it in your terminal. It edits, builds and tests without asking by default (`--approvals`
    or `-y` for something else). The session stays open after the first answer.
 4. When you quit, the folder is deleted. If the connection drops, the server deletes it by itself.
 
@@ -590,7 +590,7 @@ connection to make model requests while the session is open, so it passes on at 
 ### Browser and computer use
 
 Start a new chat with `serane --browser` for isolated Chrome or `serane --computer-use` for macOS apps.
-Both flags can be combined. Each operation asks for approval in normal modes.
+Both flags can be combined. Each operation asks for approval except in `sudo` mode.
 Browser control needs Node.js 20+ and Chrome; the first use downloads Playwright (about 3 MB) from serane's release.
 [Setup, scope limits and examples](docs/automation.md) cover the optional dependencies and privacy settings.
 
@@ -715,7 +715,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 - **Agent** (`serane acp`): add it to the gx desktop app with `~/.gx/agents.json`:
   `{"agents": {"serane": {"label": "serane CLI", "command": "~/.local/bin/serane", "args": ["acp"]}}}`. Apps that can open a
   terminal for it, such as that one, offer "Sign in with ChatGPT" if no provider is set up.
-  In Zed, add an `agent_servers` entry with the same command. Modes `ask`/`read`/`auto`/`sudo`; model and effort as config options.
+  In Zed, add an `agent_servers` entry with the same command. Modes `auto`/`ask`/`read`/`sudo`; model and effort as config options.
   At startup it loads your login shell's environment, so tools like `npm` are found even when the editor was
   started from the Dock; variables set by the editor win. If the editor sets any provider's key or address,
   none are taken from the shell.
@@ -813,8 +813,9 @@ ctest --test-dir build --output-on-failure
 ```
 
 Building needs CMake 3.20+, a C++20 compiler and libcurl. The pixel interface's library,
-[AXTUI](https://github.com/govijr/TUITron), is fetched at a pinned commit, unless a checkout is next to this folder as
-`../AXTUI` or at `-DSERANE_AXTUI_DIR=<path>`. On Linux it also needs FreeType, HarfBuzz and Fontconfig
+AXTUI, is used from a checkout next to this folder as `../AXTUI`, from
+`-DSERANE_AXTUI_DIR=<path>`, or fetched from `-DSERANE_AXTUI_URL=<url>` when that is set.
+On Linux it also needs FreeType, HarfBuzz and Fontconfig
 development packages (`SERANE_PIXEL_UI=AUTO`, the default, falls back to the text interface without them;
 `=ON` fails loudly, `=OFF` builds text alone). The release Linux binary is the static text build below.
 

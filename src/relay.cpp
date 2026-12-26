@@ -22,6 +22,7 @@
 #include "http.hpp"
 #include "json.hpp"
 #include "provider.hpp"
+#include "util.hpp"
 #include "web.hpp"
 
 namespace ax {
@@ -36,16 +37,6 @@ constexpr size_t kMaxBody = 64 << 20;  // more than any provider takes
 constexpr size_t kMaxConnections = 32;
 constexpr long kListTimeoutMs = 30000;
 constexpr long kWebTimeoutMs = 90000;
-
-std::string env(const char* name) {
-  const char* v = std::getenv(name);
-  return v ? v : "";
-}
-
-std::string lower(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
 
 struct Request {
   std::string method, path, body;
@@ -82,7 +73,7 @@ class Peer {
       const size_t value = std::min(head.find_first_not_of(" \t", colon + 1), stop);
       std::string text = head.substr(value, stop - value);
       if (text.find_first_of(std::string_view("\r\n\0", 3)) != std::string::npos) return false;
-      out.headers.emplace_back(lower(head.substr(at, colon - at)), std::move(text));
+      out.headers.emplace_back(lowered(head.substr(at, colon - at)), std::move(text));
       at = stop + 2;
     }
     if (!out.header("transfer-encoding").empty()) return false;
@@ -178,11 +169,11 @@ bool passed_on(const std::string& header) {
 }  // namespace
 
 const std::string& relay_socket() {
-  static const std::string path = env("SERANE_RELAY");
+  static const std::string path = env_value("SERANE_RELAY");
   return path;
 }
 
-std::string relay_provider() { return env("SERANE_RELAY_PROVIDER"); }
+std::string relay_provider() { return env_value("SERANE_RELAY_PROVIDER"); }
 
 struct Relay::State {
   struct Connection {

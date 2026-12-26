@@ -12,6 +12,7 @@
 
 #include "rpc.hpp"
 #include "tools.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -35,7 +36,6 @@ void on_resize(int) {
   errno = saved;
 }
 
-bool blank(const std::string& s) { return s.find_first_not_of(" \t\r\n") == std::string::npos; }
 
 bool window_size(int& rows, int& cols) {
   winsize ws{};

@@ -5,6 +5,7 @@
 
 #include "plugins.hpp"
 #include "tools.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -12,11 +13,6 @@ namespace {
 
 constexpr size_t kMaxDescription = 500;  // bytes of a skill's, in the catalog
 constexpr size_t kMaxCatalog = 12000;
-
-std::string trimmed(const std::string& s) {
-  const size_t from = s.find_first_not_of(" \t\r\n");
-  return from == s.npos ? "" : s.substr(from, s.find_last_not_of(" \t\r\n") - from + 1);
-}
 
 std::string one_line(std::string s) {
   std::replace_if(s.begin(), s.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');

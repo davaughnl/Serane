@@ -9,6 +9,7 @@
 #include "credentials.hpp"
 #include "http.hpp"
 #include "relay.hpp"
+#include "util.hpp"
 
 namespace ax {
 using json::Array;
@@ -34,12 +35,6 @@ std::vector<std::string> urls_of(const Value& input) {
   return out;
 }
 
-std::string lower(std::string_view s) {
-  std::string out(s);
-  std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return out;
-}
-
 bool private_host(const std::string& host) {
   if (host.find('.') == std::string::npos) return true;  // localhost, a machine on the local network, or an IPv6 address
   for (const char* end : {".localhost", ".local", ".internal", ".lan", ".home.arpa"})
@@ -53,13 +48,13 @@ bool private_host(const std::string& host) {
 }
 
 std::string url_problem(const std::string& url) {
-  const std::string start = lower(url.substr(0, 8));
+  const std::string start = lowered(url.substr(0, 8));
   const size_t from = start.starts_with("https://") ? 8 : start.starts_with("http://") ? 7 : 0;
   if (!from) return "\"urls\" must be full addresses that start with https:// or http://";
   if (url.size() > kMaxUrl) return "that address is too long";
   if (std::any_of(url.begin(), url.end(), [](unsigned char c) { return c <= ' ' || c == 0x7f; }))
     return "an address can't have spaces or control characters in it";
-  std::string host = lower(std::string_view(url).substr(from, url.find_first_of("/?#\\", from) - from));
+  std::string host = lowered(std::string_view(url).substr(from, url.find_first_of("/?#\\", from) - from));
   if (host.find('@') != std::string::npos) return "an address can't have a user name or password in it";
   if (host.starts_with("[")) return "use a host name, not an IPv6 address";
   host = host.substr(0, host.find(':'));

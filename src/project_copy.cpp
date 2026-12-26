@@ -13,6 +13,7 @@
 #include "file_io.hpp"
 #include "run_process.hpp"
 #include "shell_policy.hpp"
+#include "util.hpp"
 
 namespace ax {
 namespace {
@@ -72,10 +73,6 @@ bool clone_file(const fs::path& from, const fs::path& to) {
 #endif
 }
 
-bool inside(const std::string& path, const std::string& dir) {
-  return path == dir || (path.size() > dir.size() && path.compare(0, dir.size(), dir) == 0 && path[dir.size()] == '/');
-}
-
 }  // namespace
 
 ProjectCopy::~ProjectCopy() {
@@ -93,7 +90,7 @@ bool ProjectCopy::create(const std::string& cwd, const std::atomic<bool>& cancel
   std::error_code ec;
   root_ = fs::canonical(out, ec).string();
   const std::string here = fs::canonical(cwd, ec).string();
-  if (ec || !inside(here, root_)) { error = "can't find the repository " + cwd + " is in"; return false; }
+  if (ec || !text_path_inside(here, root_)) { error = "can't find the repository " + cwd + " is in"; return false; }
   if (!git({"ls-files", "-z", "--cached", "--others", "--exclude-standard"}, root_, out, error, &cancel)) return false;
   const std::set<std::string> files = split_nul(out);
   if (files.size() > kMaxFiles) { error = "the repository has too many files to copy"; return false; }
@@ -122,7 +119,7 @@ bool ProjectCopy::create(const std::string& cwd, const std::atomic<bool>& cancel
     if (fs::is_symlink(st)) {
       const std::string target = fs::read_symlink(from, ec).string();
       // A link to somewhere in the project must lead to the copy, or writing through it would change the project.
-      fs::create_symlink(inside(target, root_) ? copy_ + target.substr(root_.size()) : target, to, ec);
+      fs::create_symlink(text_path_inside(target, root_) ? copy_ + target.substr(root_.size()) : target, to, ec);
     } else {
       bytes += fs::file_size(from, ec);
       if (bytes > kMaxBytes) { error = "the repository's files are too big to copy (over 4 GB)"; return false; }
@@ -165,7 +162,7 @@ bool ProjectCopy::changes(const std::vector<std::string>& files, std::vector<Cha
     const fs::file_status st = fs::symlink_status(now, ec);
     const auto entry = entries_.find(rel);
     const std::string path = root_ + "/" + rel;
-    if (!std::any_of(files.begin(), files.end(), [&](const std::string& f) { return inside(path, f); })) {
+    if (!std::any_of(files.begin(), files.end(), [&](const std::string& f) { return text_path_inside(path, f); })) {
       const bool changed = entry == entries_.end() ? fs::exists(st)
                            : entry->second.digest.empty() ? !fs::is_symlink(st)
                            : !fs::is_regular_file(st) || fs::file_size(now, ec) != entry->second.size ||

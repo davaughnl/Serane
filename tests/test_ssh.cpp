@@ -35,9 +35,9 @@ static bool parse(const std::vector<std::string>& args, SshOptions& o, std::stri
 static void test_options() {
   SshOptions o;
   std::string e;
-  CHECK(parse({"me@box", "why", "is it down?"}, o, e) && o.host == "me@box" && o.prompt == "why is it down?" && o.approvals == "read");
+  CHECK(parse({"me@box", "why", "is it down?"}, o, e) && o.host == "me@box" && o.prompt == "why is it down?" && o.approvals == "auto");
   CHECK(parse({"--port", "2222", "-i", "key", "box", "-m", "x", "--dir", "/etc", "--", "-y"}, o, e) && o.model == "x" && o.dir == "/etc" &&
-        o.prompt == "-y" && o.approvals == "read" && o.ssh_args == std::vector<std::string>({"-p", "2222", "-i", "key"}));
+        o.prompt == "-y" && o.approvals == "auto" && o.ssh_args == std::vector<std::string>({"-p", "2222", "-i", "key"}));
   CHECK(!parse({}, o, e) && !parse({"box", "--nope"}, o, e) && !parse({"box", "-m"}, o, e));
   CHECK(!parse({"--", "-oProxyCommand=evil"}, o, e));  // it would be an option to ssh
   CHECK(!parse({"-s", "2222", "box"}, o, e) && e.find("--port 2222") != std::string::npos);

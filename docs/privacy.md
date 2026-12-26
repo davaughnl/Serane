@@ -43,6 +43,6 @@ providers' API keys unless you name them in `SERANE_PASS_KEYS`.
 ## Approvals are the boundary
 
 Commands are not sandboxed; an approved command runs with your user's
-permissions. Approval modes (`ask`, `read`, `auto`, `sudo`) decide what
+permissions. Approval modes (`auto`, `ask`, `read`, `sudo`) decide what
 needs your confirmation, and reading secret files asks first in every
 mode. See [SECURITY.md](../SECURITY.md) for the full policy.

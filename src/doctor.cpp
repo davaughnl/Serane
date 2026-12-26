@@ -29,16 +29,12 @@
 #include "tools.hpp"
 #include "undo_internal.hpp"
 #include "update.hpp"
+#include "util.hpp"
 
 namespace ax {
 namespace {
 
 namespace fs = std::filesystem;
-
-std::string env(const char* name) {
-  const char* v = std::getenv(name);
-  return v ? v : "";
-}
 
 std::string shown(const std::string& path) { return visible(tilde_home(path)); }
 
@@ -57,7 +53,7 @@ std::string gib(int64_t bytes) {
 DoctorCheck install_check() {
   const std::string exe = own_path();
   const std::string on_path = which("serane");
-  const Installation inst = find_installation(exe, env("PATH"));
+  const Installation inst = find_installation(exe, env_value("PATH"));
   const std::string kind = inst.kind == Installation::Kind::Homebrew ? "Homebrew"
                            : inst.kind == Installation::Kind::Script ? "script install"
                                                                       : "build folder";
@@ -75,7 +71,7 @@ DoctorCheck install_check() {
 }
 
 DoctorCheck update_check(bool online) {
-  if (env("SERANE_UPDATE_CHECK") == "off")
+  if (env_value("SERANE_UPDATE_CHECK") == "off")
     return {"update", "info", "update checks are off (SERANE_UPDATE_CHECK=off); /update still works", ""};
   if (online) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
@@ -117,7 +113,7 @@ DoctorCheck providers_check() {
   std::vector<std::string> ready;
   for (const Provider& p : providers())
     if (const char* kind = connection_kind(connection(p)); *kind) ready.push_back(p.id + " (" + kind + ")");
-  const bool exa = !env("EXA_API_KEY").empty() || !saved_key("EXA_API_KEY").empty();
+  const bool exa = !env_value("EXA_API_KEY").empty() || !saved_key("EXA_API_KEY").empty();
   std::string detail;
   for (const auto& r : ready) detail += (detail.empty() ? "" : " · ") + r;
   if (exa) detail += (detail.empty() ? "" : " · ") + std::string("exa (key present)");
@@ -135,8 +131,8 @@ DoctorCheck providers_check() {
 }
 
 DoctorCheck models_check() {
-  const std::string path = env("SERANE_MODELS_FILE").empty() ? expand_home("~/.serane/models.json")
-                                                              : expand_home(env("SERANE_MODELS_FILE"));
+  const std::string path = env_value("SERANE_MODELS_FILE").empty() ? expand_home("~/.serane/models.json")
+                                                              : expand_home(env_value("SERANE_MODELS_FILE"));
   if (const std::string& error = provider_config_error(); !error.empty())
     return {"config.models", "fail", visible(error), "fix " + shown(path)};
   std::error_code ec;
@@ -170,7 +166,7 @@ DoctorCheck terminal_check() {
   const PixelTerminal pixel = pixel_terminal();
   std::string detail = pixel.detail;
   if (!isatty(STDOUT_FILENO)) detail += " · output is not a terminal";
-  else if (!env("NO_COLOR").empty()) detail += " · NO_COLOR set";
+  else if (!env_value("NO_COLOR").empty()) detail += " · NO_COLOR set";
   return {"terminal.pixel", "info", detail, ""};
 }
 
@@ -289,7 +285,7 @@ int run_doctor(const std::vector<std::string>& args) {
     std::fputs(doctor_json(checks).c_str(), stdout);
     return doctor_exit_code(checks, options.strict);
   }
-  const bool color = isatty(STDOUT_FILENO) && env("NO_COLOR").empty();
+  const bool color = isatty(STDOUT_FILENO) && env_value("NO_COLOR").empty();
   auto paint = [&](const char* code, const std::string& s) {
     return color ? std::string(code) + s + "\x1b[0m" : s;
   };

@@ -1,6 +1,6 @@
-# The pixel interface uses AXTUI (https://github.com/govijr/TUITron), a C++ library that draws terminal apps with
+# The pixel interface uses AXTUI, a C++ library that draws terminal apps with
 # the kitty graphics protocol. A checkout next to this repository or at SERANE_AXTUI_DIR is used if there is one;
-# otherwise a pinned commit is fetched. On macOS it uses Core Text/ImageIO; on Linux the portable
+# otherwise SERANE_AXTUI_URL is fetched when set. On macOS it uses Core Text/ImageIO; on Linux the portable
 # FreeType/HarfBuzz/Fontconfig + stb backend, when those libraries are present.
 # SERANE_PIXEL_UI: AUTO (default; build it when the platform deps are there, text interface otherwise),
 # ON (require it; configure fails without the deps), OFF (text interface alone).
@@ -12,7 +12,9 @@ endif()
 set(SERANE_AXTUI_DIR "${CMAKE_SOURCE_DIR}/../AXTUI" CACHE PATH "AXTUI's source folder")
 set(SERANE_PIXEL_UI "AUTO" CACHE STRING "Pixel interface: AUTO, ON or OFF")
 set_property(CACHE SERANE_PIXEL_UI PROPERTY STRINGS AUTO ON OFF)
-option(SERANE_FETCH_AXTUI "Fetch AXTUI when SERANE_AXTUI_DIR has no checkout" ON)
+option(SERANE_FETCH_AXTUI "Fetch AXTUI from SERANE_AXTUI_URL when SERANE_AXTUI_DIR has no checkout" ON)
+set(SERANE_AXTUI_URL "" CACHE STRING "URL of an AXTUI source archive to fetch when no checkout is present")
+set(SERANE_AXTUI_SHA256 "" CACHE STRING "Expected SHA256 of the SERANE_AXTUI_URL archive (optional)")
 string(TOUPPER "${SERANE_PIXEL_UI}" SERANE_PIXEL_UI_MODE)
 if(NOT SERANE_PIXEL_UI_MODE MATCHES "^(AUTO|ON|OFF|TRUE|FALSE|YES|NO|1|0)$")
   message(FATAL_ERROR "SERANE_PIXEL_UI must be AUTO, ON or OFF (got '${SERANE_PIXEL_UI}')")
@@ -29,13 +31,21 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if(NOT SERANE_PIXEL_UI_MODE STREQUAL "OFF" AND SERANE_PIXEL_PLATFORM AND SERANE_FETCH_AXTUI
+   AND SERANE_AXTUI_URL
    AND NOT EXISTS "${SERANE_AXTUI_DIR}/lib/include/axtui/axtui.hpp")
   include(FetchContent)
-  FetchContent_Declare(axtui_src
-    URL https://github.com/govijr/TUITron/archive/1d67ba2df050782b764a03c723d4c0208a74b612.tar.gz
-    URL_HASH SHA256=9f805f537060b298b8fe723b83dbe1920c14e863490c677cac155f735f192165
-    ${SERANE_EXTRACT_TIMESTAMP}
-    SOURCE_SUBDIR do-not-add)  # only the sources are needed: its own CMake project isn't added
+  if(SERANE_AXTUI_SHA256)
+    FetchContent_Declare(axtui_src
+      URL "${SERANE_AXTUI_URL}"
+      URL_HASH "SHA256=${SERANE_AXTUI_SHA256}"
+      ${SERANE_EXTRACT_TIMESTAMP}
+      SOURCE_SUBDIR do-not-add)  # only the sources are needed: its own CMake project isn't added
+  else()
+    FetchContent_Declare(axtui_src
+      URL "${SERANE_AXTUI_URL}"
+      ${SERANE_EXTRACT_TIMESTAMP}
+      SOURCE_SUBDIR do-not-add)
+  endif()
   FetchContent_MakeAvailable(axtui_src)
   set(SERANE_AXTUI_DIR "${axtui_src_SOURCE_DIR}")
 endif()

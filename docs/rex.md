@@ -25,7 +25,7 @@ open another one. Rex runs it after a restart if a rule trusts it. Add this to `
 
 ```lua
 rex.set("resume.trust.serane", {
-  command = { "serane", "--session", rex.match.name, "--approvals", { "ask", "auto" } },
+  command = { "serane", "--session", rex.match.name, "--approvals", { "auto", "ask", "read" } },
   flags = {
     ["--approvals"] = { "drop", values = 1 },
     ["--sudo"] = "drop", ["-y"] = "drop",

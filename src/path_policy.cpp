@@ -1,6 +1,7 @@
 // Which paths hold secrets or lie outside the workspace, for approvals.
 #include "path_policy.hpp"
 #include "file_io.hpp"
+#include "util.hpp"
 
 #include <fcntl.h>
 #include <glob.h>
@@ -16,7 +17,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -37,11 +37,6 @@ namespace ax {
 
 namespace {
 
-std::string lower(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
-
 // Files and folders that usually hold credentials. Compared in lower case:
 // macOS file systems usually ignore case.
 bool secret_name(const fs::path& p) {
@@ -52,11 +47,11 @@ bool secret_name(const fs::path& p) {
   static const std::set<std::string> exts = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"};
   std::string parent;
   for (const auto& part : p) {
-    const std::string dir = lower(part.string());
+    const std::string dir = lowered(part.string());
     if (dirs.count(dir) || (parent == ".serane" && (dir == "sessions" || dir == "undo" || dir == "keys.json"))) return true;  // saved conversations, files and API keys
     parent = dir;
   }
-  const std::string name = lower(p.filename().string());
+  const std::string name = lowered(p.filename().string());
   if (files.count(name) || exts.count(fs::path(name).extension().string())) return true;
   if (name.rfind(".env.", 0) != 0) return false;
   const std::string kind = fs::path(name).extension().string();
@@ -92,7 +87,7 @@ bool private_home_file(const fs::path& real) {
     const std::string name = part.string();
     if (!name.empty() && name[0] == '.' && name != "." && name != "..") return true;
   }
-  return lower(rel.begin()->string()) == "library";
+  return lowered(rel.begin()->string()) == "library";
 }
 
 }  // namespace
@@ -161,7 +156,7 @@ bool sensitive_folder(const fs::path& abs_dir, const std::string& cwd) {
   if (ec) return true;
   const fs::path real = canonical_folder(abs_dir, ec);
   if (ec || secret_name(abs_dir / "x") || secret_name(real / "x")) return true;
-  if (lower(abs_dir.filename().string()) == ".serane" || lower(real.filename().string()) == ".serane") return true;
+  if (lowered(abs_dir.filename().string()) == ".serane" || lowered(real.filename().string()) == ".serane") return true;
   const auto mismatch = std::mismatch(root.begin(), root.end(), real.begin(), real.end());
   return mismatch.first != root.end();
 }
@@ -175,10 +170,6 @@ bool secret_file_name(const std::string& parent_name, const std::string& name) {
 // that run commands (.git/hooks, .mcp.json, .vscode, .husky).
 namespace {
 
-bool inside(const fs::path& p, const fs::path& dir) {
-  return std::mismatch(dir.begin(), dir.end(), p.begin(), p.end()).first == dir.end();
-}
-
 // The workspace's real path, if changes in it can be left to undo: not the home folder or one that holds it,
 // since much of a home folder can run programs or hold credentials, hidden or not, and not inside .git or .serane.
 bool changeable_root(const std::string& cwd, fs::path& root) {
@@ -187,10 +178,10 @@ bool changeable_root(const std::string& cwd, fs::path& root) {
   if (ec) return false;
   if (const char* home = std::getenv("HOME"); home && *home) {
     const fs::path h = fs::weakly_canonical(home, ec);
-    if (ec || inside(h, root)) return false;
+    if (ec || path_inside(h, root)) return false;
   }
   for (const auto& part : root) {  // for when serane runs in one of these
-    const std::string name = lower(part.string());
+    const std::string name = lowered(part.string());
     if (name == ".git" || name == ".serane") return false;
   }
   return true;
@@ -214,7 +205,7 @@ bool ordinary_write(const std::string& path, const std::string& cwd) {
   if (!follow_links(target)) return false;
   const fs::path real = fs::weakly_canonical(target, ec);
   if (ec || secret_name(path) || secret_name(real)) return false;
-  if (!inside(real, root) || !unhidden(real, root)) return false;
+  if (!path_inside(real, root) || !unhidden(real, root)) return false;
 
   struct stat st {};
   if (stat(real.c_str(), &st) != 0) return errno == ENOENT;
@@ -231,7 +222,7 @@ bool removable_path(const std::string& path, const std::string& cwd) {
   // The entry itself, not where a link at the end leads: removing or renaming a link leaves its target alone.
   std::error_code ec;
   const fs::path real = fs::weakly_canonical(normal.parent_path(), ec) / normal.filename();
-  if (ec || real == root || !inside(real, root) || !unhidden(real, root)) return false;
+  if (ec || real == root || !path_inside(real, root) || !unhidden(real, root)) return false;
   return !secret_name(given) && !secret_name(real);
 }
 
@@ -246,7 +237,7 @@ bool temp_path(const std::string& path) {
   if (const char* t = std::getenv("TMPDIR"); t && t[0] == '/') dirs.push_back(t);
   for (const std::string& d : dirs) {
     const fs::path dir = fs::weakly_canonical(d, ec);
-    if (!ec && real != dir && inside(real, dir)) return true;
+    if (!ec && real != dir && path_inside(real, dir)) return true;
   }
   return false;
 }

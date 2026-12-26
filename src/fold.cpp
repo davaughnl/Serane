@@ -1,7 +1,7 @@
 #include "fold.hpp"
+#include "util.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <vector>
 
 namespace ax {
@@ -19,17 +19,13 @@ constexpr int64_t kMinSaveHot = 10000;   // tokens, while it is warm
 constexpr size_t kMinCandidatesHot = 12;
 constexpr int kCooldown = 18;            // requests between folds while warm
 
-std::string lower(std::string_view s) {
-  std::string out(s.substr(0, 400));
-  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return out;
-}
+// Only the first 400 bytes matter for the keyword checks below.
+std::string lowered_prefix(std::string_view s) { return lowered(s.substr(0, 400)); }
 
-bool blank(std::string_view s) { return s.find_first_not_of(" \t\r") == std::string_view::npos; }
 
 // Test totals and results: "12 passed", "test result: ok", "Ran 40 tests", "--- PASS".
 bool test_line(std::string_view line) {
-  const std::string low = lower(line);
+  const std::string low = lowered_prefix(line);
   for (const char* w : {"passed", "test result", "tests ran", "ran ", "--- pass", "--- fail", "ok  "})
     if (low.find(w) != std::string::npos) return true;
   return false;
@@ -42,7 +38,7 @@ bool notable_line(std::string_view line) {
                                                 "warning", "assert", "undefined reference", "segmentation fault",
                                                 "caused by", "abort"};
   if (line.size() < 4) return false;
-  const std::string low = lower(line);
+  const std::string low = lowered_prefix(line);
   for (std::string_view w : kWords)
     if (low.find(w) != std::string::npos) return true;
   return false;
@@ -56,17 +52,17 @@ std::string fold_text(const std::string& body, const std::string& header) {
     lines.emplace_back(body.data() + pos, end - pos);
     pos = end + 1;
   }
-  while (!lines.empty() && blank(lines.back())) lines.pop_back();
+  while (!lines.empty() && blank(lines.back(), " \t\r")) lines.pop_back();
   const size_t n = lines.size();
   if (n <= 8) return "";
 
   std::vector<bool> keep(n, false);
   for (size_t i = 0, kept = 0; i < n && kept < kHeadLines; ++i)
-    if (!blank(lines[i])) keep[i] = true, ++kept;
+    if (!blank(lines[i], " \t\r")) keep[i] = true, ++kept;
   for (size_t i = n, kept = 0; i > 0 && kept < kTailLines; --i)
-    if (!blank(lines[i - 1])) keep[i - 1] = true, ++kept;
+    if (!blank(lines[i - 1], " \t\r")) keep[i - 1] = true, ++kept;
   for (size_t i = 0, pinned = 0; i < n && pinned < kMaxPinned; ++i) {
-    if (keep[i] || blank(lines[i]) || lines[i].size() > kMaxPinnedLen) continue;
+    if (keep[i] || blank(lines[i], " \t\r") || lines[i].size() > kMaxPinnedLen) continue;
     if (notable_line(lines[i]) || test_line(lines[i])) keep[i] = true, ++pinned;
   }
 

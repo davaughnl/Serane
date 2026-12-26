@@ -11,6 +11,7 @@
 #include "rpc.hpp"
 #include "tools.hpp"
 #include "path_policy.hpp"
+#include "util.hpp"
 
 namespace fs = std::filesystem;
 
@@ -34,10 +35,6 @@ std::string find_root(const std::string& cwd) {
     if (lstat((dir / ".git").c_str(), &st) == 0) return st.st_uid == geteuid() ? dir.string() : cwd;
     if (dir == dir.parent_path()) return cwd;
   }
-}
-
-bool inside(const fs::path& dir, const fs::path& root) {
-  return std::mismatch(root.begin(), root.end(), dir.begin(), dir.end()).first == root.end();
 }
 
 // Adds one file. Returns false if there is nothing at `path`.
@@ -151,7 +148,7 @@ void Instructions::load_for(const std::string& path, bool whole, Loaded& out) {
   if (path.empty() || root_.empty()) return;
   std::error_code ec;
   const fs::path dir = fs::canonical(fs::path(path).parent_path(), ec);
-  if (ec || !inside(dir, root_)) return;
+  if (ec || !path_inside(dir, root_)) return;
   struct stat st {};
   const bool has_first = lstat((dir / kNames[0]).c_str(), &st) == 0;
   if (whole && fs::path(path).filename() == kNames[has_first ? 0 : 1]) {

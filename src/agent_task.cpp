@@ -13,6 +13,7 @@
 #include "hooks.hpp"
 #include "project_copy.hpp"
 #include "shell_policy.hpp"
+#include "util.hpp"
 
 namespace ax {
 namespace {
@@ -30,11 +31,6 @@ constexpr int kSignInNeeded = -32000;
 std::string one_line(const std::string& text, size_t max = 160) {
   const std::string line = visible(text.substr(0, text.find_first_of("\r\n")));
   return line.size() > max ? clip_text(line, max) + "…" : line;
-}
-
-std::string lower(std::string s) {
-  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return s;
 }
 
 // What the agent sends, collected on the connection's thread. The task's thread answers its questions.
@@ -363,11 +359,11 @@ bool agent_option(const Value& options, const std::string& category, const std::
       else choices.emplace_back(v["value"].as_str(), v["name"].as_str());
     }
     id = o["id"].as_str();
-    const std::string w = lower(wanted);
+    const std::string w = lowered(wanted);
     std::vector<std::string> partly;
     for (const auto& [v, name] : choices) {
-      if (lower(v) == w || lower(name) == w) { value = v; return true; }
-      if (lower(v).find(w) != std::string::npos || lower(name).find(w) != std::string::npos) partly.push_back(v);
+      if (lowered(v) == w || lowered(name) == w) { value = v; return true; }
+      if (lowered(v).find(w) != std::string::npos || lowered(name).find(w) != std::string::npos) partly.push_back(v);
     }
     if (partly.size() == 1) { value = partly[0]; return true; }
     std::string all;

@@ -72,7 +72,7 @@ Network traffic goes only to services you configure or invoke:
 
 ## Approvals and sandboxing
 
-- Approval modes (`ask`, `read`, `auto`, `sudo`) control what runs
+- Approval modes (`auto`, `ask`, `read`, `sudo`) control what runs
   without asking. Approvals show the whole command, diff, or tool
   input. Reading secret files (`.env`, private keys, saved
   conversations) asks first in every mode.

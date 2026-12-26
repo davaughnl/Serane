@@ -1,4 +1,5 @@
 #include "mentions.hpp"
+#include "util.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -19,11 +20,6 @@ constexpr size_t kMaxTotal = 400 * 1024;  // of all of them
 constexpr size_t kMaxListed = 200;        // entries of a folder
 
 bool space(char c) { return std::isspace(static_cast<unsigned char>(c)); }
-
-std::string lower(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
 
 std::string resolve(const std::string& rel, const std::string& cwd) {
   if (rel.rfind("~/", 0) == 0)
@@ -163,14 +159,14 @@ std::vector<std::string> rank_paths(const std::vector<std::string>& paths, const
   for (const std::string& p : paths)
     for (size_t slash = p.find('/'); slash != std::string::npos; slash = p.find('/', slash + 1)) all.insert(p.substr(0, slash + 1));
   // What's typed up to its last / is a folder the path must be in; after it, what its name should match.
-  const std::string q = lower(query);
+  const std::string q = lowered(query);
   const size_t cut = q.rfind('/');
   const std::string in = cut == std::string::npos ? "" : q.substr(0, cut + 1);
   const std::string named = cut == std::string::npos ? q : q.substr(cut + 1);
   using Scored = std::tuple<int, size_t, std::string>;  // how well, how long, the path
   std::vector<Scored> found;
   for (const std::string& p : all) {
-    const std::string lp = lower(p);
+    const std::string lp = lowered(p);
     if (lp.back() == '/' && lp == q) continue;  // the folder already chosen: offer what's in it
     if (!in.empty() && lp.find(in) == std::string::npos) continue;
     const std::string bare = lp.back() == '/' ? lp.substr(0, lp.size() - 1) : lp;
