@@ -215,7 +215,8 @@ but keeps overwrite protection. See [SPEC.md](SPEC.md).
 ### Approvals
 
 serane asks before doing something it can't take back, as a short list: **↑↓** and **Enter**, or **y**, **a**, **n** or a
-number at once. Typing anything else answers "No" and tells the model what to do instead.
+number at once. "Don't ask again" always needs **Enter** (`a` or `2`), so typing an instruction can't save a rule. Typing
+anything else answers "No" and tells the model what to do instead.
 
 The approval mode sets what runs without asking: `--approvals <mode>`, `$SERANE_APPROVALS`, or `/approvals` to switch.
 
@@ -227,8 +228,8 @@ The approval mode sets what runs without asking: `--approvals <mode>`, `$SERANE_
 | `sudo` (`-y`) | everything |
 
 In every mode, secrets (`.env`, keys, `.ssh`, ...), hidden files such as `.git/hooks`, anything outside the folder, installs,
-network commands (`git push` included), `bash -c`/`python -c` code and substitution (`$VAR`, `$(...)`) still ask. "Always"
-covers the rest of the session. A fixed list of dangerous commands (`sudo`, `curl ... | sh`, `rm -rf ~`, `git push --force`,
+network commands (`git push` included), `bash -c`/`python -c` code and substitution (`$VAR`, `$(...)`) still ask. "Don't ask again"
+is kept for this folder; `/permissions` lists what you allowed and takes it back. A fixed list of dangerous commands (`sudo`, `curl ... | sh`, `rm -rf ~`, `git push --force`,
 writing to shell startup files, ...) says why it asks, and is asked every time, even after "always". Undo saves ignored files
 only up to 5 MB each, so deleting a larger generated file can't be undone.
 
@@ -397,7 +398,7 @@ In an interactive session, `<chat>` is an id or a number from the last `/history
 
 Conversations are saved as they happen, so they survive a crash. They keep their provider, model, effort, system prompt and
 tools; only model and effort can be changed, with `-m` and `-e`. If serane was killed while a tool ran, the model is told
-that the outcome is unknown, and serane never runs the call again by itself. Approvals aren't kept, files must be read again
+that the outcome is unknown, and serane never runs the call again by itself. One-off approvals aren't kept, files must be read again
 before they are replaced, and processes don't carry over. Switching with `/resume`, `/fork` or `/handoff` stops them.
 
 **Showing** one includes every turn, even compacted ones, but not refused or rejected ones.
@@ -451,7 +452,8 @@ providers' keys are withheld as before.
   only reads. Output can be sent to `/dev/null`, but not to a file. `sed` runs only to choose lines (`sed -n '10,20p'`). `cd`
   runs only with the full path of this folder. Anything serane doesn't recognize asks.
 - Approvals show the whole command, diff or MCP input, with control characters made visible.
-- "Always" lasts until serane exits. For commands, it remembers the exact command (any arguments only for `git add` and
+- "Always" (`a`) holds in later sessions of the same folder, saved in `~/.serane/permissions.json`, never in the project.
+  `/permissions` lists the rules and `/permissions remove <number>|all` drops them. For commands, it remembers the exact command (any arguments only for `git add` and
   `git commit`). For `write_file`, `edit_file` or `apply_patch`, it covers that tool on ordinary files in this folder (for a
   patch, every file it names must be one). Files outside it (after following links), hidden files and folders (such as `.git`
   and `.mcp.json`), files that usually hold secrets and hard-linked files still ask each time. So does every write if serane

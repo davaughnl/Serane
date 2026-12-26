@@ -75,8 +75,9 @@ class Picker {
     const bool erase = c == 0x7f || c == '\b';
     const bool printable = static_cast<unsigned char>(c) >= 0x20 && c != 0x7f;
     // Where an answer can be typed, a letter chooses nothing before Enter: "add a test first" must not mean "a".
-    // A number still chooses at once, as the hint line says.
-    const bool number = c >= '1' && c <= '9' && shortcut(c) >= 0;
+    // A number still chooses at once, except where the item says not: "2 more tests" must not save a rule.
+    const long numbered = c >= '1' && c <= '9' ? shortcut(c) : -1;
+    const bool number = numbered >= 0 && !choices_.items[static_cast<size_t>(numbered)].needs_enter;
     if (typing_ && (!text_.empty() || (printable && !number))) return type(c, enter, erase, printable);
     if (choices_.search && ((printable && shortcut(c) < 0) || (erase && !text_.empty()))) {
       retype([&] { erase ? erase_last(text_) : void(text_.push_back(c)); });

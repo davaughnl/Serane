@@ -10,6 +10,7 @@ struct Choice {
   std::string label, detail, command;
   char key = 0;         // chooses it at once, or 0
   bool pinned = false;  // stays listed whatever is searched for
+  bool needs_enter = false;  // where text can be typed, its number is that text until Enter
 };
 
 struct Choices {

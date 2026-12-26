@@ -409,7 +409,6 @@ class Agent {
   } command_calls_;
   std::set<std::string> reported_mcp_;  // problems the user has been told about
   json::Array messages_;
-  std::set<std::string> always_allow_;
   WebLinks web_links_;  // addresses that web_fetch may read without asking
   Usage totals_;
   double generation_rate_sum_ = 0;

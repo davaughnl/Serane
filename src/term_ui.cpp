@@ -342,7 +342,7 @@ struct ComposerClosed {
 Choices approval_choices(const std::string& name, const std::string& scope) {
   Choices choices{"  allow " + name + "?"};
   choices.items.push_back({"Yes", "", "y", 'y'});
-  if (!scope.empty()) choices.items.push_back({"Yes, and don't ask again", "for " + scope, "a", 'a'});
+  if (!scope.empty()) choices.items.push_back({"Yes, and don't ask again", "for " + scope, "a", 'a', false, true});
   choices.items.push_back({"No", "", "n", 'n'});
   choices.typed = static_cast<long>(choices.items.size());
   choices.items.push_back({"No, and tell serane what to do instead", "", "tell", 0});

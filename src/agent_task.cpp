@@ -11,6 +11,7 @@
 
 #include "agent.hpp"
 #include "hooks.hpp"
+#include "permissions.hpp"
 #include "project_copy.hpp"
 #include "shell_policy.hpp"
 #include "util.hpp"
@@ -231,7 +232,8 @@ class Gate {
   bool unasked(const std::string& name, const Value& input) const {
     if (task_.approvals == ApprovalMode::Sudo) return true;
     if (!tool_needs_approval(name, input, task_.cwd, "", auto_policy(task_.approvals))) return true;
-    return std::any_of(always_.begin(), always_.end(),
+    const std::vector<std::string> rules = saved_permissions(task_.cwd);
+    return std::any_of(rules.begin(), rules.end(),
                        [&](const std::string& key) { return always_covers(key, name, input, task_.cwd); });
   }
 
@@ -245,7 +247,7 @@ class Gate {
     if (why = check(name, input, task_.cwd, ask); !why.empty()) return false;
     if (ask.empty() && unasked(name, input)) return true;
     const Frontend::Approval a = fe_.approve("", name, input, ask, said);
-    if (a == Frontend::Approval::AllowAlways && ask.empty()) always_.insert(always_key(name, input, task_.cwd));
+    if (a == Frontend::Approval::AllowAlways && ask.empty()) save_permission(task_.cwd, always_key(name, input, task_.cwd));
     if (a != Frontend::Approval::Deny) return true;
     why = "the user declined it" + quoted(": ", said);
     return false;
@@ -266,7 +268,6 @@ class Gate {
   const std::atomic<bool>& cancel_;
   ProjectCopy& copy_;
   std::string& notes_;
-  std::set<std::string> always_;
   bool declined_ = false;
 };
 

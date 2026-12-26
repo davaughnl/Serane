@@ -44,6 +44,7 @@ std::vector<McpServerConfig> parse_mcp_config(const std::string& text, const std
 
 // Trusting a folder for its MCP servers also covers anything else. Trust given for one `kind` of file, such as
 // "team", covers only that: its question said nothing about servers, which run commands.
+std::string serane_dir();
 bool project_trusted(const std::string& cwd, const std::string& kind = "");
 void trust_project(const std::string& cwd, const std::string& kind = "");
 

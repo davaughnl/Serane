@@ -27,7 +27,7 @@ serane_sources(responses_socket stream responses completions completions_stream 
 # the agent loop, its context and helpers
 serane_sources(agent agent_automation agent_context agent_mcp agent_request agent_turn agent_warming agent_feedback
                agent_team agent_task agent_hooks agent_exec browser_helper image_context fold compaction calls
-               instructions notes mentions roles task_group project_copy team_cli team_file)
+               instructions notes mentions permissions roles task_group project_copy team_cli team_file)
 # tools: files, search, patches, scripts and processes
 serane_sources(tools edit_hint patch script discovery regex_search read_batch file_io file_index read_ledger diff
                run_process process process_control process_os process_text mcp mcp_catalog defaults digest)
@@ -149,6 +149,7 @@ endfunction()
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   serane_e2e(automation_disabled automation)
+  serane_e2e(dont_ask_again dont_ask_again)
   serane_e2e(browser_restart browser_restart SKIP_CODE 77)
   serane_e2e(automation_input automation_input)
   serane_e2e(playwright_download playwright ARGS ${CMAKE_SOURCE_DIR})

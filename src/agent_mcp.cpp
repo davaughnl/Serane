@@ -12,6 +12,7 @@
 #include "calls.hpp"
 #include "mcp.hpp"
 #include "mcp_catalog.hpp"
+#include "permissions.hpp"
 #include "tags.hpp"
 #include "task_group.hpp"
 
@@ -393,7 +394,7 @@ Value Agent::call_from_command(const Value& call) {
     const std::string context = "called by: " + calls.command + (ask.empty() ? "" : "\n" + ask);
     const Frontend::Approval approval = fe_->approve(id, name, input, context, feedback);
     if (approval == Frontend::Approval::AllowAlways && ask.empty())
-      if (std::string key = always_key(name, input, cfg_.cwd); !key.empty()) always_allow_.insert(key);
+      save_permission(cfg_.cwd, always_key(name, input, cfg_.cwd));
     if (approval == Frontend::Approval::Deny && !cancel_->load()) {
       calls.declined = calls.declined || feedback.empty();
       show_end("The user denied this call.", true);

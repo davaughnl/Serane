@@ -2,6 +2,7 @@
 #include "agent.hpp"
 #include "agent_internal.hpp"
 #include "mentions.hpp"
+#include "permissions.hpp"
 #include "read_batch.hpp"
 
 #include <unistd.h>
@@ -161,10 +162,9 @@ ToolTraits Agent::classify(const std::string& name, const Value& input) const {
   }
 
   // What the user has already allowed.
-  const bool allowed = cfg_.approvals == ApprovalMode::Sudo ||
-                       std::any_of(always_allow_.begin(), always_allow_.end(), [&](const auto& key) {
-                         return traits.approval && always_covers(key, name, input, cfg_.cwd);
-                       });
+  bool allowed = cfg_.approvals == ApprovalMode::Sudo;
+  if (traits.approval && !allowed)
+    for (const std::string& key : saved_permissions(cfg_.cwd)) allowed |= always_covers(key, name, input, cfg_.cwd);
   if (allowed) traits.approval = false;
   return traits;
 }
@@ -290,8 +290,7 @@ struct Agent::Call {
     if (!ask.empty()) add_line(about, ask);
     const Frontend::Approval answer = agent.fe_->approve(id, name, input, about, feedback);
     if (answer == Frontend::Approval::AllowAlways && ask.empty()) {  // a hook that asks does so each time
-      const std::string key = always_key(name, input, agent.cfg_.cwd);
-      if (!key.empty()) agent.always_allow_.insert(key);
+      save_permission(agent.cfg_.cwd, always_key(name, input, agent.cfg_.cwd));
     }
     allowed = answer != Frontend::Approval::Deny;
   }

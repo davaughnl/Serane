@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "composer.hpp"
+#include "permissions.hpp"
 #include "plugin_cli.hpp"
 #include "plugins.hpp"
 #include "process.hpp"
@@ -42,6 +43,7 @@ std::vector<CommandInfo>& command_list() {
       {"/ps", "the processes the model started"},
       {"/stop", "stop a process: /stop <id>"},
       {"/mcp", "MCP servers and their state"},
+      {"/permissions", "what you allowed for good here: /permissions [remove <number>|all]"},
       {"/plugins", "the plugins in use, and what they add"},
       {"/skills", "the skills the model can use"},
       {"/wakes", "wake rules (off: cancel them all)"},
@@ -484,6 +486,10 @@ bool Repl::run_command(const std::string& input, bool& quit) {
 bool Repl::session_command(const std::string& input) {
   if (input == "/stop" || input.rfind("/stop ", 0) == 0) {
     stop_process(term_, agent_->processes(), input);
+    return true;
+  }
+  if (input == "/permissions" || input.rfind("/permissions ", 0) == 0) {
+    for (const std::string& line : permissions_command(agent_->config().cwd, input)) term_.out(line + "\n");
     return true;
   }
   // These are the whole line.

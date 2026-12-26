@@ -503,6 +503,8 @@ def test_snapshot_reuse():
         check(n == 4, "or an approval", f"{n} snapshots, expected 4")
         # The first command is remembered, so the last one runs without asking.
         touch, write = ["bash", {"command": "touch t"}], ["write_file", {"path": "no.txt", "content": "x"}]
+        if os.path.exists(f"{work}/home/.serane/permissions.json"):
+            os.remove(f"{work}/home/.serane/permissions.json")  # rules saved by earlier tests would answer
         n = snapshots(lambda: on_terminal([[touch, write, touch], "done"], ["a", "skip this one"], args=("--no-watch", "hi")),
                       errors=1)
         check(n == 4, "or a call the user declined with feedback", f"{n} snapshots, expected 4")
@@ -1193,8 +1195,8 @@ def test_sessions():
 
     code, screens, _ = on_tty([[touch], [touch], "ok"], ["a"], "hi")
     check(code == 0 and len(screens) == 1, "\"always\" lasts for a run", str(screens))
-    code, screens, _ = on_tty([[touch], "ok"], ["y"], "-c", "more")
-    check(code == 0 and len(screens) == 1, "but not after resuming", str(screens))
+    code, screens, _ = on_tty([[touch], "ok"], [], "-c", "more")
+    check(code == 0 and not screens, "and holds after resuming", str(screens))
 
     # Choosing one.
     time.sleep(0.01)

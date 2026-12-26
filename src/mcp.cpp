@@ -35,11 +35,6 @@ constexpr size_t kMaxImage = 10000000;  // base64 characters, the API's limit
 constexpr int kCancelled = -32800, kMethodNotFound = -32601;
 const std::atomic<bool> kNever{false};
 
-std::string serane_dir() {
-  const std::string dir = expand_home("~/.serane");
-  return dir[0] == '~' ? ".serane" : dir;
-}
-
 // ${VAR} and ${VAR:-default}
 std::string expand_vars(const std::string& s) {
   std::string out;
@@ -324,6 +319,11 @@ Value api_definition(const McpTool& t) {
 }
 
 }  // namespace
+
+std::string serane_dir() {
+  const std::string dir = expand_home("~/.serane");
+  return dir[0] == '~' ? ".serane" : dir;
+}
 
 std::string mcp_server_id(const std::string& name) {
   std::string id;

@@ -166,7 +166,7 @@ void usage() {
       "while serane works: Enter queues a message, which the model gets after its current tool calls, or as\n"
       "the next prompt. Ctrl-S sends it now: a reply is interrupted, and a command keeps running in the\n"
       "background. Up takes queued messages back. Ctrl-C stops, and sends nothing.\n\n"
-      "interactive commands: /model [id or number]  /effort [level]  /compact  /clear  /usage  /mcp  /plugins  /skills  /ps  /stop <id>  /exit\n"
+      "interactive commands: /model [id or number]  /effort [level]  /compact  /clear  /usage  /mcp  /permissions  /plugins  /skills  /ps  /stop <id>  /exit\n"
       "  /team [on|off]    list team-mode roles, or turn team mode on or off for new conversations\n"
       "  /history [all]    list saved conversations, numbered; <chat> below can be one of these numbers\n"
       "  /show [<chat>]    show this conversation, or another one, with its turns numbered\n"
