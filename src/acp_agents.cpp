@@ -11,6 +11,15 @@ namespace {
 using json::Object;
 using json::Value;
 
+// The agent an entry of agents.json describes.
+AcpAgentSpec user_agent(const std::string& id, const std::string& command, const Value& entry) {
+  const std::string &label = entry["label"].as_str(), &hint = entry["installHint"].as_str();
+  AcpAgentSpec spec{id, label.empty() ? id : label, {{command}}, {}, hint.empty() ? "couldn't find `" + command + "`" : hint};
+  for (const Value& arg : entry["args"].items()) spec.launches[0].push_back(arg.as_str());
+  for (const auto& [name, value] : entry["env"].members()) spec.env.emplace_back(name, value.as_str());
+  return spec;
+}
+
 // A user's entry replaces the agent of the same id; a disabled or commandless one just removes it.
 void add_user_agents(std::vector<AcpAgentSpec>& agents, const std::string& path) {
   const std::string text = read_text_or_empty(path);
@@ -21,17 +30,13 @@ void add_user_agents(std::vector<AcpAgentSpec>& agents, const std::string& path)
     return;
   }
   const Value* map = root.find("agents");
-  for (const auto& [id, entry] : (map ? *map : root).members()) {
+  for (const auto& entry_of : (map ? *map : root).members()) {
+    const std::string& id = entry_of.first;
+    const Value& entry = entry_of.second;
     if (!entry.is_object()) continue;
-    for (size_t i = 0; i < agents.size(); ++i)
-      if (agents[i].id == id) agents.erase(agents.begin() + static_cast<long>(i));
+    std::erase_if(agents, [&](const AcpAgentSpec& agent) { return agent.id == id; });
     const std::string& command = entry["command"].as_str();
-    if (entry["disabled"].as_bool(false) || command.empty()) continue;
-    const std::string &label = entry["label"].as_str(), &hint = entry["installHint"].as_str();
-    AcpAgentSpec spec{id, label.empty() ? id : label, {{command}}, {}, hint.empty() ? "couldn't find `" + command + "`" : hint};
-    for (const Value& arg : entry["args"].items()) spec.launches[0].push_back(arg.as_str());
-    for (const auto& [name, value] : entry["env"].members()) spec.env.emplace_back(name, value.as_str());
-    agents.push_back(std::move(spec));
+    if (!entry["disabled"].as_bool(false) && !command.empty()) agents.push_back(user_agent(id, command, entry));
   }
 }
 

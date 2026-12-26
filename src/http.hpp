@@ -61,6 +61,8 @@ class HttpClient {
                      const std::atomic<bool>* cancel_too = nullptr);
   // Waits for connect_early()'s request, briefly if it's stuck, and keeps others from starting while busy_.
   void begin();
+  // Ends a request: `server` is the one still connected to, or "".
+  void finished(std::string server);
   CURL* curl_;
 
   std::mutex mu_;  // for the rest
@@ -80,6 +82,8 @@ class SseParser {
 
  private:
   void line(std::string_view l);
+  void add_data(std::string_view value);
+  void dispatch();  // the event read so far
 
   Handler handler_;
   std::string buf_, event_, data_;

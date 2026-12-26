@@ -84,6 +84,9 @@ class McpClient {
   struct Impl;
   bool start_stdio(const std::string& cwd, std::string& error);
   bool handshake(std::string& error, const std::atomic<bool>* cancel);
+  bool discover(const std::atomic<bool>* cancel);
+  bool initialize(std::string& error, const std::atomic<bool>* cancel);
+  std::string with_tail(std::string error, const char* separator) const;
   bool list_tools(std::string& error, const std::atomic<bool>* cancel);
   std::vector<std::string> http_headers(const std::string& version) const;
   RpcPeer::Reply http_request(const std::string& method, const json::Value& params, int timeout_ms,
@@ -139,6 +142,7 @@ class McpManager {
     std::atomic<bool> ok{false}, done{false};
     std::string error;  // valid once done
   };
+  void launch(McpServerConfig cfg, const std::string& cwd);  // connects it on a thread of its own
   void join_finished();  // without waiting for servers that are still connecting
   // The ready server that has the tool, and the tool; nulls if none does.
   std::pair<McpClient*, const McpTool*> locate(const std::string& api_name) const;

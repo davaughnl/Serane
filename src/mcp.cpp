@@ -78,20 +78,26 @@ std::string short_hash(const std::string& s) {
 
 Value client_info() { return Value(Object{{"name", "serane"}, {"version", SERANE_VERSION}}); }
 
+// Whether `data` looks like complete base64: the right length, and at most two = at the end.
+bool is_base64(const std::string& data) {
+  if (data.size() % 4 != 0) return false;
+  size_t end = data.size();
+  while (end > 0 && data.size() - end < 2 && data[end - 1] == '=') --end;
+  return std::all_of(data.begin(), data.begin() + static_cast<long>(end), [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '+' || c == '/';
+  });
+}
+
 // The type of a base64 image from its first bytes: the API rejects one that doesn't match, whatever the
 // server calls it. "" if it isn't an image the API takes.
 std::string image_type(const std::string& data) {
-  if (data.size() % 4 != 0) return "";
-  size_t end = data.size();
-  while (end > 0 && data.size() - end < 2 && data[end - 1] == '=') --end;
-  for (size_t i = 0; i < end; ++i)
-    if (!std::isalnum(static_cast<unsigned char>(data[i])) && data[i] != '+' && data[i] != '/') return "";
-  const auto starts = [&](std::string_view s, size_t at = 0) { return data.compare(at, s.size(), s) == 0; };
-  if (starts("iVBORw0KGgo")) return "image/png";
-  if (starts("/9j/")) return "image/jpeg";
-  if (starts("R0lGOD")) return "image/gif";
-  if (starts("UklGR") && data.size() >= 16 && starts("XRUJQ", 11)) return "image/webp";
-  return "";
+  if (!is_base64(data)) return "";
+  constexpr std::pair<std::string_view, const char*> kSignatures[] = {
+      {"iVBORw0KGgo", "image/png"}, {"/9j/", "image/jpeg"}, {"R0lGOD", "image/gif"}};
+  for (const auto& [start, type] : kSignatures)
+    if (data.starts_with(start)) return type;
+  const bool webp = data.size() >= 16 && data.starts_with("UklGR") && data.compare(11, 5, "XRUJQ") == 0;
+  return webp ? "image/webp" : "";
 }
 
 // One MCP content block as text.
@@ -110,34 +116,41 @@ std::string block_text(const Value& block) {
   return type == "audio" ? "[audio content omitted]" : block.dump();
 }
 
+Value text_block(const std::string& text) { return Value(Object{{"type", "text"}, {"text", text}}); }
+
+// An image block as the API takes it, or a text block saying why it was left out.
+Value image_block(const Value& block, std::string& plain) {
+  const std::string& data = block["data"].as_str();
+  const bool large = data.size() > kMaxImage;
+  const std::string type = large ? "" : image_type(data);
+  if (!type.empty()) {
+    plain += "[image]\n";
+    Object source{{"type", "base64"}, {"media_type", type}, {"data", data}};
+    return Value(Object{{"type", "image"}, {"source", Value(std::move(source))}});
+  }
+  const std::string why = large ? "[image omitted: it is too large]"
+                                : "[image omitted: it isn't a valid PNG, JPEG, GIF or WebP]";
+  plain += why + "\n";
+  return text_block(why);
+}
+
 // MCP content blocks -> Messages API tool_result content blocks. `plain` gets the same as text.
 Value convert_content(const Value& result, std::string& plain) {
   Array blocks;
-  const auto add_text = [&](const std::string& text) { blocks.push_back(Value(Object{{"type", "text"}, {"text", text}})); };
   for (const Value& block : result["content"].items()) {
-    std::string text;
     if (block["type"].as_str() == "image") {
-      const std::string& data = block["data"].as_str();
-      const bool large = data.size() > kMaxImage;
-      const std::string type = large ? "" : image_type(data);
-      if (!type.empty()) {
-        blocks.push_back(Value(Object{
-            {"type", "image"}, {"source", Value(Object{{"type", "base64"}, {"media_type", type}, {"data", data}})}}));
-        plain += "[image]\n";
-        continue;
-      }
-      text = large ? "[image omitted: it is too large]" : "[image omitted: it isn't a valid PNG, JPEG, GIF or WebP]";
-    } else {
-      text = block_text(block);
+      blocks.push_back(image_block(block, plain));
+      continue;
     }
+    const std::string text = block_text(block);
     plain += text + "\n";
-    add_text(text);
+    blocks.push_back(text_block(text));
   }
   if (blocks.empty()) {
     const Value& structured = result["structuredContent"];
     const std::string text = structured.is_null() ? "(no output)" : structured.dump();
     plain += text;
-    add_text(text);
+    blocks.push_back(text_block(text));
   }
   return Value(std::move(blocks));
 }
@@ -167,20 +180,18 @@ void read_failure(const HttpResult& res, RpcPeer::Reply& reply) {
   }
 }
 
-// One entry of the servers object. False if it is wrong, with `error` set.
-bool parse_server(const Value& entry, McpServerConfig& c, std::string& error) {
-  const std::string& type = entry["type"].as_str();
-  const std::string& url = entry["url"].as_str();
-  if (!url.empty() && (type.empty() || type == "http" || type == "streamable-http" || type == "streamableHttp")) {
-    c.type = "http";
-    c.url = expand_vars(url);
-    for (const auto& [k, v] : entry["headers"].members()) c.headers.emplace_back(k, expand_vars(v.as_str()));
-    return true;
-  }
-  if (type == "sse") {
-    error = "server \"" + c.name + "\": the deprecated SSE transport is not supported; use streamable HTTP";
-    return false;
-  }
+// Whether an entry is for Streamable HTTP, under any of the names that has.
+bool is_http(const std::string& type, const std::string& url) {
+  return !url.empty() && (type.empty() || type == "http" || type == "streamable-http" || type == "streamableHttp");
+}
+
+void read_http_entry(const Value& entry, McpServerConfig& c) {
+  c.type = "http";
+  c.url = expand_vars(entry["url"].as_str());
+  for (const auto& [k, v] : entry["headers"].members()) c.headers.emplace_back(k, expand_vars(v.as_str()));
+}
+
+bool read_stdio_entry(const Value& entry, McpServerConfig& c, std::string& error) {
   c.command = expand_vars(entry["command"].as_str());
   if (c.command.empty()) {
     error = "server \"" + c.name + "\" needs a \"command\" or \"url\"";
@@ -190,6 +201,135 @@ bool parse_server(const Value& entry, McpServerConfig& c, std::string& error) {
   for (const auto& [k, v] : entry["env"].members()) c.env.emplace_back(k, expand_vars(v.as_str()));
   c.cwd = expand_home(expand_vars(entry["cwd"].as_str()));
   return true;
+}
+
+// One entry of the servers object. False if it is wrong, with `error` set.
+bool parse_server(const Value& entry, McpServerConfig& c, std::string& error) {
+  const std::string& type = entry["type"].as_str();
+  if (is_http(type, entry["url"].as_str())) {
+    read_http_entry(entry, c);
+    return true;
+  }
+  if (type == "sse") {
+    error = "server \"" + c.name + "\": the deprecated SSE transport is not supported; use streamable HTTP";
+    return false;
+  }
+  return read_stdio_entry(entry, c, error);
+}
+
+// The answer to one request over Streamable HTTP, which comes as JSON or as a stream of events.
+class HttpAnswer {
+ public:
+  explicit HttpAnswer(int64_t id)
+      : id_(id), events_([this](std::string_view, std::string_view data) { event(data); }) {}
+  HttpAnswer(const HttpAnswer&) = delete;
+  HttpAnswer& operator=(const HttpAnswer&) = delete;
+
+  // A piece of the body, as it arrives.
+  void receive(std::string_view chunk) {
+    if (!sniffed_) {
+      sniffed_ = true;
+      streamed_ = chunk.starts_with("event:") || chunk.starts_with("data:") || chunk.starts_with(':');
+    }
+    if (streamed_) events_.feed(chunk);
+    else body_.append(chunk);
+  }
+
+  // The reply, once the request is over.
+  RpcPeer::Reply finish(const HttpResult& res) {
+    if (res.aborted) {
+      reply_.code = kCancelled;
+      reply_.message = "cancelled";
+    } else if (!res.error.empty() && !found_) {
+      reply_.message = res.error;
+    } else if (res.status < 200 || res.status >= 300) {
+      read_failure(res, reply_);
+    } else {
+      read_body(res);
+    }
+    return reply_;
+  }
+
+ private:
+  // Only the response with the request's id counts.
+  void event(std::string_view data) {
+    Value m;
+    if (found_ || !json::try_parse(data, m)) return;
+    if (!m["id"].is_number() || static_cast<int64_t>(m["id"].as_num()) != id_ || m.find("method")) return;
+    found_ = true;
+    read_response(m, reply_);
+  }
+
+  void read_body(const HttpResult& res) {
+    if (!streamed_) {
+      Value m;
+      if (res.header("content-type").find("text/event-stream") != std::string::npos) {
+        events_.feed(body_);
+      } else if (json::try_parse(body_, m)) {
+        if (m.find("result") || m["error"].is_object()) read_response(m, reply_);
+        return;
+      }
+    }
+    if (!found_ && !reply_.ok) reply_.message = "no response from server";
+  }
+
+  const int64_t id_;
+  RpcPeer::Reply reply_;
+  bool found_ = false, sniffed_ = false, streamed_ = false;
+  std::string body_;
+  SseParser events_;
+};
+
+// Legacy servers may send requests; answer the cheap ones.
+void answer_server(RpcPeer& peer, const Value& message, const std::string& root, const PluginRequests& requests) {
+  const Value* id = message.find("id");
+  if (!id) return;  // notifications (logging, list_changed) are ignored
+  const std::string& method = message["method"].as_str();
+  Value result;
+  if (method == "ping") {
+    peer.respond(*id, Value(Object{}));
+  } else if (method == "roots/list") {
+    const Value workspace(Object{{"uri", root}, {"name", "workspace"}});
+    peer.respond(*id, Value(Object{{"roots", Value(Array{workspace})}}));
+  } else if (requests && requests(method, result)) {
+    peer.respond(*id, std::move(result));
+  } else {
+    peer.respond_error(*id, kMethodNotFound, "method not supported by serane: " + method);
+  }
+}
+
+// The name a server's tool goes by in the API, which may be taken already.
+std::string api_tool_name(const std::string& server_id, const std::string& name, const std::set<std::string>& taken) {
+  std::string out = "mcp__" + server_id + "__" + sanitize(name);
+  if (out.size() > 64 || taken.count(out)) out = out.substr(0, 55) + "_" + short_hash(name);
+  return out;
+}
+
+// Adds the tools of one page of tools/list.
+void add_tools(const Value& listed, const McpServerConfig& server, std::set<std::string>& names,
+               std::vector<McpTool>& tools) {
+  for (const Value& t : listed.items()) {
+    McpTool tool;
+    tool.server = server.name;
+    tool.name = t["name"].as_str();
+    if (tool.name.empty()) continue;
+    tool.api_name = api_tool_name(server.id, tool.name, names);
+    if (!names.insert(tool.api_name).second) continue;
+    tool.description = clip_text(t["description"].as_str(), 2000);
+    tool.input_schema = t["inputSchema"].is_object() ? t["inputSchema"] : Value(Object{{"type", "object"}});
+    if (!tool.input_schema.find("type")) tool.input_schema.set("type", "object");
+    tool.read_only = t["annotations"]["readOnlyHint"].as_bool(false);
+    tools.push_back(std::move(tool));
+  }
+}
+
+Value api_definition(const McpTool& t) {
+  return Value(Object{
+      {"name", t.api_name},
+      {"description", t.description.empty() ? "MCP tool " + t.name + " from " + t.server : t.description},
+      {"eager_input_streaming", true},
+      {"input_schema", t.input_schema},
+  });
 }
 
 }  // namespace
@@ -326,48 +466,12 @@ RpcPeer::Reply McpClient::http_request(const std::string& method, const Value& p
   if (method == "tools/call" || method == "prompts/get") headers.push_back("mcp-name: " + params["name"].as_str());
   if (method == "resources/read") headers.push_back("mcp-name: " + params["uri"].as_str());
 
-  RpcPeer::Reply reply;
-  bool found = false, sniffed = false, is_sse = false;
-  std::string body;
-  SseParser sse([&](std::string_view, std::string_view data) {
-    Value m;
-    if (found || !json::try_parse(data, m)) return;
-    if (!m["id"].is_number() || static_cast<int64_t>(m["id"].as_num()) != id || m.find("method")) return;
-    found = true;
-    read_response(m, reply);
-  });
+  HttpAnswer answer(id);
   const HttpResult res = impl_->http.post_stream(
-      cfg_.url, headers, message.dump(),
-      [&](std::string_view chunk) {
-        if (!sniffed) {
-          sniffed = true;
-          is_sse = chunk.find("event:") == 0 || chunk.find("data:") == 0 || chunk.find(':') == 0;
-        }
-        if (is_sse) sse.feed(chunk);
-        else body.append(chunk);
-      },
+      cfg_.url, headers, message.dump(), [&](std::string_view chunk) { answer.receive(chunk); },
       cancel ? *cancel : kNever, timeout_ms);
   if (const std::string session = res.header("mcp-session-id"); !session.empty()) impl_->session_id = session;
-
-  if (res.aborted) {
-    reply.code = kCancelled;
-    reply.message = "cancelled";
-  } else if (!res.error.empty() && !found) {
-    reply.message = res.error;
-  } else if (res.status < 200 || res.status >= 300) {
-    read_failure(res, reply);
-  } else {
-    if (!is_sse) {
-      Value m;
-      if (res.header("content-type").find("text/event-stream") != std::string::npos) sse.feed(body);
-      else if (json::try_parse(body, m)) {
-        if (m.find("result") || m["error"].is_object()) read_response(m, reply);
-        return reply;
-      }
-    }
-    if (!found && !reply.ok) reply.message = "no response from server";
-  }
-  return reply;
+  return answer.finish(res);
 }
 
 bool McpClient::start_stdio(const std::string& cwd, std::string& error) {
@@ -377,57 +481,55 @@ bool McpClient::start_stdio(const std::string& cwd, std::string& error) {
   impl_->tail = StderrTail::start(impl_->proc.err);
   impl_->peer = std::make_unique<RpcPeer>(impl_->proc.out, impl_->proc.in);
   RpcPeer* peer = impl_->peer.get();
-  // Legacy servers may send requests; answer the cheap ones.
   peer->start([this, peer, root = "file://" + cwd](const Value& message) {
-    const Value* id = message.find("id");
-    if (!id) return;  // notifications (logging, list_changed) are ignored
-    const std::string& method = message["method"].as_str();
-    Value result;
-    if (method == "ping") {
-      peer->respond(*id, Value(Object{}));
-    } else if (method == "roots/list") {
-      const Value workspace(Object{{"uri", root}, {"name", "workspace"}});
-      peer->respond(*id, Value(Object{{"roots", Value(Array{workspace})}}));
-    } else if (requests_ && requests_(method, result)) {
-      peer->respond(*id, std::move(result));
-    } else {
-      peer->respond_error(*id, kMethodNotFound, "method not supported by serane: " + method);
-    }
+    answer_server(*peer, message, root, requests_);
   });
   return true;
 }
 
-// Probes for a 2026-07-28 server; anything else falls back to initialize.
-bool McpClient::handshake(std::string& error, const std::atomic<bool>* cancel) {
+// Probes for a 2026-07-28 server.
+bool McpClient::discover(const std::atomic<bool>* cancel) {
   modern_ = true;
   const RpcPeer::Reply probe = request("server/discover", Value(Object{}), kProbeTimeoutMs, cancel);
   modern_ = false;
-  if (probe.ok)
-    for (const Value& v : probe.result["supportedVersions"].items())
-      if (v.as_str() == kModernVersion) modern_ = true;
-  if (modern_) {
-    version_ = kModernVersion;
-    return true;
-  }
-  if (impl_->peer && impl_->peer->closed()) {
-    error = "server exited during startup";
-    if (const std::string tail = stderr_tail(); !tail.empty()) error += ": " + tail;
-    return false;
-  }
+  if (!probe.ok) return false;
+  for (const Value& v : probe.result["supportedVersions"].items())
+    if (v.as_str() == kModernVersion) return true;
+  return false;
+}
+
+// What the server wrote to stderr, to go after an error.
+std::string McpClient::with_tail(std::string error, const char* separator) const {
+  if (const std::string tail = stderr_tail(); !tail.empty()) error += separator + tail;
+  return error;
+}
+
+bool McpClient::initialize(std::string& error, const std::atomic<bool>* cancel) {
   const Value capabilities(Object{{"roots", Value(Object{{"listChanged", false}})}});
-  const RpcPeer::Reply init = request(
-      "initialize",
-      Value(Object{{"protocolVersion", kLegacyVersion}, {"capabilities", capabilities}, {"clientInfo", client_info()}}),
-      kConnectTimeoutMs, cancel);
+  Object params{{"protocolVersion", kLegacyVersion}, {"capabilities", capabilities}, {"clientInfo", client_info()}};
+  const RpcPeer::Reply init = request("initialize", Value(std::move(params)), kConnectTimeoutMs, cancel);
   if (!init.ok) {
-    error = "initialize failed: " + (init.message.empty() ? std::string("no response") : init.message);
-    if (const std::string tail = stderr_tail(); !tail.empty()) error += "\n" + tail;
+    error = with_tail("initialize failed: " + (init.message.empty() ? std::string("no response") : init.message), "\n");
     return false;
   }
   version_ = init.result["protocolVersion"].as_str();
   if (version_.empty()) version_ = kLegacyVersion;
   notify("notifications/initialized", cancel);
   return true;
+}
+
+// A server that doesn't answer the probe as a newer one is initialized the older way.
+bool McpClient::handshake(std::string& error, const std::atomic<bool>* cancel) {
+  modern_ = discover(cancel);
+  if (modern_) {
+    version_ = kModernVersion;
+    return true;
+  }
+  if (impl_->peer && impl_->peer->closed()) {
+    error = with_tail("server exited during startup", ": ");
+    return false;
+  }
+  return initialize(error, cancel);
 }
 
 bool McpClient::connect(const std::string& cwd, std::string& error, const std::atomic<bool>* cancel) {
@@ -456,21 +558,7 @@ bool McpClient::list_tools(std::string& error, const std::atomic<bool>* cancel) 
       error = "tools/list failed: " + reply.message;
       return false;
     }
-    for (const Value& t : reply.result["tools"].items()) {
-      McpTool tool;
-      tool.server = cfg_.name;
-      tool.name = t["name"].as_str();
-      if (tool.name.empty()) continue;
-      tool.api_name = "mcp__" + cfg_.id + "__" + sanitize(tool.name);
-      if (tool.api_name.size() > 64 || names.count(tool.api_name))
-        tool.api_name = tool.api_name.substr(0, 55) + "_" + short_hash(tool.name);
-      if (!names.insert(tool.api_name).second) continue;
-      tool.description = clip_text(t["description"].as_str(), 2000);
-      tool.input_schema = t["inputSchema"].is_object() ? t["inputSchema"] : Value(Object{{"type", "object"}});
-      if (!tool.input_schema.find("type")) tool.input_schema.set("type", "object");
-      tool.read_only = t["annotations"]["readOnlyHint"].as_bool(false);
-      tools_.push_back(std::move(tool));
-    }
+    add_tools(reply.result["tools"], cfg_, names, tools_);
     cursor = reply.result["nextCursor"].as_str();
     if (cursor.empty()) break;
   }
@@ -510,21 +598,25 @@ void McpManager::start(std::vector<McpServerConfig> servers, const std::string& 
     cfg.id = mcp_server_id(cfg.name);
     if (ids.count(cfg.id)) cfg.id = cfg.id.substr(0, 31) + "-" + short_hash(cfg.name);
     if (!ids.insert(cfg.id).second) continue;
-    PluginRequests requests;
-    if (cfg.plugin)
-      requests = [this](const std::string& method, Value& result) {
-        const std::lock_guard<std::mutex> lock(requests_mu_);
-        return requests_ && requests_(method, result);
-      };
-    servers_.push_back(std::make_unique<Entry>());
-    Entry* entry = servers_.back().get();
-    entry->client = std::make_unique<McpClient>(std::move(cfg), std::move(requests));
-    threads_.emplace_back([this, entry, cwd] {
-      block_sigint();
-      entry->ok = entry->client->connect(cwd, entry->error, &stop_);
-      entry->done = true;
-    });
+    launch(std::move(cfg), cwd);
   }
+}
+
+void McpManager::launch(McpServerConfig cfg, const std::string& cwd) {
+  PluginRequests requests;
+  if (cfg.plugin)
+    requests = [this](const std::string& method, Value& result) {
+      const std::lock_guard<std::mutex> lock(requests_mu_);
+      return requests_ && requests_(method, result);
+    };
+  servers_.push_back(std::make_unique<Entry>());
+  Entry* entry = servers_.back().get();
+  entry->client = std::make_unique<McpClient>(std::move(cfg), std::move(requests));
+  threads_.emplace_back([this, entry, cwd] {
+    block_sigint();
+    entry->ok = entry->client->connect(cwd, entry->error, &stop_);
+    entry->done = true;
+  });
 }
 
 bool McpManager::wait_ready(const std::atomic<bool>* cancel) {
@@ -586,12 +678,7 @@ json::Array McpManager::tool_definitions() {
     if (!e->ok) continue;
     for (const McpTool& t : e->client->tools()) {
       if (!names.insert(t.api_name).second) continue;
-      definitions.push_back(Value(Object{
-          {"name", t.api_name},
-          {"description", t.description.empty() ? "MCP tool " + t.name + " from " + t.server : t.description},
-          {"eager_input_streaming", true},
-          {"input_schema", t.input_schema},
-      }));
+      definitions.push_back(api_definition(t));
     }
   }
   return definitions;
