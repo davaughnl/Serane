@@ -190,4 +190,6 @@ if(SERANE_SANITIZE)
     target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(${t} PRIVATE -fsanitize=address,undefined)
   endforeach()
+  # Every other test links the instrumented axcore too, so needs the runtime.
+  target_link_options(axcore INTERFACE -fsanitize=address,undefined)
 endif()
