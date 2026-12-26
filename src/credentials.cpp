@@ -34,17 +34,15 @@ std::optional<json::Value> read_keys(const std::string& path) {
   return keys;
 }
 
-// Private from the start: write_all() keeps the permissions of a file that exists.
+}  // namespace
+
 bool make_private(const std::string& path, std::string& error) {
-  mkdir(keys_dir().c_str(), 0700);
   const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   const bool done = fd >= 0 && fchmod(fd, 0600) == 0;
   if (!done) error = "cannot write " + path + ": " + std::strerror(errno);
   if (fd >= 0) close(fd);
   return done;
 }
-
-}  // namespace
 
 std::string saved_key(const std::string& variable) {
   if (variable.empty()) return "";
@@ -69,6 +67,7 @@ bool save_key(const std::string& variable, const std::string& key, std::string& 
   std::ranges::copy_if(saved->members(), std::back_inserter(kept),
                        [&](const auto& member) { return member.first != variable; });
   if (!key.empty()) kept.emplace_back(variable, key);
+  mkdir(keys_dir().c_str(), 0700);
   return make_private(path, error) && write_all(path, json::Value(std::move(kept)).dump() + "\n", error);
 }
 

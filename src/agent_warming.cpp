@@ -30,14 +30,6 @@ bool worth_refreshing(const CacheInfo& c, bool long_lived, int64_t prompt_tokens
   return kIdleChance * miss - hit >= kMinSaving;
 }
 
-// How long the entry lasts, in seconds.
-int entry_ttl(const CacheInfo& c, const std::string& kept, const std::string& base_url) {
-  // For the tests, which can't wait five minutes: only with a server on this machine.
-  const char* test = std::getenv("SERANE_TEST_CACHE_TTL");
-  if (test && base_url.rfind("http://127.0.0.1:", 0) == 0) return std::atoi(test);
-  return kept == "long" ? c.long_ttl : c.short_ttl;
-}
-
 // Shortly before the entry expires: after 90% of its life, and at least ten seconds early.
 std::chrono::milliseconds refresh_delay(int ttl) {
   return std::chrono::milliseconds(static_cast<int64_t>(std::min(ttl * 900.0, ttl * 1000.0 - 10000)));
@@ -108,7 +100,7 @@ void Agent::start_warming() {
   if (c.style != CacheInfo::Style::Anthropic || kept == "none" || c.input_price <= 0 || last_prompt_ <= 0) return;
   // Only a turn that ended with a reply: the request that wrote the cache was everything before it.
   if (messages_.size() < 2 || messages_.back()["role"].as_str() != "assistant" || unaccepted() != messages_.size()) return;
-  const int ttl = entry_ttl(c, kept, cfg_.base_url);
+  const int ttl = agent_detail::cache_seconds(c, kept, cfg_.base_url, 0);
   const auto now = Clock::now();
   const auto expires = std::chrono::seconds(ttl) - std::chrono::seconds(kMinTtl);
   if (ttl <= kMinTtl || now - request_started_ >= expires) return;  // it has expired already

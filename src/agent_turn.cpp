@@ -7,7 +7,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <cstring>
 #include <optional>
 
 #include "mcp.hpp"
@@ -31,10 +30,6 @@ using json::Value;
 constexpr int kMaxFollowUps = 3;
 
 constexpr size_t kMaxPartial = 8000;  // of an interrupted reply that is passed on
-
-Value text_block(std::string text) { return Value(Object{{"type", "text"}, {"text", std::move(text)}}); }
-
-Value user_message(Array content) { return Value(Object{{"role", "user"}, {"content", Value(std::move(content))}}); }
 
 std::string joined(const std::vector<std::string>& items) {
   std::string out;
@@ -127,8 +122,6 @@ std::string web_refusal(const Config& cfg, const std::string& name, const Value&
   const std::string problem = web_problem(name, input);
   return problem.empty() ? "" : "Not run: " + problem + ".";
 }
-
-void add_line(std::string& text, const std::string& line) { text += (text.empty() ? "" : "\n") + line; }
 
 int64_t ms_since(std::chrono::steady_clock::time_point start) {
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();

@@ -235,7 +235,7 @@ void Agent::append_feedback_state() {
   const std::string summary = feedback_.summary();
   if (summary.empty()) return;
   Value message = messages_.back();
-  message.find("content")->items_mut().push_back(Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, summary)}}));
+  message.find("content")->items_mut().push_back(agent_detail::text_block(tagged(kNoteTag, summary)));
   change(messages_.size() - 1, 1, {std::move(message)});
   save_feedback();
 }

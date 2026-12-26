@@ -18,6 +18,7 @@ namespace ax {
 using json::Array;
 using json::Object;
 using json::Value;
+using namespace agent_detail;
 
 namespace {
 
@@ -39,10 +40,6 @@ std::string primary_parameter(const std::string& tool) {
 void add_paragraph(std::string& text, const std::string& paragraph) {
   text += (text.empty() ? "" : "\n\n") + paragraph;
 }
-
-void add_line(std::string& text, const std::string& line) { text += (text.empty() ? "" : "\n") + line; }
-
-Value text_block(std::string text) { return Value(Object{{"type", "text"}, {"text", std::move(text)}}); }
 
 // What a script gets back from a tool: its text, whether it worked, and for commands the exit code or the
 // background process that is still running.

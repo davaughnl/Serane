@@ -1,4 +1,5 @@
 #include "chatgpt.hpp"
+#include "credentials.hpp"
 #include "digest.hpp"
 #include "util.hpp"
 
@@ -222,7 +223,7 @@ class Store {
       error = "couldn't lock " + path();
       return false;
     }
-    return make_private(error) && write_all(path(), data.dump() + "\n", error);
+    return make_private(path(), error) && write_all(path(), data.dump() + "\n", error);
   }
 
   bool forget_session(std::string& error) {
@@ -238,14 +239,6 @@ class Store {
     std::string text;
     Value stored;
     if (current_text(path(), text) && json::try_parse(text, stored) && stored.is_object()) data = std::move(stored);
-  }
-
-  // Private from the start: write_all() keeps the permissions of a file that exists.
-  bool make_private(std::string& error) const {
-    const Fd file(open(path().c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
-    if (file && fchmod(file.get(), 0600) == 0) return true;
-    error = "cannot write " + path() + ": " + std::strerror(errno);
-    return false;
   }
 
   std::string dir_;

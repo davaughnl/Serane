@@ -27,6 +27,18 @@ namespace agent_detail {
 
 constexpr size_t kMaxListed = 40;  // tool calls named after a turn is removed
 
+inline json::Value text_block(std::string text) {
+  return json::Value(json::Object{{"type", "text"}, {"text", std::move(text)}});
+}
+inline json::Value user_message(json::Array content) {
+  return json::Value(json::Object{{"role", "user"}, {"content", json::Value(std::move(content))}});
+}
+inline void add_line(std::string& text, const std::string& line) { text += (text.empty() ? "" : "\n") + line; }
+
+// How long a cached prompt is kept, in seconds; `unknown` if the catalog doesn't say. Tests can shorten it for a
+// server on this machine.
+int cache_seconds(const CacheInfo& cache, const std::string& kept, const std::string& base_url, int unknown);
+
 // Whether two JSON values are the same, whatever order their keys are in.
 bool same(const json::Value& a, const json::Value& b);
 

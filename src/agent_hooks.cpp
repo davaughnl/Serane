@@ -5,6 +5,9 @@
 #include "tags.hpp"
 
 namespace ax {
+
+using namespace agent_detail;
+
 namespace {
 
 using json::Array;
@@ -13,8 +16,6 @@ using json::Value;
 
 constexpr size_t kMaxOutput = 100000;  // bytes of a tool's result that a hook gets
 constexpr int kMaxHolds = 5;           // how often in a turn hooks can have the model go on
-
-void add_line(std::string& to, const std::string& line) { to += (to.empty() ? "" : "\n") + line; }
 
 // The text blocks of a message or a result, one per line, without those that start with `skip`.
 std::string text_blocks(const Array& blocks, const std::string& skip = "") {

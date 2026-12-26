@@ -16,7 +16,6 @@
 #include <thread>
 #include <utility>
 
-#include "acp.hpp"
 #include "agent.hpp"
 #include "agent_task.hpp"
 #include "shell_policy.hpp"

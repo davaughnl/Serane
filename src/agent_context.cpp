@@ -172,14 +172,6 @@ FoldPlan plan_folds(const Array& messages, const Tags& tags, const std::string& 
   return plan;
 }
 
-// How long the provider keeps a cached prompt, in seconds. Tests can shorten it for a server on this machine.
-int cache_seconds(const CacheInfo& cache, const std::string& kept, const std::string& base_url) {
-  if (const char* t = std::getenv("SERANE_TEST_CACHE_TTL"); t && base_url.starts_with("http://127.0.0.1:"))
-    return std::atoi(t);
-  const int ttl = kept == "long" ? cache.long_ttl : cache.short_ttl;
-  return ttl <= 0 ? 300 : ttl;
-}
-
 // "Not shown again" results in `content` whose earlier lines are gone get `instead`. Whether there were any.
 bool replace_repeats(Array& content, const std::string& repeat_note, const std::string& instead) {
   bool any = false;
@@ -192,6 +184,14 @@ bool replace_repeats(Array& content, const std::string& repeat_note, const std::
 }
 
 }  // namespace
+
+int agent_detail::cache_seconds(const CacheInfo& cache, const std::string& kept, const std::string& base_url,
+                                int unknown) {
+  if (const char* t = std::getenv("SERANE_TEST_CACHE_TTL"); t && base_url.starts_with("http://127.0.0.1:"))
+    return std::atoi(t);
+  const int ttl = kept == "long" ? cache.long_ttl : cache.short_ttl;
+  return ttl <= 0 ? unknown : ttl;
+}
 
 bool Agent::compact() {
   if (messages_.empty()) return true;
@@ -240,7 +240,7 @@ void Agent::fold_old_results() {
 
   const CacheInfo& cache = info_.cache;
   const std::string kept = retention();
-  const auto ttl = std::chrono::seconds(cache_seconds(cache, kept, cfg_.base_url));
+  const auto ttl = std::chrono::seconds(agent_detail::cache_seconds(cache, kept, cfg_.base_url, 300));
   FoldCosts costs;
   costs.candidates = plan.candidates;
   costs.savings = plan.savings;
@@ -329,7 +329,7 @@ void Agent::amend_unsent() {
   const bool results = !content.empty() && content[0]["type"].as_str() == "tool_result";
   size_t at = results ? content.size() : 0;
   for (const std::string& text : deliver(Boundary::Compaction))
-    content.insert(content.begin() + static_cast<std::ptrdiff_t>(at++), Value(Object{{"type", "text"}, {"text", text}}));
+    content.insert(content.begin() + static_cast<std::ptrdiff_t>(at++), agent_detail::text_block(text));
   if (content.size() != before || renoted) change(messages_.size() - 1, 1, {std::move(message)});
 }
 

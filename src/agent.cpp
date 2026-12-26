@@ -2,11 +2,9 @@
 #include "agent.hpp"
 #include "agent_internal.hpp"
 
-
 #include <sys/utsname.h>
 
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <random>
 #include <string_view>
@@ -156,10 +154,6 @@ std::string system_prompt(const Config& cfg, const std::string& code) {
 }
 
 // ---- Messages ----
-
-Value text_block(const std::string& text) { return Value(Object{{"type", "text"}, {"text", text}}); }
-
-Value user_message(Array content) { return Value(Object{{"role", "user"}, {"content", Value(std::move(content))}}); }
 
 Value system_blocks(const Config& cfg, const std::string& code) {
   return Value(Array{text_block(system_prompt(cfg, code))});
