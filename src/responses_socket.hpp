@@ -39,22 +39,39 @@ class ResponsesSocket {
   void reset();
 
  private:
+  // One stream() call: what was asked, and the answer as it builds up.
+  struct Exchange;
+
+  // Opens a connection to `url` unless a usable one is open. False leaves the reason in the exchange.
+  bool connect(const std::string& url, const std::vector<std::string>& headers, Exchange& x);
+  // Sends the request, continuing the previous reply when it can. A write that fails ends the connection.
+  bool send(Exchange& x);
+  // Reads server events until the response ends.
+  void relay(Exchange& x);
+  // Handles one event; true when the exchange is over.
+  bool take(Exchange& x, const std::string& text);
+  bool refused(Exchange& x, const json::Value& event);  // an error event before the reply; true when over
+
   // The input items to send after the previous reply, or false if this request can't continue from it.
   bool continuation(const json::Array& input, const std::string& settings, json::Array& rest) const;
   // Remembers a failed attempt: HTTP for good after a refused upgrade, for a while after a failed connection.
   void fall_back(const HttpResult& result, bool reached);
 
+  // The last reply that completed on this connection: its id, and what it was asked (the body without its
+  // input, and the input items).
+  struct Previous {
+    std::string id, settings;
+    std::vector<std::string> input;
+  };
+
   WebSocket ws_;
   std::string url_;
-  bool unsupported_ = false;
-  std::chrono::steady_clock::time_point retry_at_{};  // until then, failed recently: HTTP
+  Previous previous_;
   std::string turn_state_;  // the server's sticky-routing token for the current turn
+  std::chrono::steady_clock::time_point retry_at_{};  // until then, failed recently: HTTP
+  bool unsupported_ = false;
   bool fell_back_ = false;
   bool incremental_ = false;
-  // What the previous completed reply on this connection was asked: its settings (the body without its input),
-  // its input items, and its id.
-  std::string last_id_, last_settings_;
-  std::vector<std::string> last_input_;
 };
 
 }  // namespace ax

@@ -219,21 +219,38 @@ bool wants_terminal(const Value& input) {
 }
 }  // namespace
 
+namespace {
+
+// Typing can run anything; checking on or stopping our own processes can't.
+bool types_into_process(const Value& input) {
+  const Value* v = input.find("input");
+  return v && !v->is_null() && !(v->is_string() && v->as_str().empty());
+}
+
+// Undo can put back what an ordinary write changes.
+bool write_needs_approval(const std::string& name, const Value& input, const std::string& cwd, const AutoPolicy& policy) {
+  // A patch that doesn't parse can't change anything: running it only returns the error.
+  if (name == "apply_patch" && patch_paths(input).empty()) return false;
+  return !policy.edits || !ordinary_writes(name, input, cwd);
+}
+
+// Of the other tools only read_file runs without asking, and not on a sensitive file.
+bool other_needs_approval(const std::string& name, const Value& input, const std::string& cwd,
+                          const std::string& log_dir, const AutoPolicy& policy) {
+  const std::string path = tool_path(ToolContext{cwd, nullptr}, name, input);
+  if (name != "read_file") return true;
+  return !path.empty() && sensitive_path(path, cwd, true, log_dir, true, policy.outside);
+}
+
+}  // namespace
+
 bool tool_needs_approval(const std::string& name, const Value& input, const std::string& cwd,
                          const std::string& log_dir, const AutoPolicy& policy) {
   if (name == "search") return false;
   if (name == "bash") return wants_terminal(input) || !can_auto_run(input["command"].as_str(), cwd, log_dir, policy);
-  if (name == "process") {  // typing can run anything; checking on or stopping our own processes can't
-    const Value* v = input.find("input");
-    return v && !v->is_null() && !(v->is_string() && v->as_str().empty());
-  }
-  // Undo can put back what an ordinary write changes.
-  // A patch that doesn't parse can't change anything: running it only returns the error.
-  if (name == "apply_patch" && patch_paths(input).empty()) return false;
-  if (is_file_write_tool(name)) return !policy.edits || !ordinary_writes(name, input, cwd);
-  const std::string path = tool_path(ToolContext{cwd, nullptr}, name, input);
-  if (name != "read_file") return true;
-  return !path.empty() && sensitive_path(path, cwd, true, log_dir, true, policy.outside);
+  if (name == "process") return types_into_process(input);
+  if (is_file_write_tool(name)) return write_needs_approval(name, input, cwd, policy);
+  return other_needs_approval(name, input, cwd, log_dir, policy);
 }
 
 namespace {
@@ -299,14 +316,8 @@ std::vector<DiffLine> typed_details(const std::string& text) {
   return out;
 }
 
-// The file a file tool names, and for one that writes, what would change.
-std::vector<DiffLine> file_details(const std::string& name, const Value& input, const std::string& path) {
-  // Show where a symlink really leads.
-  std::error_code ec;
-  const std::string real = fs::weakly_canonical(path, ec).string();
-  std::vector<DiffLine> out = {{'~', path + (ec || real == path ? "" : " -> " + real)}};
-  if (name == "read_file") return out;
-
+// What an edit or a write would change in `path`.
+void add_change(std::vector<DiffLine>& out, const std::string& name, const Value& input, const std::string& path) {
   std::string before, after;
   if (name == "edit_file") {
     if (input["replace_all"].as_bool(false)) out.push_back({'~', "(replaces every occurrence)"});
@@ -315,12 +326,22 @@ std::vector<DiffLine> file_details(const std::string& name, const Value& input, 
   } else {
     if (!current_text(path, before)) {
       before.clear();
+      std::error_code ec;
       out.push_back({'~', fs::exists(path, ec) ? "(replaces a file that can't be shown)" : "(new file)"});
     }
     after = input["content"].as_str();
   }
   const std::vector<DiffLine> diff = line_diff(before, after);
   out.insert(out.end(), diff.begin(), diff.end());
+}
+
+// The file a file tool names, and for one that writes, what would change.
+std::vector<DiffLine> file_details(const std::string& name, const Value& input, const std::string& path) {
+  // Show where a symlink really leads.
+  std::error_code ec;
+  const std::string real = fs::weakly_canonical(path, ec).string();
+  std::vector<DiffLine> out = {{'~', path + (ec || real == path ? "" : " -> " + real)}};
+  if (name != "read_file") add_change(out, name, input, path);
   return out;
 }
 

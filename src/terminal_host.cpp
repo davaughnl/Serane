@@ -109,18 +109,27 @@ std::string take_resume_token() {
   return token;
 }
 
+namespace {
+
+std::string value_of(const EnvLookup& env, const char* name) {
+  const char* v = env(name);
+  return v ? v : "";
+}
+
+// Whether to report status: as $SERANE_STATUS says, else only straight to a terminal known to take it.
+bool wants_status(const EnvLookup& env, const std::string& choice, bool inside_multiplexer) {
+  if (choice == "on" || choice == "off") return choice == "on";
+  return !inside_multiplexer && (value_of(env, "TERM_PROGRAM") == "rex" || !value_of(env, "REX_BLOCK").empty());
+}
+
+}  // namespace
+
 std::unique_ptr<TerminalHost> make_terminal_host(const EnvLookup& env, std::string token, TerminalWriter write) {
-  const auto value = [&](const char* name) {
-    const char* v = env(name);
-    return std::string(v ? v : "");
-  };
-  const auto set = [&](const char* name) { return !value(name).empty(); };
-  const std::string choice = value("SERANE_STATUS");
+  const std::string choice = value_of(env, "SERANE_STATUS");
   // Inside tmux or screen the variables are those of the terminal around it, which isn't the one reading this.
-  const bool inside = set("TMUX") || set("STY");
+  const bool inside = !value_of(env, "TMUX").empty() || !value_of(env, "STY").empty();
   if (inside || choice == "off") token.clear();
-  bool status = choice == "on";
-  if (!status && choice != "off") status = !inside && (value("TERM_PROGRAM") == "rex" || set("REX_BLOCK"));
+  const bool status = wants_status(env, choice, inside);
   if (!status && token.empty()) return std::make_unique<TerminalHost>();
   return std::make_unique<OscHost>(status, std::move(token), std::move(write));
 }

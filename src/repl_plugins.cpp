@@ -46,20 +46,21 @@ bool Repl::plugin_command(const std::string& input) {
     return true;
   }
   std::string arguments;
-  const PluginCommand* c = plugins->answered(input, arguments);
-  if (!c) return false;
-  const json::Object request{{"command", c->own_name}, {"arguments", arguments}, {"cwd", agent_->config().cwd}};
-  const RpcPeer::Reply reply = mcp_.ask(c->server, c->source, "serane/command", request, kCommandMs, &g_cancel);
-  if (g_cancel.exchange(false)) return true;
-  if (!reply.ok) {
-    warn(c->name + " failed: " + (reply.message.empty() ? "the plugin sent no answer" : reply.message));
-    return true;
-  }
+  const PluginCommand* command = plugins->answered(input, arguments);
+  if (command) ask_plugin(*command, arguments);
+  return command != nullptr;
+}
+
+// Has the plugin's server answer one of its commands.
+void Repl::ask_plugin(const PluginCommand& command, const std::string& arguments) {
+  const json::Object request{{"command", command.own_name}, {"arguments", arguments}, {"cwd", agent_->config().cwd}};
+  const RpcPeer::Reply reply = mcp_.ask(command.server, command.source, "serane/command", request, kCommandMs, &g_cancel);
+  if (g_cancel.exchange(false)) return;
+  if (!reply.ok) return warn(command.name + " failed: " + (reply.message.empty() ? "the plugin sent no answer" : reply.message));
   // It may complain, show something, and give the model a prompt, each on its own.
   if (const std::string& error = reply.result["error"].as_str(); !error.empty()) warn(error);
   if (const std::string text = trim(reply.result["text"].as_str()); !text.empty()) term_.out(visible(text) + "\n");
   message_ = reply.result["prompt"].as_str();
-  return true;
 }
 
 }  // namespace ax

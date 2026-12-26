@@ -345,6 +345,11 @@ class Agent {
   // start the reads that follow a read.
   ToolResult run_call(const std::string& id, const std::string& name, const json::Value& input, CallRun& run,
                       size_t index, const std::function<void()>& schedule_reads = {}, std::string* nested_checks = nullptr);
+  struct Call;  // the stages of run_call
+  struct Loop;  // the requests and tool calls of run_turn
+  bool accepts_content(const json::Array& content) const;  // whether the model takes it all
+  void hear_wakes();              // at the start of a turn
+  void end_turn(TurnStats& stats);
   // The `exec` tool: a script whose tools.<name>(...) calls each go through run_call. See agent_exec.cpp.
   ToolResult run_exec(const std::string& id, const json::Value& input, CallRun& run);
   json::Object script_store_;  // what exec scripts store() for later ones

@@ -16,7 +16,13 @@ using namespace undo_detail;
 
 namespace {
 
+constexpr int kWriteAttempts = 3;  // of the index, as files may change while it's written
+
 const std::string kNul(1, '\0');
+
+// Folders whose contents are usually ignored, for a project without a repository to say so.
+constexpr const char* kUsuallyIgnored[] = {"node_modules", ".venv",   "venv",   "__pycache__",
+                                           ".tox",         ".gradle", ".cache", "DerivedData"};
 
 // What git gave for one ls-files call.
 struct Listing {
@@ -25,17 +31,48 @@ struct Listing {
   std::string error;
 };
 
+// The files of a folder, and what is ignored in it.
+struct Listings {
+  Listing files, ignored;
+};
+
+// What git printed for one command.
+struct Output {
+  bool ok = false;
+  std::string text, error;
+};
+
+bool never_saved(std::string part) {
+  if (part.empty() || part == "." || part == ".." || part == ".DS_Store") return true;
+  for (char& c : part) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return part == ".git";
+}
+
 // Whether `path` stays inside the project and names nothing that is never saved.
-bool saveable(const std::string& path) {
-  for (size_t from = 0;;) {
-    const size_t end = path.find('/', from);
-    std::string part = path.substr(from, end == std::string::npos ? end : end - from);
-    if (part.empty() || part == "." || part == ".." || part == ".DS_Store") return false;
-    for (char& c : part) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (part == ".git") return false;
-    if (end == std::string::npos) return true;
-    from = end + 1;
+bool saveable(std::string_view path) {
+  for (;;) {
+    const size_t end = path.find('/');
+    if (never_saved(std::string(path.substr(0, end)))) return false;
+    if (end == std::string_view::npos) return true;
+    path.remove_prefix(end + 1);
   }
+}
+
+// Whether a file is kept as it is now: links, and files that can be read and aren't too large.
+bool keepable(const std::string& full, const struct stat& st, int64_t limit) {
+  if (S_ISLNK(st.st_mode)) return true;
+  return S_ISREG(st.st_mode) && st.st_size <= limit && access(full.c_str(), R_OK) == 0;
+}
+
+// Lists the files `kinds` picks, and what is ignored, at the same time. run(args, ours) makes a Listing.
+template <class Run>
+Listings list_both(const Run& run, const std::vector<std::string>& args, const char* kinds, bool ours) {
+  std::vector<std::string> files = args, ignored = args;
+  files.push_back(kinds);
+  ignored.insert(ignored.end(), {"-o", "-i", "--directory"});
+  auto second = std::async(std::launch::async, run, ignored, ours);
+  Listing first = std::async(std::launch::async, run, files, ours).get();
+  return {std::move(first), second.get()};
 }
 
 std::set<std::string> folder_entries(const std::string& dir) {
@@ -49,20 +86,51 @@ std::set<std::string> folder_entries(const std::string& dir) {
 
 std::string too_many_files() { return "there are more than " + std::to_string(kMaxFiles) + " files"; }
 
+bool user_ref(std::string_view name) {
+  return name.starts_with("refs/heads/") || name.starts_with("refs/tags/") || name == "refs/stash";
+}
+
 // The project's branches, tags and stash, from `git show-ref`.
-std::string user_refs(const std::string& shown) {
+std::string user_refs(std::string_view shown) {
   std::string out;
-  std::string_view rest = shown;
-  while (!rest.empty()) {
-    const size_t end = std::min(rest.find('\n'), rest.size());
-    const std::string_view line = rest.substr(0, end);
-    rest.remove_prefix(std::min(end + 1, rest.size()));
+  while (!shown.empty()) {
+    const size_t end = std::min(shown.find('\n'), shown.size());
+    const std::string_view line = shown.substr(0, end);
+    shown.remove_prefix(std::min(end + 1, shown.size()));
     const size_t space = line.find(' ');
-    if (space == std::string_view::npos) continue;
-    const std::string_view name = line.substr(space + 1);
-    if (name.starts_with("refs/heads/") || name.starts_with("refs/tags/") || name == "refs/stash")
-      out.append("r").append(line).append(kNul);
+    if (space != std::string_view::npos && user_ref(line.substr(space + 1))) out.append("r").append(line).append(kNul);
   }
+  return out;
+}
+
+// What is saved alongside the files: see kMeta. A template since Scan is private to Undo.
+template <class Scan>
+std::string meta_record(const Scan& s) {
+  std::string meta;
+  for (const auto& [path, st] : s.files) {
+    const uint32_t perm = st.mode & 07777, usual = st.mode & 0100 ? 0755u : 0644u;
+    if (!S_ISREG(st.mode) || perm == usual) continue;
+    char octal[16];
+    std::snprintf(octal, sizeof octal, "m%o ", perm);
+    meta += octal + path + kNul;
+  }
+  for (const std::string& path : s.left_out) meta += "u" + path + kNul;
+  return meta + s.refs;
+}
+
+// The last save, from `git for-each-ref`: its commit and tree, "" if there is none.
+std::pair<std::string, std::string> saved_tip(const std::string& shown) {
+  const size_t space = shown.find(' ');
+  const std::string commit = space == std::string::npos ? "" : shown.substr(0, space);
+  return {commit, commit.empty() ? "" : one_line(shown.substr(space + 1), 100)};
+}
+
+// For `update-index --index-info`: the files in the index that are gone.
+template <class Scan>
+std::string removals(const Scan& s) {
+  std::string out;
+  for (const std::string& path : s.in_index)
+    if (path != kMeta && !s.files.count(path)) out += "0 " + std::string(kNone) + "\t" + path + kNul;
   return out;
 }
 
@@ -130,8 +198,7 @@ std::string Undo::real_path(Scan& s, const std::string& path) const {
 void Undo::add(Scan& s, const std::string& listed, bool ignored, std::vector<std::string>& repos) const {
   if (listed.empty() || listed == kMeta || !real_parents(listed, s.folders)) return;
   const std::string path = real_path(s, listed);
-  if (path == kMeta || s.files.count(path)) return;
-  if (!saveable(path)) return;
+  if (path == kMeta || s.files.count(path) || !saveable(path)) return;
   struct stat st {};
   const std::string full = root_ + "/" + path;
   if (!real_parents(path, s.folders) || lstat(full.c_str(), &st) != 0) return;
@@ -140,9 +207,7 @@ void Undo::add(Scan& s, const std::string& listed, bool ignored, std::vector<std
     if (lstat((full + "/.git").c_str(), &git) == 0) repos.push_back(path);
     return;
   }
-  const bool regular = S_ISREG(st.st_mode), link = S_ISLNK(st.st_mode);
-  const int64_t limit = ignored ? kMaxIgnoredFile : kMaxFile;
-  if (regular ? st.st_size > limit || access(full.c_str(), R_OK) != 0 : !link) {
+  if (!keepable(full, st, ignored ? kMaxIgnoredFile : kMaxFile)) {
     s.left_out.insert(path);
     return;
   }
@@ -163,35 +228,24 @@ bool Undo::scan_repo(Scan& s, const std::string& prefix, int depth, std::string&
     out.ok = git(args, "", [&](std::string_view text) { return parts.feed(text) && !out.too_many; }, out.error, cancel, ours);
     return out;
   };
-  // Lists the files `kinds` picks, and what is ignored, at the same time.
-  const auto list = [&](const std::vector<std::string>& args, const char* kinds, bool ours) {
-    std::vector<std::string> files = args, ignored = args;
-    files.push_back(kinds);
-    ignored.insert(ignored.end(), {"-o", "-i", "--directory"});
-    auto second = std::async(std::launch::async, run, ignored, ours);
-    Listing first = std::async(std::launch::async, run, files, ours).get();
-    return std::make_pair(std::move(first), second.get());
-  };
 
   const bool top = prefix.empty();
   const std::string dir = top ? root_ : root_ + "/" + prefix;
   const std::string before = top ? "" : prefix + "/";
-  auto [files, ignored] = list({"-C", dir, "ls-files", "-z", "--exclude-standard"}, "-co", false);
-  if (!files.ok && !files.too_many && !(cancel && cancel->load())) {
+  Listings listed = list_both(run, {"-C", dir, "ls-files", "-z", "--exclude-standard"}, "-co", false);
+  if (!listed.files.ok && !listed.files.too_many && !(cancel && cancel->load())) {
     if (!top) {  // a repository that git can't list
       s.left_out.insert(prefix);
       return true;
     }
     // Without a repository, use ax's, so .gitignore files still work. What is usually ignored has to be listed.
     std::vector<std::string> args = {"ls-files", "-z", "--exclude-standard"};
-    for (const char* name : {"node_modules", ".venv", "venv", "__pycache__", ".tox", ".gradle", ".cache", "DerivedData"})
-      args.insert(args.end(), {"-x", std::string(name) + "/"});
-    std::tie(files, ignored) = list(args, "-o", true);
+    for (const char* name : kUsuallyIgnored) args.insert(args.end(), {"-x", std::string(name) + "/"});
+    listed = list_both(run, args, "-o", true);
   }
-  for (const Listing* listing : {&files, &ignored}) {
-    if (listing->too_many) error = too_many_files();
-    else if (!listing->ok) error = listing->error;
-    else continue;
+  for (const Listing* listing : {&listed.files, &listed.ignored}) {
+    if (listing->ok && !listing->too_many) continue;
+    error = listing->too_many ? too_many_files() : listing->error;
     return false;
   }
 
@@ -204,8 +258,8 @@ bool Undo::scan_repo(Scan& s, const std::string& prefix, int depth, std::string&
       else add(s, before + path, is_ignored, repos);
     }
   };
-  take(files, false);
-  take(ignored, true);
+  take(listed.files, false);
+  take(listed.ignored, true);
   if (s.files.size() > kMaxFiles) {
     error = too_many_files();
     return false;
@@ -223,11 +277,7 @@ bool Undo::scan(Scan& s, std::string& error, const std::atomic<bool>* cancel) {
   s.ignores_case = pathconf(root_.c_str(), _PC_CASE_SENSITIVE) == 0;
 #endif
   // All of this only reads, so do it at the same time.
-  struct Output {
-    bool ok = false;
-    std::string text, error;
-  };
-  auto start = [&](std::vector<std::string> args, bool ours) {
+  const auto start = [&](std::vector<std::string> args, bool ours) {
     return std::async(std::launch::async, [this, cancel, ours, args = std::move(args)] {
       block_sigint();
       Output o;
@@ -242,11 +292,11 @@ bool Undo::scan(Scan& s, std::string& error, const std::atomic<bool>* cancel) {
   const Output saved = index.get(), latest = tip.get();
   const std::string refs = show_ref.get().text;
   if (!scanned) return false;
-  for (const Output* o : {&saved, &latest})
-    if (!o->ok) {
-      error = o->error;
-      return false;
-    }
+  for (const Output* o : {&saved, &latest}) {
+    if (o->ok) continue;
+    error = o->error;
+    return false;
+  }
   s.tip = latest.text;
 
   // Once saved, a file stays saved, even if it is ignored later.
@@ -255,13 +305,16 @@ bool Undo::scan(Scan& s, std::string& error, const std::atomic<bool>* cancel) {
   for (const std::string& path : s.in_index) add(s, path, false, repos);
   s.names.clear();  // only needed for this
   s.real_dirs.clear();
-  if (s.bytes > kMaxTotal) error = "there are more than 2 GB of files";
-  else if (s.files.size() > kMaxFiles) error = too_many_files();
-  else {
-    s.refs += user_refs(refs);
-    return true;
+  if (s.bytes > kMaxTotal) {
+    error = "there are more than 2 GB of files";
+    return false;
   }
-  return false;
+  if (s.files.size() > kMaxFiles) {
+    error = too_many_files();
+    return false;
+  }
+  s.refs += user_refs(refs);
+  return true;
 }
 
 bool Undo::save(const Mark& mark, std::string& error, const std::atomic<bool>* cancel, std::set<std::string>* changed) {
@@ -277,38 +330,15 @@ bool Undo::save(const Mark& mark, std::string& error, const std::atomic<bool>* c
 
 bool Undo::save_locked(const Mark& mark, const std::string& kind, const std::string& of, std::string& error,
                        const std::atomic<bool>* cancel, std::set<std::string>* changed) {
-  auto index_stamp = [&] {
+  const auto index_stamp = [&] {
     struct stat st {};
     return stat((dir_ + "/index").c_str(), &st) != 0 ? Stamp{} : Stamp::of(st);
   };
   std::string out, tip, tip_tree;
-  for (int attempt = 0;; ++attempt) {
-    Scan s;
-    if (!scan(s, error, cancel)) return false;
-    std::string meta;
-    for (const auto& [path, st] : s.files) {
-      const uint32_t perm = st.mode & 07777, usual = st.mode & 0100 ? 0755u : 0644u;
-      if (!S_ISREG(st.mode) || perm == usual) continue;
-      char octal[16];
-      std::snprintf(octal, sizeof octal, "m%o ", perm);
-      meta += octal + path + kNul;
-    }
-    for (const std::string& path : s.left_out) meta += "u" + path + kNul;
-    meta += s.refs;
 
-    const size_t space = s.tip.find(' ');
-    tip = space == std::string::npos ? "" : s.tip.substr(0, space);
-    tip_tree = tip.empty() ? "" : one_line(s.tip.substr(space + 1), 100);
-    // Whether the index is as the last save left it.
-    const bool same_index = !tip.empty() && tip == last_tip_ && meta == last_meta_ && index_stamp() == last_index_;
-    if (same_index && s.files == last_.files) {
-      last_ = std::move(s);
-      return true;
-    }
-
-    std::string gone, all;
-    for (const std::string& path : s.in_index)
-      if (path != kMeta && !s.files.count(path)) gone += "0 " + std::string(kNone) + "\t" + path + kNul;
+  // Brings the index up to date with what was scanned, and adds the record kept beside the files.
+  const auto write_index = [&](const Scan& s, const std::string& meta, bool same_index) {
+    std::string gone = removals(s), all;
     for (const auto& entry : s.files) all += entry.first + kNul;
     if (!same_index) {
       std::string blob;
@@ -319,9 +349,23 @@ bool Undo::save_locked(const Mark& mark, const std::string& kind, const std::str
       return input.empty() || git(args, input, out, error, cancel);
     };
     // Removed first, because a file may have become a folder.
-    if (!update({"update-index", "-z", "--index-info"}, gone) ||
-        !update({"update-index", "--add", "--remove", "-z", "--stdin"}, all)) {
-      if (attempt < 2 && !(cancel && cancel->load())) continue;  // files may have changed in the meantime
+    return update({"update-index", "-z", "--index-info"}, gone) &&
+           update({"update-index", "--add", "--remove", "-z", "--stdin"}, all);
+  };
+
+  for (int attempt = 1;; ++attempt) {
+    Scan s;
+    if (!scan(s, error, cancel)) return false;
+    std::string meta = meta_record(s);
+    std::tie(tip, tip_tree) = saved_tip(s.tip);
+    // Whether the index is as the last save left it.
+    const bool same_index = !tip.empty() && tip == last_tip_ && meta == last_meta_ && index_stamp() == last_index_;
+    if (same_index && s.files == last_.files) {
+      last_ = std::move(s);
+      return true;
+    }
+    if (!write_index(s, meta, same_index)) {
+      if (attempt < kWriteAttempts && !(cancel && cancel->load())) continue;  // files may have changed in the meantime
       return false;
     }
     last_tip_.clear();  // until this is saved, the index isn't
@@ -337,17 +381,18 @@ bool Undo::save_locked(const Mark& mark, const std::string& kind, const std::str
     return true;
   }
 
+  // Commits the tree, on top of the last save.
   size_t files = 0;
+  std::vector<std::string> commit = {"commit-tree", tree, "-F", "-"};
   if (!tip.empty()) {
     Changes changes;
     if (!diff(tip, tree, changes, error)) return false;
     files = changes.size();
     if (changed)
       for (const auto& entry : changes) changed->insert(entry.first);
+    commit.insert(commit.end(), {"-p", tip});
   }
   const std::string message = save_message(tip.empty() ? "the first save" : mark.what, kind, mark.turn, of, files, mark.prompt);
-  std::vector<std::string> commit = {"commit-tree", tree, "-F", "-"};
-  if (!tip.empty()) commit.insert(commit.end(), {"-p", tip});
   if (!git(commit, message, out, error)) return false;
   const std::string id = one_line(out, 100);
   if (!git({"update-ref", kRef, id, tip.empty() ? kNone : tip}, "", out, error)) return false;

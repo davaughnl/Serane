@@ -89,23 +89,33 @@ void Repl::choose_model(std::string provider) {
 }
 
 void Repl::switch_model(const std::string& provider, const std::string& model) {
-  const std::string before = agent_->config().provider;
+  if (!use_model(provider, model)) return;
   std::string error;
-  if (provider == before) {
+  if (!save_default(provider, "model", model, error) || !save_default_provider(provider, error))
+    warn("could not save default model: " + error);
+}
+
+// Puts this session on the model and says so. False if it stayed where it was with another provider.
+bool Repl::use_model(const std::string& provider, const std::string& model) {
+  if (provider == agent_->config().provider) {
     agent_->config().model = model;
     agent_->save_settings();
     term_.out("model set to " + visible(model) + "\n");
-  } else if (!agent_->started() && agent_->handoff().id.empty()) {
-    Config next;
-    if (!handoff_config(agent_->config(), provider, model, next, error)) return warn(error);
-    replace_agent(next);
-    term_.out("model set to " + visible(model) + " (" + label_of(provider) + ")\n");
-  } else {
-    hand_off(provider, model, "");  // says what happened
-    if (agent_->config().provider != provider) return;
+    return true;
   }
-  if (!save_default(provider, "model", model, error) || !save_default_provider(provider, error))
-    warn("could not save default model: " + error);
+  if (agent_->started() || !agent_->handoff().id.empty()) {
+    hand_off(provider, model, "");  // says what happened
+    return agent_->config().provider == provider;
+  }
+  Config next;
+  std::string error;
+  if (!handoff_config(agent_->config(), provider, model, next, error)) {
+    warn(error);
+    return false;
+  }
+  replace_agent(next);
+  term_.out("model set to " + visible(model) + " (" + label_of(provider) + ")\n");
+  return true;
 }
 
 void Repl::replace_agent(const Config& next, const Handoff* handoff) {

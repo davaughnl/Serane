@@ -36,19 +36,39 @@ bool interrupted() { return errno == EINTR && g_cancel.exchange(false); }
 // Waits for stdin, or for wait->ready(). Returns Line when stdin can be read.
 ReadResult wait_idle(const IdleWait& wait) {
   pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {wait.fd, POLLIN, 0}};
+  pollfd& typed = fds[0];
+  pollfd& woken = fds[1];
   while (!wait.ready()) {
     const long due = wait.timeout ? wait.timeout() : -1;
     if (wait.ready()) break;  // the timeout may have made something due
-    fds[0].revents = fds[1].revents = 0;
+    typed.revents = woken.revents = 0;
     const int n = poll(fds, 2, due > INT32_MAX ? -1 : static_cast<int>(due));
     if (n < 0 && errno == EINTR) {
       if (interrupted()) return ReadResult::Interrupted;
       continue;
     }
-    if (fds[1].revents & POLLIN) drain(wait.fd);
-    if (n > 0 && fds[0].revents) return ReadResult::Line;
+    if (woken.revents & POLLIN) drain(wait.fd);
+    if (n > 0 && typed.revents) return ReadResult::Line;
   }
   return ReadResult::Woken;
+}
+
+// Appends stdin up to the next newline, a byte at a time so nothing past it is taken.
+ReadResult take_line(std::string& line) {
+  for (;;) {
+    char c;
+    const ssize_t n = ::read(STDIN_FILENO, &c, 1);
+    if (n == 1 && c == '\n') return ReadResult::Line;
+    if (n == 1) {
+      line.push_back(c);
+      continue;
+    }
+    if (n == 0) return line.empty() ? ReadResult::Eof : ReadResult::Line;
+    if (errno != EINTR) return ReadResult::Eof;
+    if (!interrupted()) continue;
+    line.clear();
+    return ReadResult::Interrupted;
+  }
 }
 
 // Whether the prompt goes on after `line`: it ends in a backslash, which is taken off, or more was pasted with it.
@@ -68,25 +88,11 @@ bool goes_on(std::string& line, Term& term) {
 
 ReadResult read_line(std::string& line, const IdleWait* wait) {
   line.clear();
-  if (wait && wait->fd >= 0) {
-    // The terminal is line-buffered: until Enter, typing isn't readable, so a wake can come in while the user
-    // types. What they typed stays in the terminal's buffer, and the message box picks it up.
+  // The terminal is line-buffered: until Enter, typing isn't readable, so a wake can come in while the user
+  // types. What they typed stays in the terminal's buffer, and the message box picks it up.
+  if (wait && wait->fd >= 0)
     if (const ReadResult idle = wait_idle(*wait); idle != ReadResult::Line) return idle;
-  }
-  for (char c;;) {
-    const ssize_t n = ::read(STDIN_FILENO, &c, 1);
-    if (n == 1) {
-      if (c == '\n') return ReadResult::Line;
-      line.push_back(c);
-    } else if (n == 0) {
-      return line.empty() ? ReadResult::Eof : ReadResult::Line;
-    } else if (errno != EINTR) {
-      return ReadResult::Eof;
-    } else if (interrupted()) {
-      line.clear();
-      return ReadResult::Interrupted;
-    }
-  }
+  return take_line(line);
 }
 
 bool can_ask_user() { return isatty(STDIN_FILENO); }
@@ -114,9 +120,9 @@ ReadResult read_prompt(std::string& input, Term& term, const IdleWait* wait) {
 
 std::string fmt_tokens(int64_t n) {
   char buf[32];
-  if (n >= 1000000) std::snprintf(buf, sizeof buf, "%.1fM", n / 1e6);
-  else if (n >= 1000) std::snprintf(buf, sizeof buf, "%.1fk", n / 1e3);
-  else std::snprintf(buf, sizeof buf, "%lld", static_cast<long long>(n));
+  if (n < 1000) std::snprintf(buf, sizeof buf, "%lld", static_cast<long long>(n));
+  else if (n < 1000000) std::snprintf(buf, sizeof buf, "%.1fk", n / 1e3);
+  else std::snprintf(buf, sizeof buf, "%.1fM", n / 1e6);
   return buf;
 }
 
@@ -141,6 +147,33 @@ TermMarkdown markdown_on(Term& term) {
     else term.styled(style.c_str(), text);
   }, terminal_columns());
 }
+
+// Prints one line of a diff, coloured by what happened to it.
+void diff_line(Term& term, const DiffLine& line) {
+  switch (line.kind) {
+    case '-': return term.styled(ansi::red, "    - " + line.text + "\n");
+    case '+': return term.styled(ansi::green, "    + " + line.text + "\n");
+    case '~': return term.styled(ansi::bold, "    " + line.text + "\n");
+    default: term.out("      " + line.text + "\n");
+  }
+}
+
+// A line under a tool call, cut to what fits.
+std::string preview_line(std::string_view line, bool first) {
+  constexpr size_t kWidth = 160;  // bytes of a line that are shown
+  std::string out = first ? "  ⎿ " : "    ";
+  out += line.substr(0, kWidth);
+  out += line.size() > kWidth ? "…\n" : "\n";
+  return out;
+}
+
+// Takes the first line off `text`.
+std::string_view next_line(std::string_view& text) {
+  const size_t end = text.find('\n');
+  const std::string_view line = text.substr(0, end);
+  text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
+  return line;
+}
 }  // namespace
 
 void Term::reply(std::string_view s) {
@@ -159,14 +192,7 @@ void Term::report(const std::string& sequence) {
 void Term::diff(const std::vector<DiffLine>& lines) {
   std::lock_guard<std::recursive_mutex> g(mu_);
   ensure_newline();
-  for (const DiffLine& l : lines) {
-    switch (l.kind) {
-      case '-': styled(ansi::red, "    - " + l.text + "\n"); break;
-      case '+': styled(ansi::green, "    + " + l.text + "\n"); break;
-      case '~': styled(ansi::bold, "    " + l.text + "\n"); break;
-      default: out("      " + l.text + "\n");
-    }
-  }
+  for (const DiffLine& line : lines) diff_line(*this, line);
 }
 
 void Term::style(const char* code) {
@@ -204,14 +230,8 @@ void Term::preview(const std::string& text, bool error, int max_lines) {
   std::lock_guard<std::recursive_mutex> g(mu_);
   ensure_newline();
   style(error ? ansi::red : ansi::dim);
-  constexpr size_t kWidth = 160;  // bytes of a line that are shown
   std::string_view rest = text;
-  for (int shown = 0; !rest.empty() && shown < max_lines; ++shown) {
-    const size_t end = rest.find('\n');
-    const std::string_view line = rest.substr(0, end);
-    rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
-    out(std::string(shown ? "    " : "  ⎿ ") + std::string(line.substr(0, kWidth)) + (line.size() > kWidth ? "…\n" : "\n"));
-  }
+  for (int shown = 0; !rest.empty() && shown < max_lines; ++shown) out(preview_line(next_line(rest), shown == 0));
   if (!rest.empty()) out("    …\n");
   style(ansi::reset);
 }
@@ -326,6 +346,15 @@ Choices approval_choices(const std::string& name, const std::string& scope) {
   return choices;
 }
 
+// What the answer to that question means. Ctrl-C at it also cancels the turn.
+Frontend::Approval decision(const Picked& pick, std::string& feedback) {
+  if (pick.command == "y") return Frontend::Approval::Allow;
+  if (pick.command == "a") return Frontend::Approval::AllowAlways;
+  if (pick.interrupted) g_cancel.store(true);
+  if (pick.command == "tell") feedback = pick.text;
+  return Frontend::Approval::Deny;  // no, esc or ctrl-c
+}
+
 }  // namespace
 
 Frontend::Approval TerminalFrontend::approve(const std::string&, const std::string& name, const json::Value& input,
@@ -348,11 +377,7 @@ Frontend::Approval TerminalFrontend::approve(const std::string&, const std::stri
   discard_pending_input();
   const Picked pick = pick_in_terminal(t_, approval_choices(name, scope));
   turn_started();
-  if (pick.command == "y") return Approval::Allow;
-  if (pick.command == "a") return Approval::AllowAlways;
-  if (pick.interrupted) g_cancel.store(true);  // Ctrl-C at the question cancels the turn
-  if (pick.command == "tell") feedback = pick.text;
-  return Approval::Deny;  // no, esc or ctrl-c
+  return decision(pick, feedback);
 }
 
 void TerminalFrontend::tool_end(const std::string&, const std::string&, const json::Value&, const ToolResult& r) {
@@ -387,26 +412,38 @@ void TerminalFrontend::files_changed(size_t files) {
 
 const std::atomic<bool>* TerminalFrontend::send_now() const { return composer_ ? &composer_->send_now : nullptr; }
 
-void TerminalFrontend::turn_end(const TurnStats& s) {
-  if (composer_) composer_->set_activity("");
-  end_thinking();
-  markdown_.finish();
-  t_.ensure_newline();
+namespace {
+
+// Why a turn ended early, or null if it ran to its end.
+const char* stop_message(const std::string& reason) {
   static constexpr std::pair<const char*, const char*> kStops[] = {
       {"cancelled", "[interrupted]\n"},
       {"max_tokens", "[response hit max_tokens]\n"},
       {"model_context_window_exceeded", "[response cut off: the context window is full]\n"},
   };
-  for (const auto& [reason, message] : kStops)
-    if (s.stop_reason == reason) t_.styled(ansi::yellow, message);
+  for (const auto& [name, message] : kStops)
+    if (reason == name) return message;
+  return nullptr;
+}
+
+std::string speed_line(const TurnStats& s) {
+  char line[96];
+  std::snprintf(line, sizeof line, "  %.1f tok/s mean · %d measured\n",
+                s.generation_rate_sum / s.generation_requests, s.generation_requests);
+  return line;
+}
+
+}  // namespace
+
+void TerminalFrontend::turn_end(const TurnStats& s) {
+  if (composer_) composer_->set_activity("");
+  end_thinking();
+  markdown_.finish();
+  t_.ensure_newline();
+  if (const char* stopped = stop_message(s.stop_reason)) t_.styled(ansi::yellow, stopped);
   t_.styled(ansi::dim, "  " + turn_summary(s) + "\n");
   if (s.stop_reason != "cancelled") notify("Serane has finished");
-  if (s.generation_requests) {
-    char line[96];
-    std::snprintf(line, sizeof line, "  %.1f tok/s mean · %d measured\n",
-                  s.generation_rate_sum / s.generation_requests, s.generation_requests);
-    t_.styled(ansi::green, line);
-  }
+  if (s.generation_requests) t_.styled(ansi::green, speed_line(s));
 }
 
 }  // namespace ax

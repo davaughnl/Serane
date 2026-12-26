@@ -97,13 +97,17 @@ void wake_command(Term& term, WakeHub* hub, bool cancel) {
   else print_all(term, hub->list(), "no wake rules\n");
 }
 
-// /ps, and /stop with an id.
-void process_command(Term& term, Processes& processes, const std::string& input) {
-  if (input != "/ps" && !processes.stop(std::atoi(input.c_str() + std::min<size_t>(6, input.size()))))
-    term.styled(ansi::yellow, "no such process\n");
+void list_processes(Term& term, Processes& processes) {
   auto lines = processes.list();
   for (auto& line : lines) line = visible(line);
   print_all(term, lines, "no processes running\n");
+}
+
+// /stop <id>, then what is left.
+void stop_process(Term& term, Processes& processes, const std::string& input) {
+  if (!processes.stop(std::atoi(input.c_str() + std::min<size_t>(6, input.size()))))
+    term.styled(ansi::yellow, "no such process\n");
+  list_processes(term, processes);
 }
 
 void print_usage(Term& term, const Usage& u, int64_t context) {
@@ -171,6 +175,34 @@ Choices command_choices() {
   Choices choices{"Choose a command"};
   for (const auto& command : session_commands()) choices.items.push_back({command.name, command.about, command.name});
   return choices;
+}
+
+// Runs a command the user didn't type, where leaving can't be asked for.
+void issue(Repl& repl, const std::string& command) {
+  bool quit = false;
+  repl.command(command, quit);
+}
+
+// One line the user entered: a command, or a prompt for the model. False to leave.
+bool take_line(Repl& repl, Composer& composer, TerminalFrontend& fe, std::string input) {
+  Term& term = repl.term();
+  bool quit = false;
+  const bool menu = input == "/" && repl.present_choices;
+  if (menu) repl.present_choices(command_choices());
+  if (menu || repl.command(input, quit)) {
+    if (quit) return false;
+    input = repl.take_message();
+    if (input.empty()) return true;
+    term.prompt(input);
+  }
+  if (const std::string setup = repl.setup_command(); !setup.empty()) {
+    term.styled(ansi::yellow, "not sent: connect a provider and choose a model first\n");
+    issue(repl, setup);
+    return true;
+  }
+  fe.turn_started();
+  composed_turn(term, composer, [&] { return repl.run_user_turn(input); });
+  return true;
 }
 }  // namespace
 
@@ -438,46 +470,53 @@ bool Repl::command(const std::string& input, bool& quit) {
 }
 
 bool Repl::run_command(const std::string& input, bool& quit) {
-  quit = false;
-  if (input == "/exit" || input == "/quit") return quit = true;
-  WakeHub* hub = agent_->wakes();
-  if (input == "/wakes" || input == "/wakes off") {
-    wake_command(term_, hub, input == "/wakes off");
+  quit = input == "/exit" || input == "/quit";
+  return quit || session_command(input) || history_command(input) || settings_command(input) || model_command(input) ||
+         handoff_command(input) || team_command(input, *this) || update_command(input, term_) || undo_commands(input) ||
+         plugin_command(input);
+}
+
+// The commands about this session's agent and what runs beside it.
+bool Repl::session_command(const std::string& input) {
+  if (input == "/stop" || input.rfind("/stop ", 0) == 0) {
+    stop_process(term_, agent_->processes(), input);
     return true;
   }
-  if (input == "/clear") {
-    if (hub) hub->cancel_all();
-    agent_->clear();
-    term_.out("conversation cleared\n");
-    return true;
-  }
-  if (history_command(input) || settings_command(input) || model_command(input) || handoff_command(input) ||
-      team_command(input, *this) || update_command(input, term_))
-    return true;
+  // These are the whole line.
+  static constexpr std::pair<std::string_view, void (*)(Repl&)> kBare[] = {
+      {"/wakes", [](Repl& r) { wake_command(r.term_, r.agent_->wakes(), false); }},
+      {"/wakes off", [](Repl& r) { wake_command(r.term_, r.agent_->wakes(), true); }},
+      {"/clear",
+       [](Repl& r) {
+         if (WakeHub* hub = r.agent_->wakes()) hub->cancel_all();
+         r.agent_->clear();
+         r.term_.out("conversation cleared\n");
+       }},
+      {"/compact",
+       [](Repl& r) {
+         if (r.agent_->compact()) r.term_.styled(ansi::dim, "conversation compacted into a summary\n");
+       }},
+      {"/ps", [](Repl& r) { list_processes(r.term_, r.agent_->processes()); }},
+      {"/mcp", [](Repl& r) { print_all(r.term_, r.mcp_.status_lines(), "no MCP servers configured\n"); }},
+      {"/plugins", [](Repl& r) { print_plugins(r.term_, r.agent_->config().plugins.get()); }},
+      {"/usage", [](Repl& r) { print_usage(r.term_, r.agent_->totals(), r.agent_->context_tokens()); }},
+  };
+  for (const auto& [line, run] : kBare)
+    if (input == line) {
+      run(*this);
+      return true;
+    }
+  return false;
+}
+
+bool Repl::undo_commands(const std::string& input) {
   const std::string word = input.substr(0, input.find_first_of(" \t"));
-  if (word == "/undo" || word == "/redo" || word == "/restore") {
-    if (input == "/restore" && present_choices && restore_choices()) return true;
-    std::string note;
-    // The command itself is the confirmation where the terminal can't ask.
-    undo_command(term_, agent_->undo(), word.substr(1), trimmed(input.substr(word.size()), " \t"), can_ask_user(), note);
-    if (!note.empty()) agent_->add_note(note);
-    return true;
-  }
-  if (input == "/compact") {
-    if (agent_->compact()) term_.styled(ansi::dim, "conversation compacted into a summary\n");
-    return true;
-  }
-  if (input == "/ps" || input.rfind("/stop ", 0) == 0 || input == "/stop") {
-    process_command(term_, agent_->processes(), input);
-  } else if (input == "/mcp") {
-    print_all(term_, mcp_.status_lines(), "no MCP servers configured\n");
-  } else if (input == "/plugins") {
-    print_plugins(term_, agent_->config().plugins.get());
-  } else if (input == "/usage") {
-    print_usage(term_, agent_->totals(), agent_->context_tokens());
-  } else {
-    return plugin_command(input);
-  }
+  if (word != "/undo" && word != "/redo" && word != "/restore") return false;
+  if (input == "/restore" && present_choices && restore_choices()) return true;
+  std::string note;
+  // The command itself is the confirmation where the terminal can't ask.
+  undo_command(term_, agent_->undo(), word.substr(1), trimmed(input.substr(word.size()), " \t"), can_ask_user(), note);
+  if (!note.empty()) agent_->add_note(note);
   return true;
 }
 
@@ -493,17 +532,11 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
   Term& term = repl.term();
   if (can_ask_user()) repl.present_choices = [&](Choices choices) {
     const std::string selected = choose_in_terminal(term, choices);
-    if (!selected.empty()) {
-      bool quit = false;
-      repl.command(selected, quit);
-    }
+    if (!selected.empty()) issue(repl, selected);
   };
   TerminalDialog dialog(term, &repl.status());
   if (can_ask_user()) repl.dialog = &dialog;
-  if (const std::string setup = repl.setup_command(); !setup.empty()) {
-    bool quit = false;
-    repl.command(setup, quit);
-  }
+  if (const std::string setup = repl.setup_command(); !setup.empty()) issue(repl, setup);
   Composer composer(term, is_command);
   fe.set_composer(&composer);
   // The terminal keeps what is typed until Enter, so connect while the first prompt is being written.
@@ -526,27 +559,8 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       term.out("\n");
       break;
     }
-    if (r == ReadResult::Interrupted) {
-      term.out("\n");
-      continue;
-    }
-    if (input.find_first_not_of(" \t\r\n") == std::string::npos) continue;
-    bool quit = false;
-    const bool menu = input == "/" && repl.present_choices;
-    if (menu) repl.present_choices(command_choices());
-    if (menu || repl.command(input, quit)) {
-      if (quit) break;
-      input = repl.take_message();
-      if (input.empty()) continue;
-      term.prompt(input);
-    }
-    if (const std::string setup = repl.setup_command(); !setup.empty()) {
-      term.styled(ansi::yellow, "not sent: connect a provider and choose a model first\n");
-      repl.command(setup, quit);
-      continue;
-    }
-    fe.turn_started();
-    composed_turn(term, composer, [&] { return repl.run_user_turn(input); });
+    if (r == ReadResult::Interrupted) term.out("\n");
+    else if (input.find_first_not_of(" \t\r\n") != std::string::npos && !take_line(repl, composer, fe, std::move(input))) break;
   }
   std::vector<std::string> unsent;
   for (std::string m; composer.next(m);) unsent.push_back(m);

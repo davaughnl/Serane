@@ -23,6 +23,8 @@
 
 namespace ax {
 
+struct PluginCommand;
+
 constexpr size_t kListed = 20;  // conversations shown at once in an interactive list
 
 // What to continue, and how.
@@ -97,6 +99,8 @@ class Repl {
 
  private:
   bool run_command(const std::string& input, bool& quit);
+  bool session_command(const std::string& input);
+  bool undo_commands(const std::string& input);
   std::string run_turn(const std::function<std::string()>& turn);
   bool history_command(const std::string& input);
   void list_history(const std::string& arg);
@@ -114,9 +118,11 @@ class Repl {
   void model_by_name(const std::string& arg);                           // /model with a number, id or provider:id
   void list_models_as_text();
   bool plugin_command(const std::string& input);
+  void ask_plugin(const PluginCommand& command, const std::string& arguments);
   void answer_plugins();
   void set_agent(std::unique_ptr<Agent> next);
   void switch_model(const std::string& provider, const std::string& model);
+  bool use_model(const std::string& provider, const std::string& model);
   // Carries what the user has set up over to a new agent, and the conversation too if it is handed off.
   void replace_agent(const Config& next, const Handoff* handoff = nullptr);
   bool restore_choices();

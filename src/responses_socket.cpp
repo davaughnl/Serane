@@ -68,6 +68,12 @@ std::string create_message(const Value& body, const Array* rest, const std::stri
   return Value(std::move(m)).dump();
 }
 
+bool is_metadata(const std::string& type) {
+  return type == "codex.response.metadata" || type == "response.metadata";
+}
+
+bool ends_well(const std::string& type) { return type == "response.completed" || type == "response.incomplete"; }
+
 // An error event carrying a status is put into the result as the same error over HTTP would be.
 void report_as_http(const Value& event, HttpResult& result) {
   result.status = static_cast<long>(event["status"].as_num());
@@ -86,6 +92,16 @@ std::vector<std::string> dumped(const Array& items) {
 
 }  // namespace
 
+struct ResponsesSocket::Exchange {
+  const Value& body;
+  const EventHandler& on_event;
+  const std::atomic<bool>& cancel;
+  const std::atomic<bool>* cancel_too;
+  std::string settings;
+  Array rest;  // what is sent when the request continues the previous reply
+  HttpResult result;
+};
+
 bool ResponsesSocket::unsupported() const {
   return unsupported_ || std::chrono::steady_clock::now() < retry_at_;
 }
@@ -99,99 +115,105 @@ void ResponsesSocket::fall_back(const HttpResult& result, bool reached) {
 
 void ResponsesSocket::reset() {
   ws_.close();
-  last_id_.clear();
-  last_settings_.clear();
-  last_input_.clear();
+  previous_ = {};
 }
 
 bool ResponsesSocket::continuation(const Array& input, const std::string& settings, Array& rest) const {
-  if (last_id_.empty() || settings != last_settings_ || input.size() <= last_input_.size()) return false;
-  for (size_t i = 0; i < last_input_.size(); ++i)
-    if (input[i].dump() != last_input_[i]) return false;
-  size_t from = last_input_.size();
+  const std::vector<std::string>& sent = previous_.input;
+  if (previous_.id.empty() || settings != previous_.settings || input.size() <= sent.size()) return false;
+  for (size_t i = 0; i < sent.size(); ++i)
+    if (input[i].dump() != sent[i]) return false;
+  size_t from = sent.size();
   while (from < input.size() && reply_item(input[from])) ++from;
   if (from == input.size()) return false;  // nothing new to answer
   rest.assign(input.begin() + static_cast<std::ptrdiff_t>(from), input.end());
   return true;
 }
 
+bool ResponsesSocket::connect(const std::string& url, const std::vector<std::string>& headers, Exchange& x) {
+  if (ws_.is_open() && url == url_ && ws_.age() <= kMaxAge) return true;
+  reset();
+  url_ = url;
+  if (ws_.open(websocket_url(url), headers, x.cancel, x.result)) {
+    if (const std::string token = x.result.header(kTurnStateHeader); !token.empty()) turn_state_ = token;
+    x.result = {};
+    return true;
+  }
+  if (x.result.aborted) return false;
+  // The server answered, but not as a WebSocket server would; or it couldn't be reached. This request goes
+  // over HTTP, which reports and retries a network error like any other.
+  if (!transient(x.result)) fall_back(x.result, ws_.reached());
+  fell_back_ = true;
+  return false;
+}
+
+bool ResponsesSocket::send(Exchange& x) {
+  const Array* items = incremental_ ? &x.rest : nullptr;
+  if (ws_.send_text(create_message(x.body, items, previous_.id, turn_state_), x.result.error)) return true;
+  reset();
+  return false;
+}
+
+bool ResponsesSocket::refused(Exchange& x, const Value& event) {
+  // Before a reply starts, a request-level error: report it as HTTP would, so it's retried the same way.
+  const std::string& code = event["error"]["code"].as_str();
+  if (incremental_ && code == "previous_response_not_found") {
+    incremental_ = false;  // the server lost that reply: send everything
+    return !send(x);
+  }
+  report_as_http(event, x.result);
+  if (code == "websocket_connection_limit_reached") reset();
+  return true;
+}
+
+bool ResponsesSocket::take(Exchange& x, const std::string& text) {
+  Value event;
+  if (!json::try_parse(text, event) || !event.is_object()) {
+    x.on_event("", text);  // the accumulator reports it as malformed
+    return false;
+  }
+  const std::string& type = event["type"].as_str();
+  if (type == "error" && event["status"].is_number()) return refused(x, event);
+  // The turn's first response carries the token, among response headers sent as an event.
+  if (is_metadata(type) && turn_state_.empty()) turn_state_ = turn_state_in(event["headers"]);
+  x.result.status = 200;
+  x.on_event(type, text);
+  if (ends_well(type)) {
+    previous_ = {event["response"]["id"].as_str(), x.settings, dumped(x.body["input"].items())};
+    return true;
+  }
+  return type == "response.failed" || type == "error";
+}
+
+void ResponsesSocket::relay(Exchange& x) {
+  for (bool over = false; !over;) {
+    std::string text, error;
+    bool aborted = false;
+    if (ws_.receive(text, x.cancel, x.cancel_too, kQuietMs, error, aborted)) {
+      over = take(x, text);
+      continue;
+    }
+    reset();  // a reply cut off mid-stream leaves the connection in an unknown state
+    x.result.aborted = aborted;
+    if (!aborted) x.result.error = error;
+    return;
+  }
+}
+
 HttpResult ResponsesSocket::stream(const std::string& url, const std::vector<std::string>& headers, const Value& body,
                                    const EventHandler& on_event, const std::atomic<bool>& cancel,
                                    const std::atomic<bool>* cancel_too) {
-  HttpResult result;
+  Exchange x{body, on_event, cancel, cancel_too, {}, {}, {}};
   incremental_ = false;
   fell_back_ = false;
   if (starts_turn(body["input"].items())) turn_state_.clear();  // a new turn gets its own token
-  if (ws_.is_open() && (url != url_ || ws_.age() > kMaxAge)) reset();
-  if (!ws_.is_open()) {
-    reset();
-    url_ = url;
-    if (!ws_.open(websocket_url(url), headers, cancel, result)) {
-      if (result.aborted) return result;
-      // The server answered, but not as a WebSocket server would; or it couldn't be reached. This request goes
-      // over HTTP, which reports and retries a network error like any other.
-      if (!transient(result)) fall_back(result, ws_.reached());
-      fell_back_ = true;
-      return result;
-    }
-    if (const std::string token = result.header(kTurnStateHeader); !token.empty()) turn_state_ = token;
-    result = {};
-  }
-
-  const std::string settings = settings_of(body);
-  const Array& input = body["input"].items();
-  Array rest;
-  incremental_ = continuation(input, settings, rest);
-  // A write that fails ends the connection.
-  const auto send = [&] {
-    const Array* items = incremental_ ? &rest : nullptr;
-    if (ws_.send_text(create_message(body, items, last_id_, turn_state_), result.error)) return true;
-    reset();
-    return false;
-  };
-  if (!send()) return result;
-  last_id_.clear();  // until this reply completes
-
-  for (;;) {
-    std::string text, error;
-    bool aborted = false;
-    if (!ws_.receive(text, cancel, cancel_too, kQuietMs, error, aborted)) {
-      reset();  // a reply cut off mid-stream leaves the connection in an unknown state
-      result.aborted = aborted;
-      if (!aborted) result.error = error;
-      return result;
-    }
-    Value ev;
-    if (!json::try_parse(text, ev) || !ev.is_object()) {
-      on_event("", text);  // the accumulator reports it as malformed
-      continue;
-    }
-    const std::string& type = ev["type"].as_str();
-    if (type == "error" && ev["status"].is_number()) {
-      // Before a reply starts, a request-level error: report it as HTTP would, so it's retried the same way.
-      const std::string& code = ev["error"]["code"].as_str();
-      if (incremental_ && code == "previous_response_not_found") {
-        incremental_ = false;  // the server lost that reply: send everything
-        if (!send()) return result;
-        continue;
-      }
-      report_as_http(ev, result);
-      if (code == "websocket_connection_limit_reached") reset();
-      return result;
-    }
-    // The turn's first response carries the token, among response headers sent as an event.
-    if ((type == "codex.response.metadata" || type == "response.metadata") && turn_state_.empty())
-      turn_state_ = turn_state_in(ev["headers"]);
-    result.status = 200;
-    on_event(type, text);
-    if (type == "response.completed" || type == "response.incomplete") {
-      last_id_ = ev["response"]["id"].as_str();
-      last_settings_ = settings;
-      last_input_ = dumped(input);
-      return result;
-    }
-    if (type == "response.failed" || type == "error") return result;
-  }
+  if (!connect(url, headers, x)) return x.result;
+  x.settings = settings_of(body);
+  incremental_ = continuation(body["input"].items(), x.settings, x.rest);
+  if (!send(x)) return x.result;
+  previous_.id.clear();  // until this reply completes
+  relay(x);
+  return x.result;
 }
 
 }  // namespace ax
