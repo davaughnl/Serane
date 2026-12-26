@@ -8,7 +8,12 @@
 #include "util.hpp"
 
 #include <cstdlib>
+#include <memory>
+#include <optional>
+#include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 namespace ax {
 
@@ -17,84 +22,70 @@ namespace {
 constexpr size_t kMaxErrorBody = 64 * 1024;
 constexpr long kConnectSeconds = 30, kQuietSeconds = 300;
 
+// A new response's status line clears what the one before said, e.g. 100 Continue. Other lines are headers.
+void read_header(std::string_view line, HttpResult& out) {
+  if (line.starts_with("HTTP/")) {
+    out.status = 0;
+    out.retry_after = -1;
+    out.headers.clear();
+    return;
+  }
+  const size_t colon = line.find(':');
+  if (colon == std::string_view::npos) return;
+  std::string name = lowered(line.substr(0, colon));
+  std::string value(trimmed_view(line.substr(colon + 1)));
+  if (name == "retry-after") {
+    char* end = nullptr;
+    const double seconds = std::strtod(value.c_str(), &end);
+    if (end != value.c_str()) out.retry_after = seconds;
+  }
+  out.headers.emplace_back(std::move(name), std::move(value));
+}
+
 // The callbacks of one request, and where what it gets goes.
-class Exchange {
- public:
-  Exchange(CURL* curl, const std::function<void(std::string_view)>& on_data, const std::atomic<bool>& cancel,
-           const std::atomic<bool>* cancel_too, HttpResult& result)
-      : curl_(curl), on_data_(on_data), cancel_(cancel), cancel_too_(cancel_too), result_(result) {}
+struct Exchange {
+  CURL* curl;
+  const std::function<void(std::string_view)>& on_data;
+  const std::atomic<bool>& cancel;
+  const std::atomic<bool>* cancel_too;  // may be null
+  HttpResult& result;
 
   void listen() {
-    curl_easy_setopt(curl_, CURLOPT_WRITEFUNCTION, write);
-    curl_easy_setopt(curl_, CURLOPT_WRITEDATA, this);
-    curl_easy_setopt(curl_, CURLOPT_HEADERFUNCTION, header);
-    curl_easy_setopt(curl_, CURLOPT_HEADERDATA, this);
-    curl_easy_setopt(curl_, CURLOPT_XFERINFOFUNCTION, progress);
-    curl_easy_setopt(curl_, CURLOPT_XFERINFODATA, this);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char* data, size_t size, size_t count, void* self) -> size_t {
+      static_cast<Exchange*>(self)->body({data, size * count});
+      return size * count;
+    });
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, +[](char* data, size_t size, size_t count, void* self) -> size_t {
+      read_header({data, size * count}, static_cast<Exchange*>(self)->result);
+      return size * count;
+    });
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION,
+                     +[](void* self, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
+                       return static_cast<const Exchange*>(self)->cancelled();
+                     });
+    for (const CURLoption data : {CURLOPT_WRITEDATA, CURLOPT_HEADERDATA, CURLOPT_XFERINFODATA})
+      curl_easy_setopt(curl, data, this);
   }
 
- private:
-  static size_t write(char* data, size_t size, size_t count, void* self) {
-    static_cast<Exchange*>(self)->body({data, size * count});
-    return size * count;
-  }
-  static size_t header(char* data, size_t size, size_t count, void* self) {
-    static_cast<Exchange*>(self)->header_line({data, size * count});
-    return size * count;
-  }
-  static int progress(void* self, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-    const auto* e = static_cast<Exchange*>(self);
-    return e->cancel_.load() || (e->cancel_too_ && e->cancel_too_->load()) ? 1 : 0;
-  }
+  bool cancelled() const { return cancel.load() || (cancel_too && cancel_too->load()); }
 
   // A 2xx reply is handed on; of any other, the start is kept to say what went wrong.
   void body(std::string_view data) {
-    if (result_.status == 0) curl_easy_getinfo(curl_, CURLINFO_RESPONSE_CODE, &result_.status);
-    if (result_.status >= 200 && result_.status < 300) on_data_(data);
-    else if (result_.error_body.size() < kMaxErrorBody) result_.error_body.append(data);
+    if (result.status == 0) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.status);
+    if (result.status / 100 == 2) on_data(data);
+    else if (result.error_body.size() < kMaxErrorBody) result.error_body.append(data);
   }
-
-  void header_line(std::string_view line) {
-    if (line.starts_with("HTTP/")) {  // a new response, e.g. after 100 Continue
-      result_.status = 0;
-      result_.retry_after = -1;
-      result_.headers.clear();
-      return;
-    }
-    const size_t colon = line.find(':');
-    if (colon == std::string_view::npos) return;
-    std::string name = lowered(line.substr(0, colon));
-    std::string value(trimmed_view(line.substr(colon + 1)));
-    if (name == "retry-after") {
-      char* end = nullptr;
-      const double seconds = std::strtod(value.c_str(), &end);
-      if (end != value.c_str()) result_.retry_after = seconds;
-    }
-    result_.headers.emplace_back(std::move(name), std::move(value));
-  }
-
-  CURL* curl_;
-  const std::function<void(std::string_view)>& on_data_;
-  const std::atomic<bool>& cancel_;
-  const std::atomic<bool>* cancel_too_;  // may be null
-  HttpResult& result_;
 };
 
 // The request's headers, as curl wants them.
-class HeaderList {
- public:
-  explicit HeaderList(const std::vector<std::string>& headers) {
-    for (const auto& h : headers) add(h.c_str());
-    add("Expect:");  // skip the 100-continue round trip
-  }
-  ~HeaderList() { curl_slist_free_all(list_); }
-  HeaderList(const HeaderList&) = delete;
-  curl_slist* get() const { return list_; }
+using HeaderList = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
 
- private:
-  void add(const char* header) { list_ = curl_slist_append(list_, header); }
-  curl_slist* list_ = nullptr;
-};
+HeaderList header_list(const std::vector<std::string>& headers) {
+  curl_slist* list = nullptr;
+  for (const std::string& h : headers) list = curl_slist_append(list, h.c_str());
+  list = curl_slist_append(list, "Expect:");  // skip the 100-continue round trip
+  return {list, &curl_slist_free_all};
+}
 
 // On a server reached by `serane ssh`, requests for the relay's address go through its socket.
 void route_through_relay(CURL* curl, const std::string& url) {
@@ -120,19 +111,24 @@ void set_limits(CURL* curl, long timeout_ms) {
   curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, kQuietSeconds);
 }
 
+// Only ask for encodings this libcurl can decode. curl decodes them as they arrive, so streaming still works.
+const char* encodings(int features) {
+  const bool gzip = features & CURL_VERSION_LIBZ, br = features & CURL_VERSION_BROTLI;
+  if (gzip && br) return "gzip, br";
+  if (gzip) return "gzip";
+  return br ? "br" : nullptr;
+}
+
 // What every request has in common. One made early has to match, or curl won't use its connection for the next.
 void set_common(CURL* curl) {
   curl_easy_reset(curl);  // keeps the connection cache
   apply_tls_roots(curl);
   curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-  curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
-  curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
-  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  for (const CURLoption on : {CURLOPT_TCP_KEEPALIVE, CURLOPT_TCP_NODELAY, CURLOPT_NOSIGNAL})
+    curl_easy_setopt(curl, on, 1L);
   curl_easy_setopt(curl, CURLOPT_USERAGENT, "serane/" SERANE_VERSION);
-  // Only ask for encodings this libcurl can decode. curl decodes them as they arrive, so streaming still works.
   const int features = curl_version_info(CURLVERSION_NOW)->features;
-  const bool gzip = features & CURL_VERSION_LIBZ, br = features & CURL_VERSION_BROTLI;
-  if (gzip || br) curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, gzip && br ? "gzip, br" : gzip ? "gzip" : "br");
+  if (const char* accepted = encodings(features)) curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, accepted);
   // 2TLS falls back to HTTP/1.1 for plain HTTP and for servers that don't agree on h2.
   if (features & CURL_VERSION_HTTP2) curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
 }
@@ -148,20 +144,35 @@ constexpr auto kFresh = std::chrono::seconds(60);
 constexpr long kEarlyTimeoutMs = 10000;
 constexpr auto kHurry = std::chrono::milliseconds(1500);  // how long a request waits for one made early
 
+// How long the request made early has been in the way of another.
 struct Early {
   const std::atomic<bool>* hurry;
-  std::chrono::steady_clock::time_point since{};
+  std::optional<std::chrono::steady_clock::time_point> since{};
+
+  bool waited_enough() {
+    if (!hurry->load()) return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (!since) since = now;
+    return now - *since > kHurry;
+  }
 };
 
-int early_progress_cb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-  auto* e = static_cast<Early*>(ud);
-  if (!e->hurry->load()) return 0;
-  const auto now = std::chrono::steady_clock::now();
-  if (e->since == std::chrono::steady_clock::time_point{}) e->since = now;
-  return now - e->since > kHurry ? 1 : 0;
+// A HEAD request for "/", only to have the connection. If it fails, the request that follows connects itself, and
+// says why.
+void open_connection(CURL* curl, const std::string& server, const std::atomic<bool>& hurry) {
+  Early state{&hurry};
+  set_common(curl);
+  curl_easy_setopt(curl, CURLOPT_URL, (server + "/").c_str());
+  curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,
+                   +[](char*, size_t size, size_t count, void*) -> size_t { return size * count; });
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, kEarlyTimeoutMs);
+  curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, +[](void* early, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
+    return static_cast<Early*>(early)->waited_enough();
+  });
+  curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &state);
+  curl_easy_perform(curl);
 }
-
-size_t ignore_cb(char*, size_t size, size_t nmemb, void*) { return size * nmemb; }
 
 }  // namespace
 
@@ -186,15 +197,7 @@ void HttpClient::connect_early(const std::string& url) {
   try {
     early_ = std::thread([this, server] {
       block_sigint();
-      Early state{&hurry_};
-      set_common(curl_);
-      curl_easy_setopt(curl_, CURLOPT_URL, (server + "/").c_str());
-      curl_easy_setopt(curl_, CURLOPT_NOBODY, 1L);
-      curl_easy_setopt(curl_, CURLOPT_WRITEFUNCTION, ignore_cb);
-      curl_easy_setopt(curl_, CURLOPT_TIMEOUT_MS, kEarlyTimeoutMs);
-      curl_easy_setopt(curl_, CURLOPT_XFERINFOFUNCTION, early_progress_cb);
-      curl_easy_setopt(curl_, CURLOPT_XFERINFODATA, &state);
-      curl_easy_perform(curl_);  // if it fails, the request that follows connects itself, and says why
+      open_connection(curl_, server, hurry_);
       connecting_ = false;
     });
   } catch (const std::system_error&) {
@@ -242,12 +245,12 @@ HttpResult HttpClient::perform(const std::string& url, const std::vector<std::st
   }
   begin();
   set_common(curl_);
-  const HeaderList list(headers);
+  const HeaderList list = header_list(headers);
   route_through_relay(curl_, url);
   curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl_, CURLOPT_HTTPHEADER, list.get());
   if (body) set_body(curl_, *body);
-  Exchange exchange(curl_, on_data, cancel, cancel_too, res);
+  Exchange exchange{curl_, on_data, cancel, cancel_too, res};
   exchange.listen();
   set_limits(curl_, timeout_ms);
 
@@ -268,13 +271,14 @@ void HttpClient::finished(std::string server) {
 
 void SseParser::feed(std::string_view chunk) {
   buf_.append(chunk);
-  size_t start = 0;
-  for (size_t nl; (nl = buf_.find('\n', start)) != std::string::npos; start = nl + 1) {
-    std::string_view l(buf_.data() + start, nl - start);
-    if (!l.empty() && l.back() == '\r') l.remove_suffix(1);
-    line(l);
+  std::string_view rest = buf_;
+  for (size_t end = rest.find('\n'); end != std::string_view::npos; end = rest.find('\n')) {
+    std::string_view text = rest.substr(0, end);
+    rest.remove_prefix(end + 1);
+    if (text.ends_with('\r')) text.remove_suffix(1);
+    line(text);
   }
-  buf_.erase(0, start);
+  buf_.erase(0, buf_.size() - rest.size());
 }
 
 // The lines of one event, then a blank one to end it.
