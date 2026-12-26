@@ -68,7 +68,7 @@ bool get_str(const Value& in, const char* key, std::string& out, ToolResult& e, 
 
 fs::path resolve(const ToolContext& ctx, const std::string& p) {
   fs::path path(p);
-  if (!p.empty() && p[0] == '~') {
+  if (p == "~" || p.starts_with("~/")) {  // "~name" is a file name, or someone else's home
     if (const char* home = std::getenv("HOME")) path = fs::path(home) / p.substr(p.size() > 1 ? 2 : 1);
   }
   if (path.is_absolute()) return path.lexically_normal();

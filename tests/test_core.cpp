@@ -1159,6 +1159,15 @@ static void test_approval_details() {
   CHECK(visible("caf\xc3\xa9 \xe2\x9c\x93 \xf0\x9f\x98\x80\n\tok\r\n\xff") == "caf\xc3\xa9 \xe2\x9c\x93 \xf0\x9f\x98\x80\n\tok\r\n\xff");
 }
 
+// Only "~" and "~/..." are the home folder; "~name" is a name like any other.
+static void test_tilde_paths() {
+  const ScopedEnv home("HOME", "/home/u");
+  const ToolContext ctx{"/work", nullptr};
+  CHECK(resolve_tool_path(ctx, "~/a.txt") == "/home/u/a.txt");
+  CHECK(resolve_tool_path(ctx, "~$report.docx") == "/work/~$report.docx");
+  CHECK(resolve_tool_path(ctx, "~notes.txt") == "/work/~notes.txt");
+}
+
 static void test_login_env() {
   CHECK(merge_path("/usr/bin:/bin", "/opt/homebrew/bin:/usr/bin:/bin") == "/opt/homebrew/bin:/usr/bin:/bin");
   // The editor's own entries come first, even when the shell's PATH kept them further back.
@@ -1741,6 +1750,7 @@ int main() {
   test_tty_cleaner();
   test_processes();
   test_process_approvals();
+  test_tilde_paths();
   test_login_env();
   test_withheld_keys();
   test_draft_editor();
