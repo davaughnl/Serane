@@ -28,6 +28,7 @@ struct McpServerConfig {
   EnvList headers;
   std::string source;  // file it came from
   bool plugin = false;  // a plugin brought it
+  std::string entry;    // its JSON in that file, before ${VAR}s are filled in
 };
 
 struct McpConfigFile {

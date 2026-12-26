@@ -352,6 +352,7 @@ std::vector<McpServerConfig> parse_mcp_config(const std::string& text, const std
     McpServerConfig c;
     c.name = name;
     c.source = source;
+    c.entry = entry.dump();
     if (parse_server(entry, c, error)) out.push_back(std::move(c));
   }
   return out;
@@ -378,13 +379,15 @@ static std::string trust_line(const std::string& cwd, const std::string& kind) {
 bool project_trusted(const std::string& cwd, const std::string& kind) {
   std::istringstream in(read_text_or_empty(serane_dir() + "/trusted"));
   for (std::string line; std::getline(in, line);)
-    if (line == cwd || line == trust_line(cwd, kind)) return true;
+    // A bare folder line is the answer about its MCP servers, which never showed its skills.
+    if ((line == cwd && kind != "skills") || line == trust_line(cwd, kind)) return true;
   return false;
 }
 
 void trust_project(const std::string& cwd, const std::string& kind) {
   std::error_code ec;
   fs::create_directories(serane_dir(), ec);
+  if (project_trusted(cwd, kind)) return;
   std::ofstream(serane_dir() + "/trusted", std::ios::app) << trust_line(cwd, kind) << "\n";
 }
 

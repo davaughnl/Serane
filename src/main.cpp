@@ -26,6 +26,7 @@
 #include "history.hpp"
 #include "login_env.hpp"
 #include "mcp.hpp"
+#include "permissions.hpp"
 #include "plugin_cli.hpp"
 #include "plugins.hpp"
 #include "process.hpp"
@@ -220,16 +221,20 @@ std::vector<ax::McpServerConfig> mcp_servers(const std::string& cwd, ax::Term& t
   std::vector<std::string> warnings;
   std::vector<ax::McpServerConfig> out;
   for (auto& f : ax::load_mcp_config(cwd, warnings)) {
-    if (f.project && !f.servers.empty() && !ax::project_trusted(cwd)) {
+    const auto changes = f.project && !f.servers.empty() ? ax::server_changes(cwd, f.servers) : std::nullopt;
+    if (changes) {
       std::string names;
       for (const auto& s : f.servers) names += (names.empty() ? "" : ", ") + s.name;
       if (!may_ask) {
-        term.styled(ax::ansi::yellow, "skipping " + f.path + " (" + names + "): folder not trusted yet\n");
+        const char* why = changes->empty() ? "folder not trusted yet" : "not approved as defined now";
+        term.styled(ax::ansi::yellow, "skipping " + f.path + " (" + names + "): " + why + "\n");
         continue;
       }
       term.styled(ax::ansi::yellow, f.path + " wants to start MCP servers: " + names + "\n");
+      if (!changes->empty()) term.out("not yet approved as defined now:\n" + *changes);
       if (!ax::ask_yes(term, ax::ansi::dim, "  they run commands on this machine. Trust this folder? [y/N] ")) continue;
       ax::trust_project(cwd);
+      ax::trust_servers(cwd, f.servers);
     }
     for (auto& s : f.servers) out.push_back(std::move(s));
   }

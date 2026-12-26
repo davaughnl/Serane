@@ -7,6 +7,7 @@ All notable changes to Serane are recorded here, by release version and date.
 - `serane ask [--json] "prompt"` runs one prompt for scripts, from the arguments or stdin. `--json` prints one JSON
   object with the reply, tool calls, refused approvals, tokens, cost and error.
 - "Don't ask again" is kept per folder across sessions; `/permissions` lists and removes the rules.
+- Trust in a project's MCP servers is tied to their definitions; `/mcp` shows and revokes it. Trusted folders ask once more.
 - At an approval question, "don't ask again" needs Enter, so a typed instruction that starts with 2 can't save a rule.
 
 ## 1.0.0 (2026-12-25)

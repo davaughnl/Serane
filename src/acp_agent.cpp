@@ -16,6 +16,7 @@
 #include "acp.hpp"
 #include "file_io.hpp"
 #include "patch.hpp"
+#include "permissions.hpp"
 #include "plugins.hpp"
 #include "provider.hpp"
 #include "repl.hpp"
@@ -432,7 +433,7 @@ std::vector<McpServerConfig> session_servers(const Value& from_client, const std
   std::vector<McpServerConfig> servers = mcp_from_acp(from_client);
   std::vector<std::string> warnings;
   for (auto& f : load_mcp_config(cwd, warnings)) {
-    if (f.project && !project_trusted(cwd)) continue;
+    if (f.project && server_changes(cwd, f.servers)) continue;
     for (auto& c : f.servers) servers.push_back(std::move(c));
   }
   {

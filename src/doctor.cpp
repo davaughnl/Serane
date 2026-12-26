@@ -18,6 +18,7 @@
 #include "file_io.hpp"
 #include "json.hpp"
 #include "mcp.hpp"
+#include "permissions.hpp"
 #include "provider.hpp"
 #include "rpc.hpp"
 #include "run_process.hpp"
@@ -192,7 +193,7 @@ DoctorCheck mcp_check(const std::string& cwd) {
   }
   for (const auto& f : files) {
     for (const auto& s : f.servers) names.push_back(visible(s.name));
-    if (f.project && !f.servers.empty() && !project_trusted(cwd)) untrusted.push_back(shown(f.path));
+    if (f.project && !f.servers.empty() && server_changes(cwd, f.servers)) untrusted.push_back(shown(f.path));
   }
   if (names.empty()) return {"mcp.config", "info", "no MCP servers configured", ""};
   if (!untrusted.empty())

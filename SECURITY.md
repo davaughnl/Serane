@@ -32,13 +32,13 @@ Serane has no servers of its own and sends no telemetry or analytics. Traffic go
 - **Downloads you trigger:** the SSH helper binary and the browser automation bundle come from this project's releases on
   first use, checked against published checksums.
 - **MCP servers and plugins** receive whatever you configure them to receive. A project's MCP configuration asks for trust
-  once per folder.
+  per folder, and again when a server's definition changes. Saved "don't ask again" rules and trusted definitions are in
+  `~/.serane` (`0600`), never in the project.
 - **External ACP agents and team-mode children** (`-a claude`, team roles on another provider or agent) receive the prompts
   and file contents their task needs, under that agent's or provider's privacy policy.
 
 ## Keys and local data
 
-- Saved "don't ask again" rules are in `~/.serane/permissions.json` (`0600`), never in the project.
 - API keys saved with `/login` are in `~/.serane/keys.json`, created owner-only (`0600` in a `0700` folder) and not
   encrypted. ChatGPT sign-in tokens are in `~/.serane/chatgpt.json`.
 - Commands, MCP servers and syntax checks don't get your providers' API keys unless you name them in `SERANE_PASS_KEYS`.

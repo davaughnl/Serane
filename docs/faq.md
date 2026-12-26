@@ -39,7 +39,7 @@ such as `.env`, unencrypted; use `--no-undo` if that isn't acceptable. Ignored f
 
 Check the MCP configuration for parse errors, and that you trusted the project folder when Serane asked. A project's
 configuration can choose commands and tools, so it doesn't run just because a repository contains it. `/mcp` in a session
-shows server status, and `serane mcp` lists the configured tools.
+shows server status and what is trusted (a changed `.mcp.json` is asked about again), and `serane mcp` lists the configured tools.
 
 ## Does Serane phone home?
 

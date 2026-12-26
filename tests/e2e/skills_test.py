@@ -51,6 +51,9 @@ def test_project_skills():
     put(ws(".mcp.json"), '{"mcpServers": {"x": {"command": "true"}}}')
     code, out, api = serane("go")
     check("folder not trusted yet" in out, "trusting skills doesn't trust MCP servers", out)
+    put(home(".serane", "trusted"), fixture.ws + "\n")
+    code, out, api = serane("go")
+    check("Lints this project" not in sent(api), "trusting MCP servers doesn't trust skills", out)
 
 
 def test_no_skills():

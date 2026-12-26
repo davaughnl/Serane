@@ -629,7 +629,7 @@ optional dependencies and privacy settings.
 
 ### MCP servers
 
-`~/.serane/mcp.json` (user) and `./.mcp.json` (project, asks for trust once per folder), in the usual format:
+`~/.serane/mcp.json` (user) and `./.mcp.json` (project, asks for trust; see below), in the usual format:
 
 ```json
 {"mcpServers": {
@@ -657,6 +657,11 @@ definitions too large for a search result.
   the model can search and that is deleted on exit. Only the latest 20 of these files are kept.
 - A resumed conversation that started with any MCP server can use tools added or changed since. Conversations from before
   this keep the tools they started with.
+
+Trust in a project's servers covers their definitions as `.mcp.json` has them (command, args, env, url, headers, cwd). If
+one changes or is added, serane shows what changed and asks again, and rules you saved for that server's tools are dropped.
+`/mcp` shows the trusted servers, and `/mcp revoke <name>|all` stops trusting them (running ones stay until you exit). A
+script the command points to can change without asking. Folders trusted by an earlier version are asked once more.
 
 The same servers are passed to ACP agents in `serane -a` mode.
 

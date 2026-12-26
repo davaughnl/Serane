@@ -42,7 +42,7 @@ std::vector<CommandInfo>& command_list() {
       {"/approvals", "what runs without asking: /approvals [" + approval_mode_names() + "]"},
       {"/ps", "the processes the model started"},
       {"/stop", "stop a process: /stop <id>"},
-      {"/mcp", "MCP servers and their state"},
+      {"/mcp", "MCP servers and their state: /mcp [revoke <name>|all]"},
       {"/permissions", "what you allowed for good here: /permissions [remove <number>|all]"},
       {"/plugins", "the plugins in use, and what they add"},
       {"/skills", "the skills the model can use"},
@@ -488,7 +488,7 @@ bool Repl::session_command(const std::string& input) {
     stop_process(term_, agent_->processes(), input);
     return true;
   }
-  if (input == "/permissions" || input.rfind("/permissions ", 0) == 0) {
+  if (input == "/permissions" || input.rfind("/permissions ", 0) == 0 || input.rfind("/mcp revoke ", 0) == 0) {
     for (const std::string& line : permissions_command(agent_->config().cwd, input)) term_.out(line + "\n");
     return true;
   }
@@ -507,7 +507,11 @@ bool Repl::session_command(const std::string& input) {
          if (r.agent_->compact()) r.term_.styled(ansi::dim, "conversation compacted into a summary\n");
        }},
       {"/ps", [](Repl& r) { list_processes(r.term_, r.agent_->processes()); }},
-      {"/mcp", [](Repl& r) { print_all(r.term_, r.mcp_.status_lines(), "no MCP servers configured\n"); }},
+      {"/mcp",
+       [](Repl& r) {
+         print_all(r.term_, r.mcp_.status_lines(), "no MCP servers configured\n");
+         for (const std::string& line : trusted_server_lines(r.agent_->config().cwd)) r.term_.out(line + "\n");
+       }},
       {"/plugins", [](Repl& r) { print_plugins(r.term_, r.agent_->config().plugins.get()); }},
       {"/skills", [](Repl& r) { print_skills(r.term_, r.agent_->config().plugins.get()); }},
       {"/usage", [](Repl& r) { print_usage(r.term_, r.agent_->totals(), r.agent_->context_tokens()); }},
