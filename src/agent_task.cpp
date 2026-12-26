@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 
 #include "agent.hpp"
@@ -32,6 +33,13 @@ std::string one_line(const std::string& text, size_t max = 160) {
   return line.size() > max ? clip_text(line, max) + "…" : line;
 }
 
+// A cost as it is shown, such as "0.25 USD".
+std::string money(const Value& cost) {
+  char b[64];
+  std::snprintf(b, sizeof b, "%.2f %s", cost["amount"].as_num(), cost["currency"].as_str().substr(0, 8).c_str());
+  return b;
+}
+
 // What the agent sends, collected on the connection's thread. The task's thread answers its questions.
 struct Inbox {
   std::mutex mu;
@@ -42,30 +50,46 @@ struct Inbox {
 
   void take(const Value& msg) {
     std::lock_guard<std::mutex> lock(mu);
-    if (msg.find("id")) {
-      requests.push_back(msg);
-      return;
-    }
-    if (msg["method"].as_str() != "session/update") return;
-    const Value& u = msg["params"]["update"];
+    if (msg.find("id")) requests.push_back(msg);
+    else if (msg["method"].as_str() == "session/update") update(msg["params"]["update"]);
+  }
+
+ private:
+  // The rest expects mu to be held.
+  void update(const Value& u) {
     const std::string& kind = u["sessionUpdate"].as_str();
     if (kind == "agent_message_chunk") {
       if (u["content"]["type"].as_str() == "text") text += u["content"]["text"].as_str();
-    } else if (kind == "tool_call" || kind == "tool_call_update") {
-      Value& known = calls[u["toolCallId"].as_str()];
-      for (const auto& [k, v] : u.members())
-        if (k != "sessionUpdate" && !v.is_null()) known.set(k, v);
-      if (kind != "tool_call") return;
+    } else if (kind == "tool_call") {
+      remember(u);
       if (!text.empty()) last_text = std::move(text);
       text.clear();
       started.push_back(u["title"].as_str().empty() ? "tool" : u["title"].as_str());
+    } else if (kind == "tool_call_update") {
+      remember(u);
     } else if (kind == "usage_update" && u["cost"].is_object()) {
-      char b[64];
-      std::snprintf(b, sizeof b, "%.2f %s", u["cost"]["amount"].as_num(), u["cost"]["currency"].as_str().substr(0, 8).c_str());
-      cost = b;
+      cost = money(u["cost"]);
     }
   }
+
+  void remember(const Value& u) {
+    Value& known = calls[u["toolCallId"].as_str()];
+    for (const auto& [k, v] : u.members())
+      if (k != "sessionUpdate" && !v.is_null()) known.set(k, v);
+  }
 };
+
+// Answers a permission request with the first of the offered options that is of one of these kinds, taken in this
+// order; "cancelled" if none is.
+void answer_permission(RpcPeer& peer, const Value& request, std::initializer_list<const char*> kinds) {
+  auto reply = [&](Object outcome) {
+    peer.respond(request["id"], Value(Object{{"outcome", Value(std::move(outcome))}}));
+  };
+  for (const char* kind : kinds)
+    for (const Value& option : request["params"]["options"].items())
+      if (option["kind"].as_str() == kind) return reply({{"outcome", "selected"}, {"optionId", option["optionId"]}});
+  reply({{"outcome", "cancelled"}});
+}
 
 class Runner {
  public:
@@ -137,21 +161,21 @@ class Runner {
     return true;
   }
 
+  // Sends the brief and answers the agent until its turn ends, or it ignores being cancelled.
   void prompt() {
+    const Value brief(Object{{"type", "text"}, {"text", task_.brief}});
     const int64_t id = peer_->begin(
-        "session/prompt", Value(Object{{"sessionId", session_},
-                                       {"prompt", Value(Array{Value(Object{{"type", "text"}, {"text", task_.brief}})})}}));
+        "session/prompt", Value(Object{{"sessionId", session_}, {"prompt", Value(Array{brief})}}));
     RpcPeer::Reply r;
-    bool cancelled = false;
-    std::chrono::steady_clock::time_point give_up;
+    std::optional<std::chrono::steady_clock::time_point> give_up;  // set once it has been asked to stop
     while (!peer_->wait(id, 50, r)) {
       serve();
-      if (cancel_.load() && !cancelled) {
-        cancelled = true;
-        give_up = std::chrono::steady_clock::now() + kCancelGrace;
+      const auto now = std::chrono::steady_clock::now();
+      if (cancel_.load() && !give_up) {
+        give_up = now + kCancelGrace;
         peer_->notify("session/cancel", Value(Object{{"sessionId", session_}}));
       }
-      if (cancelled && std::chrono::steady_clock::now() > give_up) {
+      if (give_up && now > *give_up) {
         peer_->forget(id);
         break;
       }
@@ -162,12 +186,22 @@ class Runner {
       out_.report = inbox_->text.empty() ? inbox_->last_text : inbox_->text;
       out_.cost = inbox_->cost;
     }
-    if (r.ok) out_.stop = r.result["stopReason"].as_str().empty() ? "end_turn" : r.result["stopReason"].as_str();
-    else if (!cancelled) out_.stop = "error", describe_failure(explain("the agent stopped", r));
+    finished(r, give_up.has_value());
+  }
+
+  void finished(const RpcPeer::Reply& r, bool cancelled) {
+    if (r.ok) {
+      const std::string& reason = r.result["stopReason"].as_str();
+      out_.stop = reason.empty() ? "end_turn" : reason;
+    } else if (!cancelled) {
+      out_.stop = "error";
+      describe_failure(explain("the agent stopped", r));
+    }
     // Some agents end their turn when an action is declined, and call that cancelled. Nobody cancelled the task.
     if (out_.stop == "cancelled" && !cancel_.load()) out_.stop = declined_ ? "denied" : "error";
   }
 
+  // Shows the tool calls that started and answers the requests that came in.
   void serve() {
     for (;;) {
       std::vector<std::string> started;
@@ -189,44 +223,56 @@ class Runner {
   }
 
   void permission(const Value& request, Value call) {
-    const Value& params = request["params"];
+    // The request may know more about the call than the updates did.
     if (!call.is_object()) call = Value(Object{});
-    for (const auto& [k, v] : params["toolCall"].members())
+    for (const auto& [k, v] : request["params"]["toolCall"].members())
       if (!v.is_null()) call.set(k, v);
-    auto answer = [&](std::initializer_list<const char*> kinds) {
-      for (const char* kind : kinds)
-        for (const Value& option : params["options"].items())
-          if (option["kind"].as_str() == kind) {
-            peer_->respond(request["id"], Value(Object{{"outcome", Value(Object{{"outcome", "selected"}, {"optionId", option["optionId"]}})}}));
-            return;
-          }
-      peer_->respond(request["id"], Value(Object{{"outcome", Value(Object{{"outcome", "cancelled"}})}}));
-    };
-    if (cancel_.load()) return answer({});
+    switch (decide(call)) {
+      case Verdict::Cancel: return answer_permission(*peer_, request, {});
+      case Verdict::Reject: return answer_permission(*peer_, request, {"reject_once", "reject_always"});
+      case Verdict::Once: return answer_permission(*peer_, request, {"allow_once"});
+      case Verdict::Allow: return answer_permission(*peer_, request, {"allow_once", "allow_always"});
+      case Verdict::Always: return answer_permission(*peer_, request, {"allow_always", "allow_once"});
+    }
+  }
+
+  // Once: only this time. Allow and Always: whichever is offered, preferring the one or the other.
+  enum class Verdict { Cancel, Reject, Once, Allow, Always };
+
+  // Hooks first, then what the approval mode lets through, then the user.
+  Verdict decide(const Value& call) {
+    if (cancel_.load()) return Verdict::Cancel;
     const std::string command = agent_command(call);
     std::string ask;
-    if (!command.empty())
-      if (const std::string no = check("bash", Value(Object{{"command", command}}), copy_.cwd(), ask); !no.empty()) {
-        if (cancel_.load()) return answer({});
-        declined_ = true;
-        note("Not allowed: " + one_line(command) + ", because " + no);
-        return answer({"reject_once", "reject_always"});
+    if (!command.empty()) {
+      const std::string no = check("bash", Value(Object{{"command", command}}), copy_.cwd(), ask);
+      if (!no.empty()) {
+        if (cancel_.load()) return Verdict::Cancel;
+        return reject("Not allowed: " + one_line(command) + ", because " + no);
       }
-    if (ask.empty() && agent_may(call, copy_.root(), copy_.cwd(), task_.approvals)) return answer({"allow_once", "allow_always"});
-    const std::string name = command.empty() ? "agent action" : "bash";
-    Value input = command.empty() ? Value(Object{{"action", one_line(call["title"].as_str(), 400)}}) : Value(Object{{"command", command}});
+    }
+    if (ask.empty() && agent_may(call, copy_.root(), copy_.cwd(), task_.approvals)) return Verdict::Allow;
+
+    const std::string& title = call["title"].as_str();
+    Value input = command.empty() ? Value(Object{{"action", one_line(title, 400)}})
+                                  : Value(Object{{"command", command}});
     if (command.empty() && call["rawInput"].is_object()) input.set("input", call["rawInput"]);
     std::string said;
-    const Frontend::Approval a = fe_.approve("", name, input, "in its private copy of the project" + (ask.empty() ? "" : "\n" + ask), said);
-    if (a != Frontend::Approval::Deny) {
-      if (!ask.empty()) return answer({"allow_once"});  // a hook that asks does so each time
-      if (a == Frontend::Approval::AllowAlways) return answer({"allow_always", "allow_once"});
-      return answer({"allow_once", "allow_always"});
+    const Frontend::Approval a = fe_.approve("", command.empty() ? "agent action" : "bash", input,
+                                             "in its private copy of the project" + (ask.empty() ? "" : "\n" + ask), said);
+    if (a == Frontend::Approval::Deny) {
+      // ACP has no way to tell the agent why, but the orchestrator can act on it.
+      return reject("The user declined: " + one_line(command.empty() ? title : command) +
+                    (said.empty() ? "" : " — \"" + said + "\""));
     }
+    if (!ask.empty()) return Verdict::Once;  // a hook that asks does so each time
+    return a == Frontend::Approval::AllowAlways ? Verdict::Always : Verdict::Allow;
+  }
+
+  Verdict reject(const std::string& why) {
     declined_ = true;
-    // ACP has no way to tell the agent why, but the orchestrator can act on it.
-    note("The user declined: " + one_line(command.empty() ? call["title"].as_str() : command) + (said.empty() ? "" : " — \"" + said + "\""));
-    answer({"reject_once", "reject_always"});
+    note(why);
+    return Verdict::Reject;
   }
 
   // Why plugins' hooks don't let this happen, or "". `ask`: why the user must be asked.
@@ -303,10 +349,54 @@ bool in_copy(const std::string& path, const std::string& copy, const std::string
   std::error_code ec;
   const fs::path p = fs::path(path).is_absolute() ? fs::path(path) : fs::path(cwd) / path;
   const std::string real = fs::weakly_canonical(p.lexically_normal(), ec).string();
-  if (ec || real.size() <= copy.size() || real.compare(0, copy.size(), copy) != 0 || real[copy.size()] != '/') return false;
+  if (ec || real.size() <= copy.size() || !real.starts_with(copy) || real[copy.size()] != '/') return false;
   // The copy's git settings can make later git commands run programs.
-  for (const fs::path& part : fs::path(real.substr(copy.size() + 1)))
-    if (part == ".git") return false;
+  const fs::path inside(real.substr(copy.size() + 1));
+  return std::none_of(inside.begin(), inside.end(), [](const fs::path& part) { return part == ".git"; });
+}
+
+// Every path a call says it touches: its locations, the files of its diffs and the usual input fields.
+std::vector<std::string> paths_named(const Value& call) {
+  std::vector<std::string> paths;
+  for (const Value& l : call["locations"].items()) paths.push_back(l["path"].as_str());
+  for (const Value& c : call["content"].items())
+    if (c["type"].as_str() == "diff") paths.push_back(c["path"].as_str());
+  for (const char* key : {"path", "file_path", "filePath"})
+    if (const Value* p = call["rawInput"].find(key)) paths.push_back(p->as_str());
+  return paths;
+}
+
+using Choices = std::vector<std::pair<std::string, std::string>>;  // value, name
+
+// The values a config option can take, those in groups included.
+Choices choices_of(const Value& option) {
+  Choices choices;
+  auto add = [&](const Value& v) { choices.emplace_back(v["value"].as_str(), v["name"].as_str()); };
+  for (const Value& entry : option["options"].items()) {
+    if (const Value* group = entry.find("options"))
+      for (const Value& member : group->items()) add(member);
+    else
+      add(entry);
+  }
+  return choices;
+}
+
+// The choice that `wanted` names: exactly by value or name, or else the only one that contains it. When there is
+// no such one, `several` says whether more than one contained it.
+bool match_choice(const Choices& choices, const std::string& wanted, std::string& value, bool& several) {
+  const std::string w = lowered(wanted);
+  std::vector<std::string> partly;
+  for (const auto& [v, name] : choices) {
+    const std::string low_value = lowered(v), low_name = lowered(name);
+    if (low_value == w || low_name == w) {
+      value = v;
+      return true;
+    }
+    if (low_value.find(w) != std::string::npos || low_name.find(w) != std::string::npos) partly.push_back(v);
+  }
+  several = partly.size() > 1;
+  if (partly.size() != 1) return false;
+  value = partly[0];
   return true;
 }
 
@@ -328,48 +418,38 @@ std::string agent_command(const Value& call) {
 bool agent_may(const Value& call, const std::string& copy, const std::string& cwd, ApprovalMode mode) {
   if (mode == ApprovalMode::Sudo) return true;
   const std::string& kind = call["kind"].as_str();
-  if (kind == "execute" || !agent_command(call).empty()) {
-    const std::string command = agent_command(call);
-    const std::string dir = call["rawInput"]["cwd"].as_str();
+  const std::string command = agent_command(call);
+  if (kind == "execute" || !command.empty()) {
+    const std::string& dir = call["rawInput"]["cwd"].as_str();
     std::error_code ec;
     if (!dir.empty() && fs::weakly_canonical(dir, ec).string() != cwd) return false;
     return !command.empty() && can_auto_run(command, cwd, "", auto_policy(mode));
   }
-  if (kind != "edit" && kind != "delete" && kind != "move" && kind != "read" && kind != "search") return false;
-  std::vector<std::string> paths;
-  for (const Value& l : call["locations"].items()) paths.push_back(l["path"].as_str());
-  for (const Value& c : call["content"].items())
-    if (c["type"].as_str() == "diff") paths.push_back(c["path"].as_str());
-  for (const char* key : {"path", "file_path", "filePath"})
-    if (const Value* p = call["rawInput"].find(key)) paths.push_back(p->as_str());
-  return !paths.empty() && std::all_of(paths.begin(), paths.end(), [&](const std::string& p) { return in_copy(p, copy, cwd); });
+  static const std::set<std::string> file_kinds = {"edit", "delete", "move", "read", "search"};
+  if (!file_kinds.count(kind)) return false;
+  const std::vector<std::string> paths = paths_named(call);
+  return !paths.empty() &&
+         std::all_of(paths.begin(), paths.end(), [&](const std::string& p) { return in_copy(p, copy, cwd); });
 }
 
 bool agent_option(const Value& options, const std::string& category, const std::string& wanted, std::string& id,
                   std::string& value, std::string& error) {
   const char* what = category == "model" ? "model" : "effort";
-  for (const Value& o : options.items()) {
-    if (o["category"].as_str() != category) continue;
-    std::vector<std::pair<std::string, std::string>> choices;  // value, name
-    for (const Value& v : o["options"].items()) {
-      if (const Value* group = v.find("options"))
-        for (const Value& x : group->items()) choices.emplace_back(x["value"].as_str(), x["name"].as_str());
-      else choices.emplace_back(v["value"].as_str(), v["name"].as_str());
-    }
-    id = o["id"].as_str();
-    const std::string w = lowered(wanted);
-    std::vector<std::string> partly;
-    for (const auto& [v, name] : choices) {
-      if (lowered(v) == w || lowered(name) == w) { value = v; return true; }
-      if (lowered(v).find(w) != std::string::npos || lowered(name).find(w) != std::string::npos) partly.push_back(v);
-    }
-    if (partly.size() == 1) { value = partly[0]; return true; }
-    std::string all;
-    for (const auto& [v, name] : choices) all += (all.empty() ? "" : ", ") + v;
-    error = std::string(partly.empty() ? "has no " : "has more than one ") + what + " like " + visible(wanted) + " (it has: " + visible(all) + ")";
+  const auto& all_options = options.items();
+  const auto option = std::find_if(all_options.begin(), all_options.end(),
+                                   [&](const Value& o) { return o["category"].as_str() == category; });
+  if (option == all_options.end()) {
+    error = std::string("doesn't let its ") + what + " be chosen; leave out \"" + what + "\"";
     return false;
   }
-  error = std::string("doesn't let its ") + what + " be chosen; leave out \"" + what + "\"";
+  id = (*option)["id"].as_str();
+  const Choices choices = choices_of(*option);
+  bool several = false;
+  if (match_choice(choices, wanted, value, several)) return true;
+  std::string all;
+  for (const auto& [v, name] : choices) all += (all.empty() ? "" : ", ") + v;
+  error = std::string(several ? "has more than one " : "has no ") + what + " like " + visible(wanted) +
+          " (it has: " + visible(all) + ")";
   return false;
 }
 

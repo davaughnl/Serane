@@ -22,14 +22,10 @@ constexpr const char* kApp = "serane";
 
 // The first line of `s` that says something, without control characters.
 std::string one_line(const std::string& s, size_t max) {
-  std::string line;
-  for (size_t at = 0; at < s.size() && line.empty();) {
-    const size_t end = std::min(s.find('\n', at), s.size());
-    line = s.substr(at, end - at);
-    if (line.find_first_not_of(" \t\r") == std::string::npos) line.clear();
-    at = end + 1;
-  }
-  line = visible(line);
+  const size_t first = s.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) return "";
+  const size_t begin = s.rfind('\n', first) + 1;  // 0 when there is no line before
+  std::string line = visible(s.substr(begin, s.find('\n', first) - begin));
   std::replace_if(line.begin(), line.end(), [](char c) { return c == '\t' || c == '\r'; }, ' ');
   line.erase(0, std::min(line.size(), line.find_first_not_of(' ')));
   line.erase(line.find_last_not_of(' ') + 1);
@@ -37,12 +33,31 @@ std::string one_line(const std::string& s, size_t max) {
 }
 
 bool has_control(std::string_view s) {
-  for (size_t i = 0; i < s.size(); ++i) {
-    const auto c = static_cast<unsigned char>(s[i]);
+  unsigned char before = 0;
+  for (const char ch : s) {
+    const auto c = static_cast<unsigned char>(ch);
     if (c < 0x20 || c == 0x7f) return true;
-    if (c == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) < 0xA0) return true;  // U+0080 to U+009F
+    if (before == 0xC2 && c < 0xA0) return true;  // U+0080 to U+009F
+    before = c;
   }
   return false;
+}
+
+// ":key=<base64>" for text that has something to say, else nothing.
+std::string text_field(const char* key, const std::string& text, size_t max) {
+  const std::string line = one_line(text, max);
+  return line.empty() ? "" : std::string(":") + key + "=" + base64(line);
+}
+
+// The arguments as the protocol lists them, or "" if one can't be sent.
+std::string encoded_argv(const std::vector<std::string>& argv) {
+  std::string out;
+  for (const std::string& arg : argv) {
+    if (has_control(arg)) return "";
+    if (&arg != &argv.front()) out += ",";
+    out += base64(arg);
+  }
+  return out;
 }
 
 constexpr const char* kStates[] = {"idle", "working", "done", "blocked", "error"};  // as ProgramStatus::State
@@ -95,16 +110,17 @@ std::string take_resume_token() {
 }
 
 std::unique_ptr<TerminalHost> make_terminal_host(const EnvLookup& env, std::string token, TerminalWriter write) {
-  auto value = [&](const char* name) {
+  const auto value = [&](const char* name) {
     const char* v = env(name);
     return std::string(v ? v : "");
   };
+  const auto set = [&](const char* name) { return !value(name).empty(); };
   const std::string choice = value("SERANE_STATUS");
   // Inside tmux or screen the variables are those of the terminal around it, which isn't the one reading this.
-  const bool inside = !value("TMUX").empty() || !value("STY").empty();
-  const bool rex = !inside && (value("TERM_PROGRAM") == "rex" || !value("REX_BLOCK").empty());
+  const bool inside = set("TMUX") || set("STY");
   if (inside || choice == "off") token.clear();
-  const bool status = choice == "on" || (choice != "off" && rex);
+  bool status = choice == "on";
+  if (!status && choice != "off") status = !inside && (value("TERM_PROGRAM") == "rex" || set("REX_BLOCK"));
   if (!status && token.empty()) return std::make_unique<TerminalHost>();
   return std::make_unique<OscHost>(status, std::move(token), std::move(write));
 }
@@ -118,12 +134,14 @@ std::string program_to_resume(const std::string& argv0, const std::string& cwd) 
 }
 
 std::string status_sequence(const ProgramStatus& s) {
-  std::string out = "\x1b]7501;state=" + std::string(kStates[static_cast<int>(s.state)]);
+  std::string out = "\x1b]7501;state=";
+  out += kStates[static_cast<int>(s.state)];
   if (!s.id.empty()) out += ":id=" + s.id;
-  if (s.state == ProgramStatus::State::Blocked && s.kind != ProgramStatus::Kind::None) out += ":kind=" + std::string(kKinds[static_cast<int>(s.kind)]);
-  out += ":app=" + std::string(kApp);
-  if (const std::string title = one_line(s.title, kMaxTitle); !title.empty()) out += ":title=" + base64(title);
-  if (const std::string message = one_line(s.message, kMaxMessage); !message.empty()) out += ":msg=" + base64(message);
+  if (s.state == ProgramStatus::State::Blocked && s.kind != ProgramStatus::Kind::None)
+    out += std::string(":kind=") + kKinds[static_cast<int>(s.kind)];
+  out += std::string(":app=") + kApp;
+  out += text_field("title", s.title, kMaxTitle);
+  out += text_field("msg", s.message, kMaxMessage);
   return out + "\x1b\\";
 }
 
@@ -132,15 +150,13 @@ std::string clear_status_sequence(const std::string& id) {
 }
 
 std::string resume_sequence(const ResumeCommand& command, long pid, int64_t time, const std::string& token) {
-  if (command.empty() || command.argv.size() > kMaxArgs || command.argv[0].empty() || has_control(command.cwd)) return "";
-  std::string argv;
-  for (const std::string& arg : command.argv) {
-    if (has_control(arg)) return "";
-    argv += (argv.empty() ? "" : ",") + base64(arg);
-  }
+  const bool sendable = !command.empty() && command.argv.size() <= kMaxArgs && !command.argv[0].empty();
+  if (!sendable || has_control(command.cwd)) return "";
+  const std::string argv = encoded_argv(command.argv);
+  if (argv.empty()) return "";
   std::string body = owner(pid, time) + ":argv=" + argv;
   if (!command.cwd.empty()) body += ":cwd=" + base64(command.cwd);
-  const std::string out = sealed(body, token);
+  std::string out = sealed(body, token);
   return out.size() <= kMaxResume ? out : "";
 }
 

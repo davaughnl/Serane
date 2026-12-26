@@ -14,13 +14,18 @@ namespace {
 
 std::string defaults_file() { return expand_home("~/.serane/defaults.json"); }
 
+// The saved choices; an empty object if none were saved yet.
 bool load(json::Value& root, std::string& error) {
   const std::string file = defaults_file();
   std::error_code ec;
-  if (!std::filesystem::exists(file, ec)) {
-    if (ec) error = ec.message();
-    else root = json::Object{};
-    return !ec;
+  const bool exists = std::filesystem::exists(file, ec);
+  if (ec) {
+    error = ec.message();
+    return false;
+  }
+  if (!exists) {
+    root = json::Object{};
+    return true;
   }
   std::string data;
   if (!read_all(file, data, error)) return false;
@@ -29,7 +34,13 @@ bool load(json::Value& root, std::string& error) {
   return false;
 }
 
-bool save(const json::Value& root, std::string& error) { return write_all(defaults_file(), root.dump() + "\n", error); }
+// Loads, lets `change` edit, and writes the file back if it says there was a change.
+template <class Change>
+bool update_file(std::string& error, Change change) {
+  json::Value root;
+  if (!load(root, error)) return false;
+  return !change(root) || write_all(defaults_file(), root.dump() + "\n", error);
+}
 
 }  // namespace
 
@@ -51,21 +62,21 @@ std::string default_provider() {
 }
 
 bool save_default_provider(const std::string& provider, std::string& error) {
-  json::Value root;
-  if (!load(root, error)) return false;
-  if (root["provider"].as_str() == provider) return true;
-  root.set("provider", provider);
-  return save(root, error);
+  return update_file(error, [&](json::Value& root) {
+    if (root["provider"].as_str() == provider) return false;
+    root.set("provider", provider);
+    return true;
+  });
 }
 
 bool save_default(const std::string& provider, const std::string& key, const std::string& value, std::string& error) {
-  json::Value root;
-  if (!load(root, error)) return false;
-  json::Value entry = root[provider];
-  if (!entry.is_object()) entry = json::Object{};
-  entry.set(key, value);
-  root.set(provider, std::move(entry));
-  return save(root, error);
+  return update_file(error, [&](json::Value& root) {
+    json::Value entry = root[provider];
+    if (!entry.is_object()) entry = json::Object{};
+    entry.set(key, value);
+    root.set(provider, std::move(entry));
+    return true;
+  });
 }
 
 }  // namespace ax

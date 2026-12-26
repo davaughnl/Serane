@@ -124,6 +124,10 @@ foreach(spec core:ax provider_protocols:provider_protocol compaction feedback ev
   endif()
   add_executable(${target} tests/test_${name}.cpp)
   target_link_libraries(${target} PRIVATE axcore)
+  # axcore is LTO bitcode; Apple's linker can fail on typeinfo references from a non-LTO object ("ADRP out of range").
+  if(APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
+  endif()
   add_test(NAME ${name} COMMAND ${target})
 endforeach()
 

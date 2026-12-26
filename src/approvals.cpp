@@ -8,7 +8,6 @@
 #include "tools.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
@@ -91,15 +90,13 @@ bool script_file(const std::string& word, std::initializer_list<const char*> ext
 
 }  // namespace
 
-bool dev_command(const std::vector<std::string>& w) {
-  if (w.empty() || w[0].empty()) return false;
-  const std::string& prog = w[0];
-  // A program in the workspace, such as ./build/tests. Never one found through PATH by a path.
-  if (prog.starts_with("./")) return prog.size() > 2 && prog.find("/../") == std::string::npos;
-  if (prog.find('/') != std::string::npos) return false;
+namespace {
 
-  // Subcommands that build, check or run the workspace. Not install, publish or anything
-  // that downloads, since those reach outside it.
+using Words = std::vector<std::string>;
+
+// Subcommands that build, check or run the workspace. Not install, publish or anything that downloads, since those
+// reach outside it.
+bool builds(const Words& w) {
   static const std::map<std::string, std::set<std::string>> tools = {
       {"cargo", {"build", "b", "check", "c", "test", "t", "clippy", "fmt", "run", "r", "bench", "doc", "tree", "metadata"}},
       {"go", {"build", "test", "vet", "run", "fmt", "list"}},
@@ -114,27 +111,49 @@ bool dev_command(const std::vector<std::string>& w) {
       {"gradle", {"build", "test", "check", "assemble"}},
       {"mvn", {"compile", "test", "verify", "package"}},
   };
-  if (auto it = tools.find(prog); it != tools.end()) {
-    const std::string* sub = subcommand(w);
-    return sub && it->second.count(*sub) > 0;
-  }
+  const auto tool = tools.find(w[0]);
+  if (tool == tools.end()) return false;
+  const std::string* sub = subcommand(w);
+  return sub && tool->second.count(*sub) > 0;
+}
 
-  static const std::set<std::string> builders = {"make", "gmake", "ninja", "ctest", "pytest", "py.test", "tsc",
-                                                 "cc", "c++", "gcc", "g++", "clang", "clang++", "rustc", "javac"};
-  if (builders.count(prog)) return true;
-  if (prog == "cmake") return !has_word(w, {"-E", "-P", "--install"});  // -E and -P run anything; --install writes out
-  if (prog == "mkdir" || prog == "touch") {
-    for (size_t i = 1; i < w.size(); ++i)
-      if (!w[i].empty() && w[i][0] == '-' && !(prog == "mkdir" && w[i] == "-p")) return false;
-    return w.size() > 1;
-  }
-  if (prog == "python" || prog == "python3") {
-    static const std::set<std::string> modules = {"pytest", "unittest", "py_compile", "compileall", "mypy"};
-    if (w.size() > 2 && w[1] == "-m") return modules.count(w[2]) > 0;
-    return w.size() > 1 && script_file(w[1], {".py"});  // not -c: that's code, not the workspace's
-  }
-  if (prog == "node") return w.size() > 1 && (w[1] == "--test" || script_file(w[1], {".js", ".mjs", ".cjs"}));
-  return false;
+// Making empty folders and files: no options, except mkdir -p.
+bool makes_entries(const Words& w) {
+  return w.size() > 1 && std::all_of(w.begin() + 1, w.end(), [&](const std::string& a) {
+    return a.empty() || a[0] != '-' || (w[0] == "mkdir" && a == "-p");
+  });
+}
+
+bool runs_python(const Words& w) {
+  static const std::set<std::string> modules = {"pytest", "unittest", "py_compile", "compileall", "mypy"};
+  if (w.size() > 2 && w[1] == "-m") return modules.count(w[2]) > 0;
+  return w.size() > 1 && script_file(w[1], {".py"});  // not -c: that's code, not the workspace's
+}
+
+bool runs_node(const Words& w) { return w.size() > 1 && (w[1] == "--test" || script_file(w[1], {".js", ".mjs", ".cjs"})); }
+
+// -E and -P run anything, and --install writes outside.
+bool runs_cmake(const Words& w) { return !has_word(w, {"-E", "-P", "--install"}); }
+
+bool always(const Words&) { return true; }
+
+}  // namespace
+
+bool dev_command(const std::vector<std::string>& w) {
+  if (w.empty() || w[0].empty()) return false;
+  const std::string& prog = w[0];
+  // A program in the workspace, such as ./build/tests. Never one found through PATH by a path.
+  if (prog.starts_with("./")) return prog.size() > 2 && prog.find("/../") == std::string::npos;
+  if (prog.find('/') != std::string::npos) return false;
+
+  static const std::map<std::string, bool (*)(const Words&)> programs = {
+      {"make", always}, {"gmake", always}, {"ninja", always}, {"ctest", always}, {"pytest", always}, {"py.test", always},
+      {"tsc", always}, {"cc", always}, {"c++", always}, {"gcc", always}, {"g++", always}, {"clang", always},
+      {"clang++", always}, {"rustc", always}, {"javac", always}, {"cmake", runs_cmake}, {"mkdir", makes_entries},
+      {"touch", makes_entries}, {"python", runs_python}, {"python3", runs_python}, {"node", runs_node},
+  };
+  const auto found = programs.find(prog);
+  return found != programs.end() ? found->second(w) : builds(w);
 }
 
 namespace {
@@ -171,9 +190,8 @@ std::string gx_tool(const std::string& name, const Value& input) {
   }
   if (!found || !found->is_string()) return "";
   const std::string& tool = found->as_str();
-  for (const char c : tool)
-    if (!std::islower(static_cast<unsigned char>(c)) && !std::isdigit(static_cast<unsigned char>(c)) && c != '_') return "";
-  return tool.size() > 64 ? "" : tool;
+  const bool plain = tool.size() <= 64 && tool.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos;
+  return plain ? tool : "";
 }
 
 bool gx_tool_only_reads(const std::string& name, const Value& input) {
@@ -218,80 +236,102 @@ bool tool_needs_approval(const std::string& name, const Value& input, const std:
   return !path.empty() && sensitive_path(path, cwd, true, log_dir, true, policy.outside);
 }
 
-std::string always_key(const std::string& name, const json::Value& input, const std::string& cwd) {
-  if (is_file_write_tool(name)) return ordinary_writes(name, input, cwd) ? name : "";
-  if (name == "read_file") return "read_file=" + input["path"].as_str();  // it only asks for sensitive paths
-  if (name == "browser" || name == "computer") return "";  // never remember permission across UI states
-  if (name == "process" || (name == "bash" && wants_terminal(input))) return "";  // typing is never remembered
-  if (is_gx_wrapper(name)) {
-    const std::string tool = gx_tool(name, input);
-    if (tool.empty() || tool == "terminal_write") return "";  // typing is never remembered
-    if (browser_control(tool)) return name + ":browser";
-    if (tool.starts_with("browser_") || tool.starts_with("desktop_") || tool == "terminal_read") return name + ":" + tool;
-    return name + "=" + input.dump();  // terminal_run, run_app and the like run commands
+namespace {
+
+// What "always" would remember for a call, and how that is put to the user. No key: it can't be remembered.
+struct Remembered {
+  std::string key, label;
+};
+
+Remembered remembered_gx(const std::string& name, const Value& input) {
+  const std::string tool = gx_tool(name, input);
+  if (tool.empty() || tool == "terminal_write") return {};  // typing is never remembered
+  if (browser_control(tool)) return {name + ":browser", "opening pages, clicking and typing in the gx browser"};
+  if (tool.starts_with("browser_") || tool.starts_with("desktop_") || tool == "terminal_read")
+    return {name + ":" + tool, "all " + tool + " calls"};
+  return {name + "=" + input.dump(), "this exact " + tool + " call"};  // terminal_run, run_app and the like run commands
+}
+
+Remembered remembered(const std::string& name, const Value& input, const std::string& cwd) {
+  if (is_file_write_tool(name)) {
+    if (!ordinary_writes(name, input, cwd)) return {};
+    return {name, name + " on ordinary files in this folder"};
   }
-  if (name != "bash") return name;
-  return bash_always_key(input["command"].as_str());
+  if (name == "read_file") return {"read_file=" + input["path"].as_str(), "reading this file"};  // only sensitive paths ask
+  if (name == "browser" || name == "computer") return {};  // never remember permission across UI states
+  if (name == "process" || (name == "bash" && wants_terminal(input))) return {};  // typing is never remembered
+  if (is_gx_wrapper(name)) return remembered_gx(name, input);
+  if (name != "bash") return {name, "all " + name + " calls"};
+  const std::string key = bash_always_key(input["command"].as_str());
+  if (key.empty()) return {};
+  return {key, key.starts_with("bash:") ? "`" + key.substr(5) + " …` commands" : "this exact command"};
+}
+
+}  // namespace
+
+std::string always_key(const std::string& name, const json::Value& input, const std::string& cwd) {
+  return remembered(name, input, cwd).key;
 }
 
 std::string always_label(const std::string& name, const json::Value& input, const std::string& cwd) {
-  std::string key = always_key(name, input, cwd);
-  if (key.empty()) return "";
-  if (name == "read_file") return "reading this file";
-  if (is_file_write_tool(name)) return name + " on ordinary files in this folder";
-  if (is_gx_wrapper(name)) {
-    const std::string tool = gx_tool(name, input);
-    if (browser_control(tool)) return "opening pages, clicking and typing in the gx browser";
-    return key.starts_with(name + "=") ? "this exact " + tool + " call" : "all " + tool + " calls";
-  }
-  if (name != "bash") return "all " + name + " calls";
-  return key.starts_with("bash:") ? "`" + key.substr(5) + " …` commands" : "this exact command";
+  return remembered(name, input, cwd).label;
 }
 
 bool always_covers(const std::string& key, const std::string& name, const json::Value& input, const std::string& cwd) {
   return !key.empty() && key == always_key(name, input, cwd);
 }
 
-std::vector<DiffLine> approval_details(const std::string& name, const Value& input, const std::string& cwd) {
+namespace {
+
+std::vector<DiffLine> command_details(const Value& input) {
   std::vector<DiffLine> out;
-  if (name == "bash") {
-    const std::string& cmd = input["command"].as_str();
-    add_lines(out, cmd, "$ ", cmd.size() + 1);
-    if (wants_terminal(input)) out.push_back({'~', "(runs in a terminal; anything typed into it is approved separately)"});
-    if (const std::string why = dangerous_reason(cmd); !why.empty())
-      out.push_back({'~', "(asks every time: it " + why + ")"});
-    return out;
-  }
-  if (name == "process" && input["input"].is_string()) {
-    const std::string& text = input["input"].as_str();
-    add_lines(out, text, "> ", text.size());
-    if (!text.empty() && text.back() != '\n' && text.back() != '\r') out.push_back({'~', "(without pressing Enter)"});
-    return out;
-  }
-  if (name == "apply_patch") return patch_details(input, cwd);
-  const std::string path = tool_path(ToolContext{cwd, nullptr}, name, input);
-  if (name != "read_file" && name != "write_file" && name != "edit_file") {
-    out.push_back({' ', input.dump()});
-    return out;
-  }
+  const std::string& command = input["command"].as_str();
+  add_lines(out, command, "$ ", command.size() + 1);
+  if (wants_terminal(input)) out.push_back({'~', "(runs in a terminal; anything typed into it is approved separately)"});
+  if (const std::string why = dangerous_reason(command); !why.empty()) out.push_back({'~', "(asks every time: it " + why + ")"});
+  return out;
+}
+
+std::vector<DiffLine> typed_details(const std::string& text) {
+  std::vector<DiffLine> out;
+  add_lines(out, text, "> ", text.size());
+  if (!text.empty() && text.back() != '\n' && text.back() != '\r') out.push_back({'~', "(without pressing Enter)"});
+  return out;
+}
+
+// The file a file tool names, and for one that writes, what would change.
+std::vector<DiffLine> file_details(const std::string& name, const Value& input, const std::string& path) {
   // Show where a symlink really leads.
   std::error_code ec;
   const std::string real = fs::weakly_canonical(path, ec).string();
-  out.push_back({'~', path + (ec || real == path ? "" : " -> " + real)});
+  std::vector<DiffLine> out = {{'~', path + (ec || real == path ? "" : " -> " + real)}};
   if (name == "read_file") return out;
 
-  std::vector<DiffLine> diff;
+  std::string before, after;
   if (name == "edit_file") {
     if (input["replace_all"].as_bool(false)) out.push_back({'~', "(replaces every occurrence)"});
-    diff = line_diff(input["old_string"].as_str(), input["new_string"].as_str());
+    before = input["old_string"].as_str();
+    after = input["new_string"].as_str();
   } else {
-    std::string old;
-    const bool have_old = current_text(path, old);
-    if (!have_old) out.push_back({'~', fs::exists(path, ec) ? "(replaces a file that can't be shown)" : "(new file)"});
-    diff = line_diff(old, input["content"].as_str());
+    if (!current_text(path, before)) {
+      before.clear();
+      out.push_back({'~', fs::exists(path, ec) ? "(replaces a file that can't be shown)" : "(new file)"});
+    }
+    after = input["content"].as_str();
   }
+  const std::vector<DiffLine> diff = line_diff(before, after);
   out.insert(out.end(), diff.begin(), diff.end());
   return out;
+}
+
+}  // namespace
+
+std::vector<DiffLine> approval_details(const std::string& name, const Value& input, const std::string& cwd) {
+  if (name == "bash") return command_details(input);
+  if (name == "process" && input["input"].is_string()) return typed_details(input["input"].as_str());
+  if (name == "apply_patch") return patch_details(input, cwd);
+  if (name != "read_file" && name != "write_file" && name != "edit_file") return {{' ', input.dump()}};
+  return file_details(name, input, tool_path(ToolContext{cwd, nullptr}, name, input));
 }
 
 }  // namespace ax

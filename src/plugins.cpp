@@ -40,8 +40,11 @@ std::vector<fs::path> listing(const fs::path& dir) {
   return out;
 }
 
+constexpr const char* kNameRule = "its name can have letters, digits, - and _";
+
 bool word_name(const std::string& s) {
-  return !s.empty() && s.size() <= 64 && s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == s.npos;
+  const auto allowed = [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'; };
+  return !s.empty() && s.size() <= 64 && std::all_of(s.begin(), s.end(), allowed);
 }
 
 struct Source {
@@ -49,23 +52,29 @@ struct Source {
   const std::string& cwd;
   std::vector<std::string>& warnings;  // what is left out
   std::string& error;                  // why the plugin can't be used at all
+
+  void warn(const Plugin& p, const std::string& what) const { warnings.push_back("plugin " + p.name + ": " + what); }
 };
+
+// A stdio server's files can be named relative to the plugin's folder.
+void run_from_plugin(McpServerConfig& s, const fs::path& home, const std::string& project) {
+  const auto in_home = [&home](const std::string& path) { return (home / path).lexically_normal().string(); };
+  s.cwd = in_home(s.cwd);
+  const bool relative_program = s.command.find('/') != std::string::npos && s.command.front() != '/' && s.command.front() != '~';
+  if (relative_program) s.command = in_home(s.command);
+  s.env.emplace_back("SERANE_PROJECT_DIR", project);
+}
 
 void load_servers(const Source& from, Plugin& p) {
   const Value* servers = from.manifest.find("mcpServers");
   if (!servers) return;
   std::string error;
   p.servers = parse_mcp_config(Value(Object{{"mcpServers", *servers}}).dump(), p.dir + "/plugin.json", error);
-  if (!error.empty()) from.warnings.push_back("plugin " + p.name + ": " + error);
+  if (!error.empty()) from.warn(p, error);
   for (McpServerConfig& s : p.servers) {
     if (s.name != p.name) s.name = p.name + "-" + s.name;
     s.plugin = true;
-    if (s.type != "stdio") continue;
-    // Its files can be named relative to the plugin's folder.
-    s.cwd = (fs::path(p.dir) / s.cwd).lexically_normal().string();
-    if (s.command.find('/') != s.command.npos && s.command[0] != '/' && s.command[0] != '~')
-      s.command = (fs::path(p.dir) / s.command).lexically_normal().string();
-    s.env.emplace_back("SERANE_PROJECT_DIR", from.cwd);
+    if (s.type == "stdio") run_from_plugin(s, p.dir, from.cwd);
   }
 }
 
@@ -75,49 +84,61 @@ void load_skills(const Source& from, Plugin& p) {
     if (path.empty()) continue;
     std::string text, error;
     if (!read_all(path, text, error)) {
-      from.warnings.push_back("plugin " + p.name + ": " + error);
+      from.warn(p, error);
       continue;
     }
     const FrontMatter head = parse_front_matter(text);
-    Skill s{head.get("name"), head.get("description"), path};
-    if (s.name.empty()) s.name = dir.filename().string();
-    if (!word_name(s.name) || s.description.empty())
-      from.warnings.push_back("plugin " + p.name + ": skipped " + path + ": it needs a description, and a name of letters, digits, - and _");
-    else p.skills.push_back(std::move(s));
+    Skill skill{head.get("name"), head.get("description"), path};
+    if (skill.name.empty()) skill.name = dir.filename().string();
+    if (word_name(skill.name) && !skill.description.empty()) p.skills.push_back(std::move(skill));
+    else from.warn(p, "skipped " + path + ": it needs a description, and a name of letters, digits, - and _");
   }
+}
+
+// One commands/*.md file. Returns why it is left out, or "".
+std::string add_markdown_command(const fs::path& file, Plugin& p) {
+  const std::string path = own_file(file, p), name = file.stem().string();
+  if (path.empty() || !word_name(name)) return "skipped " + file.string() + ": " + kNameRule;
+  std::string text, error;
+  if (!read_all(path, text, error)) return error;
+  FrontMatter head = parse_front_matter(text);
+  if (head.body.find_first_not_of(" \t\r\n") == std::string::npos) return "skipped " + path + ": it is empty";
+  p.commands.push_back({"/" + name, head.get("description"), std::move(head.body), "", "", ""});
+  return "";
 }
 
 void load_commands(const Source& from, Plugin& p) {
   for (const fs::path& file : listing(fs::path(p.dir) / "commands")) {
     if (file.extension() != ".md") continue;
-    const std::string path = own_file(file, p), name = file.stem().string();
-    std::string text, error;
-    if (path.empty() || !word_name(name)) error = "skipped " + file.string() + ": its name can have letters, digits, - and _";
-    else if (read_all(path, text, error)) {
-      FrontMatter head = parse_front_matter(text);
-      if (head.body.find_first_not_of(" \t\r\n") == std::string::npos) error = "skipped " + path + ": it is empty";
-      else p.commands.push_back({"/" + name, head.get("description"), std::move(head.body), "", "", ""});
-    }
-    if (!error.empty()) from.warnings.push_back("plugin " + p.name + ": " + error);
+    if (const std::string problem = add_markdown_command(file, p); !problem.empty()) from.warn(p, problem);
   }
+}
+
+// The stdio server `wanted` names, by its own name or without the plugin's; with no name, the only server.
+const McpServerConfig* answering_server(const Plugin& p, const std::string& wanted) {
+  const std::string full = wanted == p.name ? wanted : p.name + "-" + wanted;
+  const McpServerConfig* found = nullptr;
+  for (const McpServerConfig& s : p.servers) {
+    const bool meant = wanted.empty() ? p.servers.size() == 1 : s.name == full;
+    if (meant && s.type == "stdio") found = &s;
+  }
+  return found;
 }
 
 // "commands": [{"name", "description", "server"}], which a server answers.
 void load_answered_commands(const Source& from, Plugin& p) {  // after its servers
   const Value* list = from.manifest.find("commands");
   if (!list) return;
-  if (!list->is_array()) from.warnings.push_back("plugin " + p.name + ": \"commands\" must be an array");
+  if (!list->is_array()) from.warn(p, "\"commands\" must be an array");
   for (const Value& v : list->items()) {
-    const std::string &name = v["name"].as_str(), &wanted = v["server"].as_str();
-    const McpServerConfig* server = nullptr;
-    for (const McpServerConfig& s : p.servers)
-      if (s.type == "stdio" && (wanted.empty() ? p.servers.size() == 1 : s.name == (wanted == p.name ? wanted : p.name + "-" + wanted))) server = &s;
-    if (!word_name(name))
-      from.warnings.push_back("plugin " + p.name + ": skipped a command: its name can have letters, digits, - and _");
-    else if (!server)
-      from.warnings.push_back("plugin " + p.name + ": skipped /" + name + ": \"server\" must name one of its MCP servers that has a command");
-    else
+    const std::string& name = v["name"].as_str();
+    if (!word_name(name)) {
+      from.warn(p, std::string("skipped a command: ") + kNameRule);
+    } else if (const McpServerConfig* server = answering_server(p, v["server"].as_str())) {
       p.commands.push_back({"/" + name, v["description"].as_str(), "", name, server->name, server->source});
+    } else {
+      from.warn(p, "skipped /" + name + ": \"server\" must name one of its MCP servers that has a command");
+    }
   }
 }
 
@@ -139,6 +160,137 @@ bool approved(const std::string& line) {
   return false;
 }
 
+void remember_approval(const std::string& line) {
+  std::error_code ec;
+  fs::create_directories(fs::path(approvals_file()).parent_path(), ec);
+  std::ofstream(approvals_file(), std::ios::app) << line << "\n";
+}
+
+// The digest of a plugin folder's contents, built up one file at a time.
+class TreeDigest {
+ public:
+  explicit TreeDigest(const fs::path& root) : root_(root) {}
+
+  // Takes one file or link into the digest. Returns why there can't be a digest, or "".
+  std::string add(const fs::path& file) {
+    const std::string name = file.lexically_relative(root_).string();
+    struct stat st {};
+    if (lstat(file.c_str(), &st) != 0) return "can't read " + name;
+    if (S_ISLNK(st.st_mode)) return add_link(file, name);
+    if (!S_ISREG(st.st_mode)) return name + " is not a regular file";
+    return add_file(file, name, st.st_mode & 0111);
+  }
+
+  std::string hex() { return hex_encode(sum_.finish()); }
+
+ private:
+  // Every part goes with its length, so different files can't add up to the same bytes.
+  void part(const std::string& s) { sum_.update(std::to_string(s.size()) + ":" + s); }
+
+  std::string add_link(const fs::path& file, const std::string& name) {
+    std::error_code ec;
+    const fs::path target = fs::read_symlink(file, ec), real = fs::canonical(file, ec);
+    if (ec || !path_inside(real, root_)) return name + " is a link that leads out of the plugin, or nowhere";
+    part("link"), part(name), part(target.string());
+    return "";
+  }
+
+  std::string add_file(const fs::path& file, const std::string& name, bool program) {
+    std::ifstream in(file, std::ios::binary);
+    Sha256 content;
+    std::string chunk(1 << 16, '\0');
+    while (in && total_ <= kMaxBytes) {
+      in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+      const auto got = static_cast<size_t>(in.gcount());
+      content.update(std::string_view(chunk).substr(0, got));
+      total_ += got;
+    }
+    if (total_ > kMaxBytes) return "it is larger than " + std::to_string(kMaxBytes >> 20) + " MB";
+    if (!in.eof()) return "can't read " + name;
+    part(program ? "program" : "file"), part(name), part(content.finish());
+    return "";
+  }
+
+  const fs::path& root_;
+  Sha256 sum_;
+  uintmax_t total_ = 0;
+};
+
+// Everything in the folder that isn't a folder, in order.
+bool plugin_files(const fs::path& root, std::vector<fs::path>& files, std::error_code& ec, std::string& error) {
+  for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+    if (it->symlink_status(ec).type() != fs::file_type::directory) files.push_back(it->path());
+    if (files.size() > kMaxFiles) {
+      error = "it has more than " + std::to_string(kMaxFiles) + " files";
+      return false;
+    }
+  }
+  std::sort(files.begin(), files.end());
+  return !ec;
+}
+
+// The plugins found so far, taking one folder at a time.
+class Discovery {
+ public:
+  Discovery(const std::string& cwd, const PluginOptions& options, std::vector<std::string>& warnings)
+      : cwd_(cwd), options_(options), warnings_(warnings) {}
+
+  void consider(const fs::path& dir, bool is_project) {
+    const std::string folder = dir.filename().string();
+    std::error_code ec;
+    if (folder[0] == '.' || !fs::is_directory(dir, ec)) return;
+    const auto skip = [&](const std::string& why) { warnings_.push_back("skipped plugin " + folder + ": " + why); };
+    Plugin p;
+    p.project = is_project;
+    std::string error, digest;
+    std::vector<std::string> about;  // said only if the plugin is used
+    if (is_project) digest = plugin_digest(dir.string(), error);  // before reading it, so what is read was approved
+    if (!error.empty() || !read_plugin(dir.string(), cwd_, p, error, about)) return skip(error);
+    if (p.name != folder) return skip("its folder must have its name, " + p.name);
+    if (have(p.name)) {
+      warnings_.push_back("skipped the project's plugin " + p.name + ": you have one with that name");
+      return;
+    }
+    if (is_project && !allowed(p, digest)) return;
+    warnings_.insert(warnings_.end(), about.begin(), about.end());
+    for (PluginCommand& c : p.commands) claim(p, c);
+    found_.push_back(std::move(p));
+  }
+
+  std::vector<Plugin>& found() { return found_; }
+
+ private:
+  bool have(const std::string& name) const {
+    return std::any_of(found_.begin(), found_.end(), [&](const Plugin& other) { return other.name == name; });
+  }
+
+  // Whether the user has approved this project plugin as it is, or does so now.
+  bool allowed(const Plugin& p, const std::string& digest) {
+    const std::string line = approval_line(p, digest);
+    if (approved(line)) return true;
+    if (!options_.approve) {
+      warnings_.push_back("skipped plugin " + p.name + ": it is new or has changed, and you haven't approved it");
+      return false;
+    }
+    if (!options_.approve(p)) return false;
+    remember_approval(line);
+    return true;
+  }
+
+  // Gives a command the plugin's prefix if its name is taken.
+  void claim(const Plugin& p, PluginCommand& c) {
+    const bool taken = (options_.taken && options_.taken(c.name)) || std::count(commands_.begin(), commands_.end(), c.name);
+    if (taken) c.name = "/" + p.name + ":" + c.name.substr(1);
+    commands_.push_back(c.name);
+  }
+
+  const std::string& cwd_;
+  const PluginOptions& options_;
+  std::vector<std::string>& warnings_;
+  std::vector<Plugin> found_;
+  std::vector<std::string> commands_;
+};
+
 }  // namespace
 
 bool valid_plugin_name(const std::string& name) {
@@ -152,49 +304,17 @@ std::string plugin_digest(const std::string& dir, std::string& error) {
   std::error_code ec;
   const fs::path root = fs::canonical(dir, ec);
   std::vector<fs::path> files;
-  if (!ec)
-    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-      if (it->symlink_status(ec).type() != fs::file_type::directory) files.push_back(it->path());
-      if (files.size() > kMaxFiles) {
-        error = "it has more than " + std::to_string(kMaxFiles) + " files";
-        return "";
-      }
-    }
+  if (!ec && !plugin_files(root, files, ec, error) && !ec) return "";  // too many files
   if (ec) {
     error = "can't read " + dir + ": " + ec.message();
     return "";
   }
-  std::sort(files.begin(), files.end());
-  Sha256 sum;
-  uintmax_t total = 0;
-  // Every part goes with its length, so different files can't add up to the same bytes.
-  auto add = [&sum](const std::string& s) { sum.update(std::to_string(s.size()) + ":" + s); };
+  TreeDigest digest(root);
   for (const fs::path& file : files) {
-    const std::string name = file.lexically_relative(root).string();
-    struct stat st {};
-    if (lstat(file.c_str(), &st) != 0) error = "can't read " + name;
-    else if (S_ISLNK(st.st_mode)) {
-      const fs::path target = fs::read_symlink(file, ec), real = fs::canonical(file, ec);
-      if (ec || !path_inside(real, root)) error = name + " is a link that leads out of the plugin, or nowhere";
-      add("link"), add(name), add(target.string());
-    } else if (!S_ISREG(st.st_mode)) {
-      error = name + " is not a regular file";
-    } else {
-      std::ifstream in(file, std::ios::binary);
-      Sha256 content;
-      std::string chunk(1 << 16, '\0');
-      while (in && total <= kMaxBytes) {
-        in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-        content.update(std::string_view(chunk).substr(0, static_cast<size_t>(in.gcount())));
-        total += static_cast<uintmax_t>(in.gcount());
-      }
-      if (total > kMaxBytes) error = "it is larger than " + std::to_string(kMaxBytes >> 20) + " MB";
-      else if (!in.eof()) error = "can't read " + name;
-      add(st.st_mode & 0111 ? "program" : "file"), add(name), add(content.finish());
-    }
+    error = digest.add(file);
     if (!error.empty()) return "";
   }
-  return hex_encode(sum.finish());
+  return digest.hex();
 }
 
 bool read_plugin(const std::string& dir, const std::string& cwd, Plugin& out, std::string& error,
@@ -226,49 +346,14 @@ bool read_plugin(const std::string& dir, const std::string& cwd, Plugin& out, st
 
 std::shared_ptr<const PluginSet> load_plugins(const std::string& cwd, const PluginOptions& options,
                                               std::vector<std::string>& warnings) {
-  std::vector<Plugin> found;
-  std::vector<std::string> commands;
+  Discovery discovery(cwd, options, warnings);
   std::error_code ec;
   const std::string user = user_plugin_dir(), project = cwd + "/.serane/plugins";
   const bool same = fs::equivalent(user, project, ec);
-  for (const auto& [root, is_project] : {std::pair{user, false}, std::pair{project, true}}) {
-    if (is_project && same) continue;
-    for (const fs::path& dir : listing(root)) {
-      const std::string folder = dir.filename().string();
-      if (folder[0] == '.' || !fs::is_directory(dir, ec)) continue;
-      Plugin p;
-      p.project = is_project;
-      std::string error, digest;
-      std::vector<std::string> about;  // said only if the plugin is used
-      if (is_project) digest = plugin_digest(dir.string(), error);  // before reading it, so what is read was approved
-      if (!error.empty() || !read_plugin(dir.string(), cwd, p, error, about)) {
-        warnings.push_back("skipped plugin " + folder + ": " + error);
-        continue;
-      }
-      if (p.name != folder) {
-        warnings.push_back("skipped plugin " + folder + ": its folder must have its name, " + p.name);
-        continue;
-      }
-      if (std::any_of(found.begin(), found.end(), [&](const Plugin& other) { return other.name == p.name; })) {
-        warnings.push_back("skipped the project's plugin " + p.name + ": you have one with that name");
-        continue;
-      }
-      if (is_project)
-        if (const std::string line = approval_line(p, digest); !approved(line)) {
-          if (!options.approve) warnings.push_back("skipped plugin " + p.name + ": it is new or has changed, and you haven't approved it");
-          if (!options.approve || !options.approve(p)) continue;
-          fs::create_directories(fs::path(approvals_file()).parent_path(), ec);
-          std::ofstream(approvals_file(), std::ios::app) << line << "\n";
-        }
-      warnings.insert(warnings.end(), about.begin(), about.end());
-      for (PluginCommand& c : p.commands) {
-        if ((options.taken && options.taken(c.name)) || std::count(commands.begin(), commands.end(), c.name))
-          c.name = "/" + p.name + ":" + c.name.substr(1);
-        commands.push_back(c.name);
-      }
-      found.push_back(std::move(p));
-    }
-  }
+  for (const fs::path& dir : listing(user)) discovery.consider(dir, false);
+  if (!same)
+    for (const fs::path& dir : listing(project)) discovery.consider(dir, true);
+  std::vector<Plugin>& found = discovery.found();
   return found.empty() ? nullptr : std::make_shared<const PluginSet>(std::move(found));
 }
 

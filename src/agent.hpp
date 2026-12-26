@@ -257,6 +257,8 @@ class Agent {
   bool summarized(const StreamAccumulator& acc);  // whether a compaction request worked; warns if not
   // Summarizes everything before the model's latest reply. Returns false if it can't.
   bool compact_earlier();
+  void shorten_turn_start(size_t cut);  // before the first `cut` messages become one summary
+  void amend_unsent();                  // the last message, after a compaction
   void compact_if_needed();  // near the limit
   void fold_old_results();   // when that pays; see fold.hpp
   int fold_requests_ = -1000;  // requests_ at the last fold

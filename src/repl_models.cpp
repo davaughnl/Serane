@@ -1,6 +1,7 @@
 // /model, /login and /logout: one list of every connected provider's models, and connecting providers.
 #include <algorithm>
 #include <charconv>
+#include <optional>
 
 #include "connect.hpp"
 #include "defaults.hpp"
@@ -17,6 +18,29 @@ constexpr auto kListFresh = std::chrono::minutes(5);
 std::string label_of(const std::string& provider) {
   const Provider* p = find_provider(provider);
   return p ? p->label : provider;
+}
+
+// The models of `provider`, or of all if "", with the one in use selected and a last item for more.
+Choices model_choices(const ModelList& list, const std::string& provider, const Config& cfg) {
+  Choices choices{provider.empty() ? "Select model" : "Select one of " + label_of(provider) + "'s models"};
+  choices.search = true;
+  for (size_t i = 0; i < list.models.size(); ++i) {
+    const ListedModel& m = list.models[i];
+    if (!provider.empty() && m.provider != provider) continue;
+    if (m.provider == cfg.provider && m.id == cfg.model)
+      choices.selected = choices.items.size(), choices.current = static_cast<long>(choices.items.size());
+    choices.items.push_back({m.id, label_of(m.provider) + (m.note.empty() ? "" : " · " + m.note), std::to_string(i)});
+  }
+  choices.items.push_back({provider.empty() ? "+ Connect a provider" : "All providers' models", "", "more", 0, true});
+  return choices;
+}
+
+// The number `text` is, if it is nothing but one.
+std::optional<size_t> as_number(const std::string& text) {
+  size_t number = 0;
+  const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), number);
+  if (ec != std::errc() || end != text.data() + text.size()) return std::nullopt;
+  return number;
 }
 }  // namespace
 
@@ -51,19 +75,9 @@ void Repl::choose_model(std::string provider) {
   while (dialog) {
     const ModelList* list = models();
     if (!list) return;
-    const Config& cfg = agent_->config();
-    Choices choices{provider.empty() ? "Select model" : "Select one of " + label_of(provider) + "'s models"};
+    Choices choices = model_choices(*list, provider, agent_->config());
     choices.subtitle = agent_->started() ? "A model of another provider carries on from an account of this conversation."
                                          : "For this conversation and new ones.";
-    choices.search = true;
-    for (size_t i = 0; i < list->models.size(); ++i) {
-      const ListedModel& m = list->models[i];
-      if (!provider.empty() && m.provider != provider) continue;
-      if (m.provider == cfg.provider && m.id == cfg.model)
-        choices.selected = choices.items.size(), choices.current = static_cast<long>(choices.items.size());
-      choices.items.push_back({m.id, label_of(m.provider) + (m.note.empty() ? "" : " · " + m.note), std::to_string(i)});
-    }
-    choices.items.push_back({provider.empty() ? "+ Connect a provider" : "All providers' models", "", "more", 0, true});
     const std::optional<std::string> picked = dialog->pick(std::move(choices));
     if (!picked) return;
     if (*picked != "more") {
@@ -107,64 +121,56 @@ void Repl::replace_agent(const Config& next, const Handoff* handoff) {
     if (!a.keep) agent_->attach(a.label, a.text);  // not an account that is replaced by this one
 }
 
-bool Repl::model_command(const std::string& input) {
-  const size_t space = input.find_first_of(" \t\n");
-  const std::string name = input.substr(0, space);
-  if (name != "/model" && name != "/login" && name != "/logout") return false;
-  std::string arg = trim(space == std::string::npos ? "" : input.substr(space));
-
-  if (name != "/model") {
-    if (!dialog) {
-      warn(name + " needs a terminal. `serane login` signs in to ChatGPT, and other providers take a key such as OPENAI_API_KEY");
-    } else if (name == "/logout") {
-      const std::string gone = disconnect_provider(*dialog, term_, arg);
-      listed_.reset();
-      if (!gone.empty() && gone == agent_->config().provider) warn("this conversation was using it: choose another model with /model");
-    } else if (const std::string provider = connect(arg); !provider.empty()) {
-      choose_model(provider);
-    }
-    return true;
+void Repl::login_command(const std::string& name, const std::string& arg) {
+  if (!dialog) {
+    warn(name + " needs a terminal. `serane login` signs in to ChatGPT, and other providers take a key such as OPENAI_API_KEY");
+  } else if (name == "/logout") {
+    const std::string gone = disconnect_provider(*dialog, term_, arg);
+    listed_.reset();
+    if (!gone.empty() && gone == agent_->config().provider) warn("this conversation was using it: choose another model with /model");
+  } else if (const std::string provider = connect(arg); !provider.empty()) {
+    choose_model(provider);
   }
+}
 
-  if (arg.empty()) {
-    if (dialog) {
-      choose_model();
-      return true;
-    }
-    const ModelList* list = models();
-    if (!list) return true;
-    if (list->models.empty()) term_.out("no models to list; enter an ID with /model <id>\n");
-    const Config& cfg = agent_->config();
-    for (size_t i = 0; i < list->models.size(); ++i) {
-      const ListedModel& m = list->models[i];
-      term_.out(std::to_string(i + 1) + ". " + visible(m.id) + "  " + m.provider + (m.note.empty() ? "" : " · " + visible(m.note)) +
-                (m.provider == cfg.provider && m.id == cfg.model ? "  (current)" : "") + "\n");
-    }
-    term_.out("choose with /model <number, id or provider:id>\n");
-    return true;
-  }
-
-  if (arg.find_first_of(" \t\r\n") != std::string::npos) {
-    warn("use /model followed by one model ID or a number from the list");
-    return true;
-  }
+void Repl::list_models_as_text() {
+  const ModelList* list = models();
+  if (!list) return;
+  if (list->models.empty()) term_.out("no models to list; enter an ID with /model <id>\n");
+  const Config& cfg = agent_->config();
   size_t number = 0;
-  const auto [end, ec] = std::from_chars(arg.data(), arg.data() + arg.size(), number);
-  if (ec == std::errc() && end == arg.data() + arg.size()) {
-    if (!listed_ || number == 0 || number > listed_->models.size()) {
-      warn("that model number isn't in the last /model list");
-      return true;
-    }
-    const ListedModel m = listed_->models[number - 1];
-    switch_model(m.provider, m.id);
-    return true;
+  for (const ListedModel& m : list->models) {
+    const std::string note = m.note.empty() ? "" : " · " + visible(m.note);
+    const bool current = m.provider == cfg.provider && m.id == cfg.model;
+    term_.out(std::to_string(++number) + ". " + visible(m.id) + "  " + m.provider + note + (current ? "  (current)" : "") + "\n");
+  }
+  term_.out("choose with /model <number, id or provider:id>\n");
+}
+
+void Repl::model_by_name(const std::string& arg) {
+  if (arg.find_first_of(" \t\r\n") != std::string::npos) return warn("use /model followed by one model ID or a number from the list");
+  if (const std::optional<size_t> number = as_number(arg)) {
+    if (!listed_ || *number == 0 || *number > listed_->models.size()) return warn("that model number isn't in the last /model list");
+    const ListedModel m = listed_->models[*number - 1];
+    return switch_model(m.provider, m.id);
   }
   // provider:model, but model IDs can have colons too.
   const size_t colon = arg.find(':');
   const Provider* p = colon == std::string::npos ? nullptr : find_provider(arg.substr(0, colon));
-  if (p && colon + 1 < arg.size()) switch_model(p->id, arg.substr(colon + 1));
-  else if (agent_->config().provider.empty()) warn("say which provider too: /model <provider>:<id>");
-  else switch_model(agent_->config().provider, arg);
+  if (p && colon + 1 < arg.size()) return switch_model(p->id, arg.substr(colon + 1));
+  if (agent_->config().provider.empty()) return warn("say which provider too: /model <provider>:<id>");
+  switch_model(agent_->config().provider, arg);
+}
+
+bool Repl::model_command(const std::string& input) {
+  const size_t space = input.find_first_of(" \t\n");
+  const std::string name = input.substr(0, space);
+  if (name != "/model" && name != "/login" && name != "/logout") return false;
+  const std::string arg = trim(space == std::string::npos ? "" : input.substr(space));
+  if (name != "/model") login_command(name, arg);
+  else if (!arg.empty()) model_by_name(arg);
+  else if (dialog) choose_model();
+  else list_models_as_text();
   return true;
 }
 

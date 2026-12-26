@@ -14,6 +14,73 @@ namespace ax {
 namespace fs = std::filesystem;
 using namespace undo_detail;
 
+namespace {
+
+const std::string kNul(1, '\0');
+
+// What git gave for one ls-files call.
+struct Listing {
+  std::vector<std::string> paths;
+  bool ok = false, too_many = false;
+  std::string error;
+};
+
+// Whether `path` stays inside the project and names nothing that is never saved.
+bool saveable(const std::string& path) {
+  for (size_t from = 0;;) {
+    const size_t end = path.find('/', from);
+    std::string part = path.substr(from, end == std::string::npos ? end : end - from);
+    if (part.empty() || part == "." || part == ".." || part == ".DS_Store") return false;
+    for (char& c : part) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (part == ".git") return false;
+    if (end == std::string::npos) return true;
+    from = end + 1;
+  }
+}
+
+std::set<std::string> folder_entries(const std::string& dir) {
+  std::set<std::string> names;
+  if (DIR* d = opendir(dir.c_str())) {
+    while (const dirent* e = readdir(d)) names.insert(e->d_name);
+    closedir(d);
+  }
+  return names;
+}
+
+std::string too_many_files() { return "there are more than " + std::to_string(kMaxFiles) + " files"; }
+
+// The project's branches, tags and stash, from `git show-ref`.
+std::string user_refs(const std::string& shown) {
+  std::string out;
+  std::string_view rest = shown;
+  while (!rest.empty()) {
+    const size_t end = std::min(rest.find('\n'), rest.size());
+    const std::string_view line = rest.substr(0, end);
+    rest.remove_prefix(std::min(end + 1, rest.size()));
+    const size_t space = line.find(' ');
+    if (space == std::string_view::npos) continue;
+    const std::string_view name = line.substr(space + 1);
+    if (name.starts_with("refs/heads/") || name.starts_with("refs/tags/") || name == "refs/stash")
+      out.append("r").append(line).append(kNul);
+  }
+  return out;
+}
+
+// The message of a save: what it is of, then trailers that list() reads back.
+std::string save_message(const std::string& subject, const std::string& kind, const std::string& turn, const std::string& of,
+                         size_t files, const std::string& prompt) {
+  std::string out = one_line(subject, 200) + "\n";
+  const auto trailer = [&](const char* name, const std::string& value) { out += std::string("\nAx-") + name + ": " + value; };
+  trailer("Kind", kind);
+  trailer("Turn", one_line(turn, 40));
+  trailer("Of", one_line(of, 40));
+  trailer("Files", std::to_string(files));
+  trailer("Prompt", one_line(prompt, 200));
+  return out + "\n";
+}
+
+}  // namespace
+
 Undo::Stamp Undo::Stamp::of(const struct stat& st) {
   return {static_cast<uint32_t>(st.st_mode), static_cast<int64_t>(st.st_size), ns(st, false), ns(st, true),
           static_cast<uint64_t>(st.st_ino)};
@@ -35,13 +102,7 @@ bool Undo::real_parents(const std::string& path, std::map<std::string, bool>& fo
 std::string Undo::real_name(Scan& s, const std::string& dir, const std::string& name) const {
   if (!s.ignores_case) return name;
   auto it = s.names.find(dir);
-  if (it == s.names.end()) {
-    it = s.names.emplace(dir, std::set<std::string>()).first;
-    if (DIR* d = opendir((root_ + "/" + dir).c_str())) {
-      while (const dirent* e = readdir(d)) it->second.insert(e->d_name);
-      closedir(d);
-    }
-  }
+  if (it == s.names.end()) it = s.names.emplace(dir, folder_entries(root_ + "/" + dir)).first;
   if (it->second.count(name)) return name;
   struct stat st {}, other {};
   const std::string in = root_ + "/" + (dir.empty() ? "" : dir + "/");
@@ -70,14 +131,7 @@ void Undo::add(Scan& s, const std::string& listed, bool ignored, std::vector<std
   if (listed.empty() || listed == kMeta || !real_parents(listed, s.folders)) return;
   const std::string path = real_path(s, listed);
   if (path == kMeta || s.files.count(path)) return;
-  for (size_t from = 0; from != std::string::npos;) {
-    const size_t end = path.find('/', from);
-    std::string part = path.substr(from, end == std::string::npos ? end : end - from);
-    if (part.empty() || part == "." || part == ".." || part == ".DS_Store") return;
-    for (char& c : part) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (part == ".git") return;
-    from = end == std::string::npos ? end : end + 1;
-  }
+  if (!saveable(path)) return;
   struct stat st {};
   const std::string full = root_ + "/" + path;
   if (!real_parents(path, s.folders) || lstat(full.c_str(), &st) != 0) return;
@@ -86,9 +140,9 @@ void Undo::add(Scan& s, const std::string& listed, bool ignored, std::vector<std
     if (lstat((full + "/.git").c_str(), &git) == 0) repos.push_back(path);
     return;
   }
-  const bool regular = S_ISREG(st.st_mode);
-  if ((!regular && !S_ISLNK(st.st_mode)) ||
-      (regular && (st.st_size > (ignored ? kMaxIgnoredFile : kMaxFile) || access(full.c_str(), R_OK) != 0))) {
+  const bool regular = S_ISREG(st.st_mode), link = S_ISLNK(st.st_mode);
+  const int64_t limit = ignored ? kMaxIgnoredFile : kMaxFile;
+  if (regular ? st.st_size > limit || access(full.c_str(), R_OK) != 0 : !link) {
     s.left_out.insert(path);
     return;
   }
@@ -99,61 +153,61 @@ void Undo::add(Scan& s, const std::string& listed, bool ignored, std::vector<std
 }
 
 bool Undo::scan_repo(Scan& s, const std::string& prefix, int depth, std::string& error, const std::atomic<bool>* cancel) {
-  struct Listing {
-    std::vector<std::string> paths;
-    bool ok = false, too_many = false;
-    std::string error;
-  };
-  auto run = [&](std::vector<std::string> args, bool ours) {
+  const auto run = [&](std::vector<std::string> args, bool ours) {
     block_sigint();
-    Listing l;
+    Listing out;
     Parts parts([&](std::string path) {
-      if (l.paths.size() > 2 * kMaxFiles) l.too_many = true;
-      else l.paths.push_back(std::move(path));
+      if (out.paths.size() > 2 * kMaxFiles) out.too_many = true;
+      else out.paths.push_back(std::move(path));
     });
-    l.ok = git(args, "", [&](std::string_view text) { return parts.feed(text) && !l.too_many; }, l.error, cancel, ours);
-    return l;
+    out.ok = git(args, "", [&](std::string_view text) { return parts.feed(text) && !out.too_many; }, out.error, cancel, ours);
+    return out;
   };
-  auto list = [&](const std::vector<std::string>& args, const char* kinds, bool ours) {
+  // Lists the files `kinds` picks, and what is ignored, at the same time.
+  const auto list = [&](const std::vector<std::string>& args, const char* kinds, bool ours) {
     std::vector<std::string> files = args, ignored = args;
     files.push_back(kinds);
     ignored.insert(ignored.end(), {"-o", "-i", "--directory"});
-    auto other = std::async(std::launch::async, run, ignored, ours);
+    auto second = std::async(std::launch::async, run, ignored, ours);
     Listing first = std::async(std::launch::async, run, files, ours).get();
-    return std::make_pair(std::move(first), other.get());
+    return std::make_pair(std::move(first), second.get());
   };
-  const std::string dir = prefix.empty() ? root_ : root_ + "/" + prefix;
-  const std::string before = prefix.empty() ? "" : prefix + "/";
+
+  const bool top = prefix.empty();
+  const std::string dir = top ? root_ : root_ + "/" + prefix;
+  const std::string before = top ? "" : prefix + "/";
   auto [files, ignored] = list({"-C", dir, "ls-files", "-z", "--exclude-standard"}, "-co", false);
   if (!files.ok && !files.too_many && !(cancel && cancel->load())) {
-    if (!prefix.empty()) {  // a repository that git can't list
+    if (!top) {  // a repository that git can't list
       s.left_out.insert(prefix);
       return true;
     }
     // Without a repository, use ax's, so .gitignore files still work. What is usually ignored has to be listed.
     std::vector<std::string> args = {"ls-files", "-z", "--exclude-standard"};
-    for (const char* name : {"node_modules", ".venv", "venv", "__pycache__", ".tox", ".gradle", ".cache", "DerivedData"}) {
-      args.push_back("-x");
-      args.push_back(std::string(name) + "/");
-    }
+    for (const char* name : {"node_modules", ".venv", "venv", "__pycache__", ".tox", ".gradle", ".cache", "DerivedData"})
+      args.insert(args.end(), {"-x", std::string(name) + "/"});
     std::tie(files, ignored) = list(args, "-o", true);
   }
-  for (const Listing* l : {&files, &ignored}) {
-    if (l->too_many) error = "there are more than " + std::to_string(kMaxFiles) + " files";
-    else if (!l->ok) error = l->error;
-    if (l->too_many || !l->ok) return false;
+  for (const Listing* listing : {&files, &ignored}) {
+    if (listing->too_many) error = too_many_files();
+    else if (!listing->ok) error = listing->error;
+    else continue;
+    return false;
   }
 
   std::vector<std::string> repos;
-  for (const Listing* l : {&files, &ignored})
-    for (std::string path : l->paths) {
+  const auto take = [&](const Listing& listing, bool is_ignored) {
+    for (std::string path : listing.paths) {
       const bool folder = !path.empty() && path.back() == '/';
       if (folder) path.pop_back();
-      if (folder && l == &ignored) s.left_out.insert(before + path);
-      else add(s, before + path, l == &ignored, repos);
+      if (folder && is_ignored) s.left_out.insert(before + path);
+      else add(s, before + path, is_ignored, repos);
     }
+  };
+  take(files, false);
+  take(ignored, true);
   if (s.files.size() > kMaxFiles) {
-    error = "there are more than " + std::to_string(kMaxFiles) + " files";
+    error = too_many_files();
     return false;
   }
   for (const std::string& repo : repos) {
@@ -201,20 +255,13 @@ bool Undo::scan(Scan& s, std::string& error, const std::atomic<bool>* cancel) {
   for (const std::string& path : s.in_index) add(s, path, false, repos);
   s.names.clear();  // only needed for this
   s.real_dirs.clear();
-  if (s.files.size() > kMaxFiles || s.bytes > kMaxTotal) {
-    error = s.bytes > kMaxTotal ? "there are more than 2 GB of files" : "there are more than " + std::to_string(kMaxFiles) + " files";
-    return false;
+  if (s.bytes > kMaxTotal) error = "there are more than 2 GB of files";
+  else if (s.files.size() > kMaxFiles) error = too_many_files();
+  else {
+    s.refs += user_refs(refs);
+    return true;
   }
-  for (size_t pos = 0; pos < refs.size();) {
-    const size_t end = std::min(refs.find('\n', pos), refs.size());
-    const std::string line = refs.substr(pos, end - pos);
-    const size_t space = line.find(' ');
-    const std::string name = space == std::string::npos ? "" : line.substr(space + 1);
-    if (name.rfind("refs/heads/", 0) == 0 || name.rfind("refs/tags/", 0) == 0 || name == "refs/stash")
-      s.refs += "r" + line + std::string(1, '\0');
-    pos = end + 1;
-  }
-  return true;
+  return false;
 }
 
 bool Undo::save(const Mark& mark, std::string& error, const std::atomic<bool>* cancel, std::set<std::string>* changed) {
@@ -239,14 +286,14 @@ bool Undo::save_locked(const Mark& mark, const std::string& kind, const std::str
     Scan s;
     if (!scan(s, error, cancel)) return false;
     std::string meta;
-    const std::string end(1, '\0');
     for (const auto& [path, st] : s.files) {
-      const uint32_t perm = st.mode & 07777;
+      const uint32_t perm = st.mode & 07777, usual = st.mode & 0100 ? 0755u : 0644u;
+      if (!S_ISREG(st.mode) || perm == usual) continue;
       char octal[16];
       std::snprintf(octal, sizeof octal, "m%o ", perm);
-      if (S_ISREG(st.mode) && perm != (st.mode & 0100 ? 0755u : 0644u)) meta += octal + path + end;
+      meta += octal + path + kNul;
     }
-    for (const std::string& path : s.left_out) meta += "u" + path + end;
+    for (const std::string& path : s.left_out) meta += "u" + path + kNul;
     meta += s.refs;
 
     const size_t space = s.tip.find(' ');
@@ -261,14 +308,19 @@ bool Undo::save_locked(const Mark& mark, const std::string& kind, const std::str
 
     std::string gone, all;
     for (const std::string& path : s.in_index)
-      if (path != kMeta && !s.files.count(path)) gone += "0 " + std::string(kNone) + "\t" + path + end;
-    for (const auto& [path, st] : s.files) all += path + end;
-    std::string blob;
-    if (!same_index && !git({"hash-object", "-w", "--no-filters", "--stdin"}, meta.empty() ? end : meta, blob, error, cancel)) return false;
-    if (!same_index) gone += "100644 " + one_line(blob, 100) + "\t" + kMeta + end;
+      if (path != kMeta && !s.files.count(path)) gone += "0 " + std::string(kNone) + "\t" + path + kNul;
+    for (const auto& entry : s.files) all += entry.first + kNul;
+    if (!same_index) {
+      std::string blob;
+      if (!git({"hash-object", "-w", "--no-filters", "--stdin"}, meta.empty() ? kNul : meta, blob, error, cancel)) return false;
+      gone += "100644 " + one_line(blob, 100) + "\t" + kMeta + kNul;
+    }
+    const auto update = [&](const std::vector<std::string>& args, const std::string& input) {
+      return input.empty() || git(args, input, out, error, cancel);
+    };
     // Removed first, because a file may have become a folder.
-    if ((!gone.empty() && !git({"update-index", "-z", "--index-info"}, gone, out, error, cancel)) ||
-        (!all.empty() && !git({"update-index", "--add", "--remove", "-z", "--stdin"}, all, out, error, cancel))) {
+    if (!update({"update-index", "-z", "--index-info"}, gone) ||
+        !update({"update-index", "--add", "--remove", "-z", "--stdin"}, all)) {
       if (attempt < 2 && !(cancel && cancel->load())) continue;  // files may have changed in the meantime
       return false;
     }
@@ -293,9 +345,7 @@ bool Undo::save_locked(const Mark& mark, const std::string& kind, const std::str
     if (changed)
       for (const auto& entry : changes) changed->insert(entry.first);
   }
-  const std::string message = one_line(tip.empty() ? "the first save" : mark.what, 200) + "\n\nAx-Kind: " + kind + "\nAx-Turn: " +
-                              one_line(mark.turn, 40) + "\nAx-Of: " + one_line(of, 40) + "\nAx-Files: " + std::to_string(files) +
-                              "\nAx-Prompt: " + one_line(mark.prompt, 200) + "\n";
+  const std::string message = save_message(tip.empty() ? "the first save" : mark.what, kind, mark.turn, of, files, mark.prompt);
   std::vector<std::string> commit = {"commit-tree", tree, "-F", "-"};
   if (!tip.empty()) commit.insert(commit.end(), {"-p", tip});
   if (!git(commit, message, out, error)) return false;

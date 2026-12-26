@@ -106,11 +106,8 @@ class SessionLog {
   const std::string& id() const { return id_; }
 
  private:
-  bool start(std::string& tmp, std::string& error);  // a new file, under a temporary name
-  // Gives it its real name, if it was written.
-  bool publish(const std::string& tmp, int64_t size, bool written, std::string& error);
-  void discard(const std::string& tmp);
-  void mark_incomplete();
+  struct Draft;  // a new file that doesn't have its real name yet
+  bool publish(Draft& draft, std::string& error);
 
   int fd_ = -1;
   int64_t size_ = 0;  // up to the end of the last whole record

@@ -94,29 +94,38 @@ struct Window {
   std::string notable;  // each line ends in \n
   size_t notable_lines = 0, notable_more = 0;
 
+  // The head fills first; once anything is in the tail, everything goes there.
   void add(std::string_view s) {
-    const size_t n = std::min(s.size(), tail.empty() ? kHalfResult - std::min(head.size(), kHalfResult) : 0);
+    const size_t room = tail.empty() && head.size() < kHalfResult ? kHalfResult - head.size() : 0;
+    const size_t n = std::min(s.size(), room);
     head.append(s.substr(0, n));
     tail.append(s.substr(n));
     if (tail.size() > 4 * kHalfResult) trim();
   }
-  void keep_notable(std::string_view gone) {
-    for (size_t pos = 0; pos < gone.size();) {
-      const size_t end = std::min(gone.find('\n', pos), gone.size());
-      const std::string_view line = gone.substr(pos, end - pos);
-      pos = end + 1;
-      if (!notable_line(line)) continue;
-      std::string kept(line.substr(0, kMaxNotableLine));
-      kept.resize(kept.size() - unfinished_utf8(kept));
-      if (kept.size() < line.size()) kept += "…";
-      kept += '\n';
-      if (notable.find(kept) != std::string::npos) continue;
-      if (notable_lines >= kMaxNotableLines || notable.size() + kept.size() > kMaxNotable) {
-        ++notable_more;
-        continue;
-      }
+  // A line as it is kept: clipped, without splitting a character.
+  static std::string clip_line(std::string_view line) {
+    std::string kept(line.substr(0, kMaxNotableLine));
+    kept.resize(kept.size() - unfinished_utf8(kept));
+    if (kept.size() < line.size()) kept += "…";
+    return kept + '\n';
+  }
+  // Repeats are kept once; past the limits they are only counted.
+  void note(std::string_view line) {
+    if (!notable_line(line)) return;
+    const std::string kept = clip_line(line);
+    if (notable.find(kept) != std::string::npos) return;
+    if (notable_lines >= kMaxNotableLines || notable.size() + kept.size() > kMaxNotable) {
+      ++notable_more;
+    } else {
       notable += kept;
       ++notable_lines;
+    }
+  }
+  void keep_notable(std::string_view gone) {
+    while (!gone.empty()) {
+      const size_t end = gone.find('\n');
+      note(gone.substr(0, end));
+      gone.remove_prefix(end == std::string_view::npos ? gone.size() : end + 1);
     }
   }
   void trim() {
@@ -129,19 +138,22 @@ struct Window {
     dropped += cut;
     tail.erase(0, cut);
   }
+  // What stands between the start and the end when some output was dropped.
+  std::string gap() const {
+    if (!dropped) return "";
+    std::string out = "\n\n... [" + std::to_string(dropped) + " characters truncated] ...\n";
+    if (!notable.empty()) {
+      const std::string more = notable_more ? ", with " + std::to_string(notable_more) + " more left out" : "";
+      out += "... [lines from them that mention errors or warnings" + more + ":] ...\n" + notable +
+             "... [the end of the output:] ...\n";
+    }
+    return out + "\n";
+  }
   // Unless `all`, an unfinished UTF-8 character stays for next time.
   std::string take(bool all) {
     trim();
     std::string out = fold_repeats(head);
-    if (dropped) {
-      out += "\n\n... [" + std::to_string(dropped) + " characters truncated] ...\n";
-      if (!notable.empty()) {
-        out += "... [lines from them that mention errors or warnings" +
-               (notable_more ? ", with " + std::to_string(notable_more) + " more left out" : std::string()) +
-               ":] ...\n" + notable + "... [the end of the output:] ...\n";
-      }
-      out += "\n";
-    }
+    out += gap();
     out += fold_repeats(tail);
     *this = Window{};
     if (const size_t n = all ? 0 : unfinished_utf8(out)) {
@@ -282,13 +294,19 @@ struct Processes::Proc {
     if (!log_started && fresh.head.size() + fresh.tail.size() + s.size() > 2 * kHalfResult) start_log();
     fresh.add(s);
     if (log_started) write_log(s);
+    track_last_line(s);
+  }
+
+  // Keeps the end of the last line with anything on it, which may arrive in pieces.
+  void track_last_line(std::string_view s) {
+    constexpr size_t kShown = 200;
     const size_t end = s.find_last_not_of("\r\n");
     if (end == std::string_view::npos) return;
     const size_t nl = s.find_last_of('\n', end);
     const size_t start = nl == std::string_view::npos ? 0 : nl + 1;
     if (start > 0 || line_done) last_line.clear();
     last_line.append(s.substr(start, end + 1 - start));
-    if (last_line.size() > 200) last_line.erase(0, last_line.size() - 200);
+    if (last_line.size() > kShown) last_line.erase(0, last_line.size() - kShown);
     line_done = s.back() == '\n';
   }
 
@@ -309,18 +327,27 @@ struct Processes::Proc {
     close(f);
   }
 
+  // Writes the end of the output, kept in memory until asked for. Its path, or "" if it couldn't.
+  std::string save_recent() {
+    trim_recent();
+    const std::string path = log_path("-recent.log");
+    const int f = create_file(path, O_TRUNC);
+    if (f < 0) return "";
+    const bool ok = write_fd(f, recent);
+    close(f);
+    return ok ? path : "";
+  }
+
   // Where the whole output is, for the model ("" if it is all in the result).
   std::string log_note() {
     if (!log_started) return "";
     if (log_failed) return "; its output couldn't be saved in full";
     if (recent.empty()) return "; full output: " + log_path(".log");
-    trim_recent();
-    const std::string path = log_path("-recent.log");
-    const int f = create_file(path, O_TRUNC);
-    const bool ok = f >= 0 && write_fd(f, recent);
-    if (f >= 0) close(f);
-    return "; start of the output: " + log_path(".log") + (ok ? ", the most recent: " + path : "") +
-           (log_dropped ? " (" + std::to_string(log_dropped) + " bytes between them weren't kept)" : "");
+    const std::string path = save_recent();
+    std::string note = "; start of the output: " + log_path(".log");
+    if (!path.empty()) note += ", the most recent: " + path;
+    if (log_dropped) note += " (" + std::to_string(log_dropped) + " bytes between them weren't kept)";
+    return note;
   }
 
   std::string status() const {
@@ -331,15 +358,20 @@ struct Processes::Proc {
     return tty ? "running in a terminal" : "still running";
   }
 
+  // Whether `diagnostics` can stand in for new output too long to show, the log holding all of it.
+  bool previews(std::string_view diagnostics, size_t new_bytes) const {
+    constexpr size_t kMaxPreview = 2800;
+    const bool logged = log_started && !log_failed && log_size == added;
+    return preview && !diagnostics.empty() && diagnostics.size() <= kMaxPreview && logged && new_bytes > 2 * kHalfResult;
+  }
+
   // New output, if any. Call with mu held.
   std::string take(std::string_view diagnostics = {}) {
     flush_line();
     const size_t new_bytes = total - seen;
     seen = total;
     std::string output = fresh.take(ended);
-    if (!preview || diagnostics.empty() || diagnostics.size() > 2800 || !log_started || log_failed || log_size != added ||
-        new_bytes <= 2 * kHalfResult)
-      return output;
+    if (!previews(diagnostics, new_bytes)) return output;
     return "[Build output preview. Search the full log below, or use read_file with offset and limit.]\n" +
            std::string(diagnostics);
   }

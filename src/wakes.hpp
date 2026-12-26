@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "json.hpp"
@@ -67,19 +68,35 @@ class WakeHub {
   bool has_file_rules();
 
  private:
-  enum class Kind { Exit, Output, Files, After, Every };
-  struct Rule {
-    int id = 0;
-    Kind kind = Kind::After;
-    int process = 0;
-    std::string text;  // the output to look for, or the glob
-    int64_t due = 0, period = 0;
-    std::string note;
-    std::string tail;  // the end of the output so far, so a match split across chunks is found
+  // What a rule waits for.
+  struct OnProcess {
+    int process;
+    std::string text;  // output to look for, or "" for only its end
+    std::string tail;  // the end of the output so far, to find a match split across chunks
   };
+  struct OnFiles { std::string glob; };
+  struct OnTime { int64_t due, period; };  // period 0: once
+  struct Rule {
+    std::variant<OnProcess, OnFiles, OnTime> when;
+    std::string note;
+  };
+  // Changed files that match a rule, waiting for the quiet period.
+  struct Changes {
+    std::set<std::string> paths;
+    std::set<int> rules;
+    int64_t due = -1;
+  };
+  struct HeldExit {  // a process that ended during a turn
+    int process;
+    std::string line;
+  };
+
+  ToolResult cancel(int id);
+  ToolResult add(Rule rule);
   std::string describe(const Rule& r) const;
-  void fire(const std::string& line, const Rule& r);  // with mu_ held; removes the rule unless it repeats
-  void forget_changes();  // the file changes seen so far
+  void fire(std::string line);        // these three: with mu_ held
+  void fire_timers(int64_t time);
+  void fire_changes(int64_t time);
   void signal();
   int64_t now() const { return clock_(); }
 
@@ -90,11 +107,9 @@ class WakeHub {
   int next_id_ = 1;
   bool idle_ = true;
   std::vector<std::string> fired_;
-  std::vector<std::pair<int, std::string>> fired_while_busy_;  // exits, by process, with their line
+  std::vector<HeldExit> held_;
   std::string notices_;
-  std::set<std::string> touched_;  // paths matching a files rule, waiting for the quiet period
-  std::set<int> touched_rules_;
-  int64_t quiet_due_ = -1;
+  Changes changes_;
   int min_every_s_ = kMinEverySeconds;
   int max_chain_ = 5, chain_ = 0;
   bool paused_told_ = false;

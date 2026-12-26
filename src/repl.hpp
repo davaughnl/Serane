@@ -99,8 +99,18 @@ class Repl {
   bool run_command(const std::string& input, bool& quit);
   std::string run_turn(const std::function<std::string()>& turn);
   bool history_command(const std::string& input);
+  void list_history(const std::string& arg);
+  void show_chat(const std::string& arg);
+  void reopen_command(bool fork, const std::string& arg);  // /resume and /fork
+  void fork_here(const std::string& arg);
+  std::string pick_to_resume();
+  void attach_command(const std::string& arg);
+  void detach_all();
   bool settings_command(const std::string& input);
   bool model_command(const std::string& input);
+  void login_command(const std::string& name, const std::string& arg);  // /login and /logout
+  void model_by_name(const std::string& arg);                           // /model with a number, id or provider:id
+  void list_models_as_text();
   bool plugin_command(const std::string& input);
   void answer_plugins();
   void set_agent(std::unique_ptr<Agent> next);

@@ -14,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 
 #include "acp.hpp"
 #include "agent.hpp"
@@ -68,6 +69,151 @@ std::string tokens(int64_t n) {
   return buf;
 }
 
+template <class Items, class Name>
+std::string joined(const Items& items, Name name) {
+  std::string out;
+  for (const auto& item : items) {
+    const std::string one = name(item);
+    if (!one.empty()) out += (out.empty() ? "" : ", ") + one;
+  }
+  return out;
+}
+
+std::string as_is(const std::string& s) { return s; }
+
+// The roles a task may be given.
+std::string given_role(const Role& role) { return role.name == "orchestrator" ? "" : role.name; }
+
+// --- The tool definition
+
+std::string role_line(const Role& r) {
+  std::string line = "\n- " + r.name + ": " + r.description + " Runs on: " + role_runs_on(r) + ".";
+  if (!r.agent.empty()) return line + (r.edits ? " Another agent; may change files." : " Another agent; read-only.");
+  const std::string tools = joined(r.tools, as_is);
+  return line + " Tools: " + (tools.empty() ? "none" : tools) + ".";
+}
+
+std::string tool_description(const TeamConfig& team) {
+  std::string roles;
+  for (const Role& r : team.roles)
+    if (r.name != "orchestrator") roles += role_line(r);
+  return
+      "Delegate work to child agents that run in parallel, each with a fresh context (they don't see this conversation), "
+      "in a role the user configured. You are the orchestrator: split the work into independent tasks, give each a "
+      "complete brief, and give shared interfaces and rules in `contract`. A task that may change files must list them "
+      "in `files`; tasks in one group can't share files, and a child can't write anything else. Children's shell commands "
+      "may only read, so run builds and tests yourself afterwards. This call waits until every task has finished and "
+      "returns each child's report. Reports are the children's own claims: review the changes and check them before "
+      "you rely on them or report to the user. Use it for work that splits cleanly; do small or tightly coupled changes "
+      "yourself. A role that runs on another agent works in a private copy of the project, where it can also build and "
+      "test; only changes to its `files` are brought back.\n\nRoles:" + roles;
+}
+
+Value string_property(const std::string& description) {
+  return Value(Object{{"type", "string"}, {"description", description}});
+}
+
+Value task_schema() {
+  const std::string agents = joined(ready_agents(), as_is);
+  const std::string providers = joined(ready_providers(), [](const Provider* p) { return p->id; });
+  const auto listing = [](const char* label, const std::string& ids) {
+    return ids.empty() ? std::string() : std::string(" (") + label + ": " + ids + ")";
+  };
+  Object properties{
+      {"id", string_property("Short unique id, such as engine or ui (a-z, 0-9, - and _)")},
+      {"title", string_property("One line: what this task does")},
+      {"role", string_property("A role from the list above")},
+      {"prompt", string_property("The full brief: goal, context, constraints, how to check it")},
+      {"files", Value(Object{{"type", "array"}, {"items", Value(Object{{"type", "string"}})},
+                             {"description", "Files or folders this task may create or change, relative to the working directory"}})},
+      {"provider", string_property("Only if the user asked: another provider" + listing("ready", providers))},
+      {"agent", string_property("Only if the user asked: have another agent do the task" + listing("installed", agents))},
+      {"model", string_property("Only if the user asked: another model")},
+      {"effort", string_property("Only if the user asked: another effort level")},
+  };
+  return Value(Object{{"type", "object"},
+                      {"properties", Value(std::move(properties))},
+                      {"required", Value(Array{"id", "role", "prompt"})}});
+}
+
+// --- Reading a call
+
+// The text fields of a task besides its id, in the order they are checked.
+struct TextField {
+  const char* key;
+  std::string TaskSpec::* to;
+  size_t max;
+  bool required;
+};
+constexpr TextField kTaskFields[] = {
+    {"title", &TaskSpec::title, 200, false},       {"role", &TaskSpec::role, 32, true},
+    {"prompt", &TaskSpec::prompt, kMaxPrompt, true}, {"provider", &TaskSpec::provider, 64, false},
+    {"agent", &TaskSpec::agent, 64, false},        {"model", &TaskSpec::model, 128, false},
+    {"effort", &TaskSpec::effort, 16, false}};
+
+// Why the role can't take the task as asked, or "".
+std::string role_problem(const TaskSpec& spec, const Role* role, const TeamConfig& team) {
+  if (spec.role == "orchestrator") return "the orchestrator role is yours; give the task another role";
+  if (!role) return "there is no role " + visible(spec.role) + " (roles: " + joined(team.roles, given_role) + ")";
+  if (!spec.agent.empty() && !spec.provider.empty()) return "give it an agent or a provider, not both";
+  if (!spec.provider.empty() && !role->agent.empty())
+    return "the " + role->name + " role runs on another agent, so it can't take a provider; use another role";
+  return "";
+}
+
+// Takes the files a task asks to change. Why not, or "".
+std::string take_files(const Value& task, const Role& role, const std::string& root, TaskSpec& spec) {
+  const Value* files = task.find("files");
+  if (!files) return "";
+  if (!files->is_array()) return "\"files\" must be an array of paths";
+  if (files->size() && !writes(role)) return "the " + role.name + " role can't change files, so it can't be given any";
+  for (const Value& f : files->items()) {
+    if (!f.is_string() || f.as_str().empty() || f.as_str().find('\0') != std::string::npos)
+      return "each entry of \"files\" must be a path";
+    const std::string path = canonical(f.as_str(), root);
+    if (path.empty() || path == root || !text_path_inside(path, root))
+      return visible(f.as_str()) + " isn't inside the working directory";
+    spec.files.push_back(path);
+    spec.shown.push_back(f.as_str());
+  }
+  return "";
+}
+
+// Why `spec` can't run beside an earlier task, or "".
+std::string overlap(const std::vector<TaskSpec>& earlier, const TaskSpec& spec) {
+  for (const TaskSpec& other : earlier)
+    for (size_t i = 0; i < other.files.size(); ++i)
+      for (size_t j = 0; j < spec.files.size(); ++j) {
+        const std::string &theirs = other.files[i], &ours = spec.files[j];
+        if (!text_path_inside(theirs, ours) && !text_path_inside(ours, theirs)) continue;
+        return "tasks " + other.id + " and " + spec.id + " would both change " + visible(other.shown[i]) +
+               (theirs == ours ? "" : " / " + visible(spec.shown[j])) + "; give each file to one task";
+      }
+  return "";
+}
+
+bool parse_task(const Value& task, const TeamConfig& team, const std::string& root, const std::vector<TaskSpec>& earlier,
+                TaskSpec& spec, std::string& error) {
+  const auto fail = [&](std::string why) {
+    error = std::move(why);
+    return false;
+  };
+  if (!task.is_object()) return fail("each task must be an object");
+  if (!text_field(task, "id", spec.id, 32, true, "a task: ", error)) return false;
+  if (!valid_id(spec.id)) return fail("task id \"" + visible(spec.id) + "\" may only have letters, digits, - and _");
+  if (std::ranges::any_of(earlier, [&](const TaskSpec& other) { return other.id == spec.id; }))
+    return fail("two tasks are called " + spec.id);
+  const std::string where = "task " + spec.id + ": ";
+  for (const TextField& field : kTaskFields)
+    if (!text_field(task, field.key, spec.*field.to, field.max, field.required, where, error)) return false;
+  const Role* role = team.find(spec.role);
+  std::string why = role_problem(spec, role, team);
+  if (why.empty()) why = take_files(task, *role, root, spec);
+  if (!why.empty()) return fail(where + why);
+  why = overlap(earlier, spec);
+  return why.empty() || fail(why);
+}
+
 // Work for the thread that runs the group: everything a child needs from the frontend.
 class Broker {
  public:
@@ -88,24 +234,24 @@ class Broker {
   // Runs jobs until `total` children have finished. `tick` runs at least every 100 ms.
   void serve(size_t total, const std::function<void()>& tick) {
     for (;;) {
-      std::deque<std::function<void()>> jobs;
-      bool done = false;
-      {
-        std::unique_lock<std::mutex> lock(mu_);
-        cv_.wait_for(lock, std::chrono::milliseconds(100), [&] { return !jobs_.empty() || finished_ >= total; });
-        jobs.swap(jobs_);
-        done = finished_ >= total;
-      }
+      auto [jobs, done] = take(total);
       for (auto& job : jobs) job();
       tick();
-      if (done && jobs.empty()) {
-        std::lock_guard<std::mutex> lock(mu_);
-        if (jobs_.empty()) return;
-      }
+      if (done && jobs.empty() && idle()) return;
     }
   }
 
  private:
+  std::pair<std::deque<std::function<void()>>, bool> take(size_t total) {
+    std::unique_lock<std::mutex> lock(mu_);
+    cv_.wait_for(lock, std::chrono::milliseconds(100), [&] { return !jobs_.empty() || finished_ >= total; });
+    return {std::exchange(jobs_, {}), finished_ >= total};
+  }
+  bool idle() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return jobs_.empty();
+  }
+
   std::mutex mu_;
   std::condition_variable cv_;
   std::deque<std::function<void()>> jobs_;
@@ -187,6 +333,121 @@ void run_child(Child& c, Broker& broker, Frontend& parent) {
   c.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// --- Making the children
+
+// The task's own choice wins; the role's model and effort are meant for the role's own agent.
+bool use_other_agent(Child& c, const std::string& agent, const TaskRequest& request, const Role& role,
+                     const Config& orchestrator, std::string& error) {
+  const TaskSpec& t = *c.spec;
+  AgentTask a;
+  if (!child_agent(agent, a.agent, error)) return false;
+  const bool own = agent == role.agent;
+  a.model = !t.model.empty() ? t.model : own ? role.model : "";
+  a.effort = !t.effort.empty() ? t.effort : own ? role.effort : "";
+  a.brief = task_brief(request, t, role, true);
+  a.cwd = canonical(orchestrator.cwd, orchestrator.cwd);
+  a.files = t.files;
+  a.approvals = orchestrator.approvals;
+  a.hooks = orchestrator.hooks;
+  a.role = t.role;
+  c.runs_on = a.agent.label + (a.model.empty() ? "" : " " + a.model);
+  c.agent = std::move(a);
+  return true;
+}
+
+// A task with no files isn't offered the tools that write them.
+bool use_own_agent(Child& c, const TaskRequest& request, const Role& role, const Config& orchestrator, std::string& error) {
+  const TaskSpec& t = *c.spec;
+  if (!child_config(orchestrator, role, t.provider, t.model, t.effort, c.cfg, error)) return false;
+  c.runs_on = c.cfg.provider + "/" + c.cfg.model;
+  auto policy = std::make_shared<ToolPolicy>();
+  policy->task = t.id;
+  for (const std::string& tool : role.tools)
+    if (!t.files.empty() || !is_file_write_tool(tool)) policy->tools.insert(tool);
+  policy->files = t.files;
+  c.cfg.policy = policy;
+  c.brief = task_brief(request, t, role);
+  return true;
+}
+
+std::unique_ptr<Child> make_child(const TaskRequest& request, const TaskSpec& t, const TeamConfig& team,
+                                  const Config& orchestrator, std::string& error) {
+  auto c = std::make_unique<Child>();
+  c->spec = &t;
+  const Role& role = *team.find(t.role);
+  const std::string agent = task_agent(t, role);
+  const bool ok = agent.empty() ? use_own_agent(*c, request, role, orchestrator, error)
+                                : use_other_agent(*c, agent, request, role, orchestrator, error);
+  if (!ok) return nullptr;
+  c->label = "task " + t.id + " (" + role.name + ", " + c->runs_on + ")";
+  return c;
+}
+
+// --- Running them
+
+using Children = std::vector<std::unique_ptr<Child>>;
+
+// One child, on a worker thread.
+void work_on(Child& c, Broker& broker, Frontend& fe) {
+  if (c.cancel.load()) {
+    c.stop = "cancelled";
+  } else {
+    broker.post([&fe, &c] { fe.task_start(c.spec->id, visible(c.spec->title)); });
+    run_child(c, broker, fe);
+    broker.post([&fe, &c] { fe.task_end(c.spec->id); });
+  }
+  const std::string line = c.label + ": " + (c.stop == "end_turn" ? "done" : c.stop) + " in " +
+                           std::to_string(static_cast<long>(c.seconds)) + " s";
+  broker.post([&fe, line] { fe.notice(Frontend::Level::Info, visible(line)); });
+  broker.finished();
+}
+
+// At most `parallel` at once. The calling thread serves what they ask of `fe` until all have finished.
+void run_children(Children& children, int parallel, Frontend& fe, const std::atomic<bool>& cancel) {
+  Broker broker;
+  std::atomic<size_t> next{0};
+  const size_t workers = std::min(children.size(), static_cast<size_t>(std::max(1, parallel)));
+  for (const auto& c : children) fe.notice(Frontend::Level::Info, visible(c->label) + ": started");
+  std::vector<std::thread> threads;
+  for (size_t w = 0; w < workers; ++w)
+    threads.emplace_back([&] {
+      for (size_t i; (i = next.fetch_add(1)) < children.size();) work_on(*children[i], broker, fe);
+    });
+  broker.serve(children.size(), [&] {
+    if (cancel.load())
+      for (auto& c : children) c->cancel.store(true);
+  });
+  for (auto& t : threads) t.join();
+}
+
+// --- What the orchestrator gets back
+
+std::string status_of(const std::string& stop) {
+  if (stop == "end_turn") return "done";
+  if (stop == "max_turns") return "stopped at its turn limit";
+  if (stop == "denied") return "stopped early, after an action was declined";
+  return stop;
+}
+
+// Tokens of a serane child, or what another agent says it cost.
+std::string spent(const Child& c) {
+  if (c.agent) return c.cost.empty() ? "" : c.cost + ", ";
+  return tokens(c.usage.input + c.usage.cache_read + c.usage.cache_write) + " in / " + tokens(c.usage.output) + " out, ";
+}
+
+// One child's part of the result. `budget` is what is left for all the reports.
+std::string section(const Child& c, size_t& budget) {
+  std::string out = "\n## " + c.spec->id + " — " + status_of(c.stop) + "\n" + c.spec->role + ", " + c.runs_on + ", " +
+                    spent(c) + std::to_string(static_cast<long>(c.seconds)) + " s\n";
+  if (!c.notes.empty()) out += "[serane] " + clip_text(c.notes, 2000) + "\n";
+  std::string report = c.failure.empty() ? c.report : "error: " + c.failure + (c.report.empty() ? "" : "\n\n" + c.report);
+  if (report.empty()) report = "(no report)";
+  const size_t cap = std::min(kMaxReport, budget);
+  if (report.size() > cap) report = clip_text(report, cap) + "\n[report cut off]";
+  budget -= std::min(budget, report.size());
+  return out + "\n" + report + "\n";
+}
+
 }  // namespace
 
 std::string ToolPolicy::refuse(const std::string& name, const json::Value& input, const std::string& cwd) const {
@@ -209,52 +470,18 @@ std::string ToolPolicy::refuse(const std::string& name, const json::Value& input
 }
 
 json::Value task_tool_definition(const TeamConfig& team) {
-  std::string roles;
-  for (const Role& r : team.roles) {
-    if (r.name == "orchestrator") continue;
-    std::string tools;
-    for (const std::string& t : r.tools) tools += (tools.empty() ? "" : ", ") + t;
-    roles += "\n- " + r.name + ": " + r.description + " Runs on: " + role_runs_on(r) + "." +
-             (r.agent.empty() ? " Tools: " + (tools.empty() ? "none" : tools) + "."
-                              : r.edits ? " Another agent; may change files." : " Another agent; read-only.");
-  }
-  std::string agents, providers;
-  for (const std::string& id : ready_agents()) agents += (agents.empty() ? "" : ", ") + id;
-  for (const Provider* p : ready_providers()) providers += (providers.empty() ? "" : ", ") + p->id;
-  const std::string description =
-      "Delegate work to child agents that run in parallel, each with a fresh context (they don't see this conversation), "
-      "in a role the user configured. You are the orchestrator: split the work into independent tasks, give each a "
-      "complete brief, and give shared interfaces and rules in `contract`. A task that may change files must list them "
-      "in `files`; tasks in one group can't share files, and a child can't write anything else. Children's shell commands "
-      "may only read, so run builds and tests yourself afterwards. This call waits until every task has finished and "
-      "returns each child's report. Reports are the children's own claims: review the changes and check them before "
-      "you rely on them or report to the user. Use it for work that splits cleanly; do small or tightly coupled changes "
-      "yourself. A role that runs on another agent works in a private copy of the project, where it can also build and "
-      "test; only changes to its `files` are brought back.\n\nRoles:" + roles;
-  Object task_props{
-      {"id", Value(Object{{"type", "string"}, {"description", "Short unique id, such as engine or ui (a-z, 0-9, - and _)"}})},
-      {"title", Value(Object{{"type", "string"}, {"description", "One line: what this task does"}})},
-      {"role", Value(Object{{"type", "string"}, {"description", "A role from the list above"}})},
-      {"prompt", Value(Object{{"type", "string"}, {"description", "The full brief: goal, context, constraints, how to check it"}})},
-      {"files", Value(Object{{"type", "array"}, {"items", Value(Object{{"type", "string"}})},
-                             {"description", "Files or folders this task may create or change, relative to the working directory"}})},
-      {"provider", Value(Object{{"type", "string"}, {"description", "Only if the user asked: another provider" + (providers.empty() ? "" : " (ready: " + providers + ")")}})},
-      {"agent", Value(Object{{"type", "string"}, {"description", "Only if the user asked: have another agent do the task" + (agents.empty() ? "" : " (installed: " + agents + ")")}})},
-      {"model", Value(Object{{"type", "string"}, {"description", "Only if the user asked: another model"}})},
-      {"effort", Value(Object{{"type", "string"}, {"description", "Only if the user asked: another effort level"}})},
-  };
+  const std::string description = tool_description(team);
+  Value task = task_schema();
   Object schema{
       {"type", "object"},
       {"properties",
        Value(Object{
            {"action", Value(Object{{"type", "string"}, {"enum", Value(Array{"run"})}, {"description", "run: start the group and wait for it"}})},
-           {"title", Value(Object{{"type", "string"}, {"description", "What the group is for"}})},
-           {"contract", Value(Object{{"type", "string"}, {"description", "Behavior, interfaces and rules every task must follow"}})},
+           {"title", string_property("What the group is for")},
+           {"contract", string_property("Behavior, interfaces and rules every task must follow")},
            {"tasks", Value(Object{{"type", "array"},
                                   {"description", "1 to " + std::to_string(kMaxTasks) + " independent tasks"},
-                                  {"items", Value(Object{{"type", "object"},
-                                                         {"properties", Value(std::move(task_props))},
-                                                         {"required", Value(Array{"id", "role", "prompt"})}})}})},
+                                  {"items", std::move(task)}})},
        })},
       {"required", Value(Array{"action", "tasks"})},
   };
@@ -269,10 +496,11 @@ bool parse_task_request(const json::Value& input, const TeamConfig& team, const 
     return false;
   };
   const std::string& action = input["action"].as_str();
-  if (action != "run")
-    return fail(action == "start" || action == "status" || action == "result" || action == "wait" || action == "cancel"
-                    ? "\"" + action + "\" isn't available yet; use \"run\", which waits for the group"
-                    : "\"action\" must be \"run\"");
+  if (action != "run") {
+    const bool later = action == "start" || action == "status" || action == "result" || action == "wait" || action == "cancel";
+    return fail(later ? "\"" + action + "\" isn't available yet; use \"run\", which waits for the group"
+                      : "\"action\" must be \"run\"");
+  }
   if (!text_field(input, "title", out.title, 200, false, "", error) ||
       !text_field(input, "contract", out.contract, kMaxPrompt, false, "", error))
     return false;
@@ -280,51 +508,9 @@ bool parse_task_request(const json::Value& input, const TeamConfig& team, const 
   if (!tasks.is_array() || tasks.size() == 0 || tasks.size() > kMaxTasks)
     return fail("\"tasks\" must be an array of 1 to " + std::to_string(kMaxTasks) + " tasks");
   const std::string root = canonical(cwd, cwd);
-  for (const Value& t : tasks.items()) {
+  for (const Value& task : tasks.items()) {
     TaskSpec spec;
-    if (!t.is_object()) return fail("each task must be an object");
-    if (!text_field(t, "id", spec.id, 32, true, "a task: ", error)) return false;
-    if (!valid_id(spec.id)) return fail("task id \"" + visible(spec.id) + "\" may only have letters, digits, - and _");
-    const std::string where = "task " + spec.id + ": ";
-    for (const TaskSpec& other : out.tasks)
-      if (other.id == spec.id) return fail("two tasks are called " + spec.id);
-    if (!text_field(t, "title", spec.title, 200, false, where, error) || !text_field(t, "role", spec.role, 32, true, where, error) ||
-        !text_field(t, "prompt", spec.prompt, kMaxPrompt, true, where, error) ||
-        !text_field(t, "provider", spec.provider, 64, false, where, error) ||
-        !text_field(t, "agent", spec.agent, 64, false, where, error) ||
-        !text_field(t, "model", spec.model, 128, false, where, error) || !text_field(t, "effort", spec.effort, 16, false, where, error))
-      return false;
-    const Role* role = team.find(spec.role);
-    if (spec.role == "orchestrator") return fail(where + "the orchestrator role is yours; give the task another role");
-    if (!role) {
-      std::string names;
-      for (const Role& r : team.roles)
-        if (r.name != "orchestrator") names += (names.empty() ? "" : ", ") + r.name;
-      return fail(where + "there is no role " + visible(spec.role) + " (roles: " + names + ")");
-    }
-    if (!spec.agent.empty() && !spec.provider.empty()) return fail(where + "give it an agent or a provider, not both");
-    if (!spec.provider.empty() && !role->agent.empty())
-      return fail(where + "the " + role->name + " role runs on another agent, so it can't take a provider; use another role");
-    if (const Value* files = t.find("files")) {
-      if (!files->is_array()) return fail(where + "\"files\" must be an array of paths");
-      if (files->size() && !writes(*role))
-        return fail(where + "the " + role->name + " role can't change files, so it can't be given any");
-      for (const Value& f : files->items()) {
-        if (!f.is_string() || f.as_str().empty() || f.as_str().find('\0') != std::string::npos)
-          return fail(where + "each entry of \"files\" must be a path");
-        const std::string path = canonical(f.as_str(), root);
-        if (path.empty() || path == root || !text_path_inside(path, root))
-          return fail(where + visible(f.as_str()) + " isn't inside the working directory");
-        spec.files.push_back(path);
-        spec.shown.push_back(f.as_str());
-      }
-    }
-    for (const TaskSpec& other : out.tasks)
-      for (size_t i = 0; i < other.files.size(); ++i)
-        for (size_t j = 0; j < spec.files.size(); ++j)
-          if (text_path_inside(other.files[i], spec.files[j]) || text_path_inside(spec.files[j], other.files[i]))
-            return fail("tasks " + other.id + " and " + spec.id + " would both change " + visible(other.shown[i]) +
-                        (other.files[i] == spec.files[j] ? "" : " / " + visible(spec.shown[j])) + "; give each file to one task");
+    if (!parse_task(task, team, root, out.tasks, spec, error)) return false;
     out.tasks.push_back(std::move(spec));
   }
   return true;
@@ -363,91 +549,22 @@ std::string task_brief(const TaskRequest& request, const TaskSpec& task, const R
 ToolResult run_task_group(const TaskRequest& request, const TeamConfig& team, const Config& orchestrator, Frontend& fe,
                           const std::atomic<bool>& cancel, Usage& used) {
   // Everything is checked before any child starts.
-  std::vector<std::unique_ptr<Child>> children;
+  Children children;
   for (const TaskSpec& t : request.tasks) {
-    auto c = std::make_unique<Child>();
-    c->spec = &t;
-    const Role& role = *team.find(t.role);
     std::string error;
-    if (const std::string agent = task_agent(t, role); !agent.empty()) {
-      AgentTask a;
-      if (!child_agent(agent, a.agent, error)) return {"Not run: task " + t.id + ": " + error, true, Value()};
-      const bool own = agent == role.agent;  // the role's model is for its own agent
-      a.model = !t.model.empty() ? t.model : own ? role.model : "";
-      a.effort = !t.effort.empty() ? t.effort : own ? role.effort : "";
-      a.brief = task_brief(request, t, role, true);
-      a.cwd = canonical(orchestrator.cwd, orchestrator.cwd);
-      a.files = t.files;
-      a.approvals = orchestrator.approvals;
-      c->runs_on = a.agent.label + (a.model.empty() ? "" : " " + a.model);
-      a.hooks = orchestrator.hooks;
-      a.role = t.role;
-      c->agent = std::move(a);
-    } else {
-      if (!child_config(orchestrator, role, t.provider, t.model, t.effort, c->cfg, error))
-        return {"Not run: task " + t.id + ": " + error, true, Value()};
-      c->runs_on = c->cfg.provider + "/" + c->cfg.model;
-      auto policy = std::make_shared<ToolPolicy>();
-      policy->task = t.id;
-      for (const std::string& tool : role.tools)
-        if (!t.files.empty() || !is_file_write_tool(tool)) policy->tools.insert(tool);
-      policy->files = t.files;
-      c->cfg.policy = policy;
-      c->brief = task_brief(request, t, role);
-    }
-    c->label = "task " + t.id + " (" + role.name + ", " + c->runs_on + ")";
-    children.push_back(std::move(c));
+    auto child = make_child(request, t, team, orchestrator, error);
+    if (!child) return {"Not run: task " + t.id + ": " + error, true, Value()};
+    children.push_back(std::move(child));
   }
+  run_children(children, team.max_parallel, fe, cancel);
 
-  Broker broker;
-  std::atomic<size_t> next{0};
-  const size_t workers = std::min(children.size(), static_cast<size_t>(std::max(1, team.max_parallel)));
-  for (const auto& c : children) fe.notice(Frontend::Level::Info, visible(c->label) + ": started");
-  std::vector<std::thread> threads;
-  for (size_t w = 0; w < workers; ++w)
-    threads.emplace_back([&] {
-      for (size_t i; (i = next.fetch_add(1)) < children.size();) {
-        Child& c = *children[i];
-        if (!c.cancel.load()) {
-          broker.post([&fe, &c] { fe.task_start(c.spec->id, visible(c.spec->title)); });
-          run_child(c, broker, fe);
-          broker.post([&fe, &c] { fe.task_end(c.spec->id); });
-        } else {
-          c.stop = "cancelled";
-        }
-        const std::string line = c.label + ": " + (c.stop == "end_turn" ? "done" : c.stop) + " in " +
-                                 std::to_string(static_cast<long>(c.seconds)) + " s";
-        broker.post([&fe, line] { fe.notice(Frontend::Level::Info, visible(line)); });
-        broker.finished();
-      }
-    });
-  broker.serve(children.size(), [&] {
-    if (cancel.load())
-      for (auto& c : children) c->cancel.store(true);
-  });
-  for (auto& t : threads) t.join();
-
-  size_t done = 0;
-  for (const auto& c : children) done += c->stop == "end_turn";
+  const auto done = std::ranges::count_if(children, [](const auto& c) { return c->stop == "end_turn"; });
   std::string out = "Task group" + (request.title.empty() ? "" : " \"" + request.title + "\"") + ": " +
                     std::to_string(done) + " of " + std::to_string(children.size()) + " finished.\n";
   size_t budget = kMaxReports;
   for (const auto& c : children) {
     used += c->usage;
-    const std::string status = c->stop == "end_turn" ? "done" : c->stop == "max_turns" ? "stopped at its turn limit"
-                               : c->stop == "denied" ? "stopped early, after an action was declined" : c->stop;
-    const std::string used_up = !c->agent ? tokens(c->usage.input + c->usage.cache_read + c->usage.cache_write) + " in / " +
-                                                tokens(c->usage.output) + " out, "
-                                : c->cost.empty() ? "" : c->cost + ", ";
-    out += "\n## " + c->spec->id + " — " + status + "\n" + c->spec->role + ", " + c->runs_on + ", " + used_up +
-           std::to_string(static_cast<long>(c->seconds)) + " s\n";
-    if (!c->notes.empty()) out += "[serane] " + clip_text(c->notes, 2000) + "\n";
-    std::string report = c->failure.empty() ? c->report : "error: " + c->failure + (c->report.empty() ? "" : "\n\n" + c->report);
-    if (report.empty()) report = "(no report)";
-    const size_t cap = std::min(kMaxReport, budget);
-    if (report.size() > cap) report = clip_text(report, cap) + "\n[report cut off]";
-    budget -= std::min(budget, report.size());
-    out += "\n" + report + "\n";
+    out += section(*c, budget);
   }
   if (cancel.load()) out += "\nThe user interrupted the group. Tasks that didn't finish may have changed some of their files.";
   return {out, done == 0, Value()};

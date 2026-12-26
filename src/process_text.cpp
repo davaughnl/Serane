@@ -19,30 +19,25 @@ size_t unfinished_utf8(const std::string& s) {
 // Three or more identical non-blank lines become the line and a count, when that is shorter (after caveman's repetition
 // folding).
 std::string fold_repeats(const std::string& text) {
+  const std::string_view all(text);
   std::string out;
   out.reserve(text.size());
-  size_t pos = 0;
-  while (pos < text.size()) {
-    size_t end = text.find('\n', pos);
-    if (end == std::string::npos) {  // the last, unfinished line
-      out.append(text, pos, std::string::npos);
+  for (size_t pos = 0; pos < all.size();) {
+    const size_t end = all.find('\n', pos);
+    if (end == std::string_view::npos) {  // the last, unfinished line
+      out.append(all.substr(pos));
       break;
     }
-    const std::string_view line(text.data() + pos, end - pos);
-    size_t next = end + 1, run = 1;
-    while (next + line.size() < text.size() && text[next + line.size()] == '\n' &&
-           std::string_view(text.data() + next, line.size()) == line) {
-      next += line.size() + 1;
-      ++run;
-    }
+    const std::string_view line = all.substr(pos, end + 1 - pos);  // with its newline
+    size_t run = 1;
+    while (all.substr(pos + run * line.size(), line.size()) == line) ++run;
     out.append(line);
-    out += '\n';
     const std::string note = "... [the line above repeats " + std::to_string(run - 1) + " more times] ...\n";
-    if (run >= 3 && line.find_first_not_of(" \t") != std::string_view::npos && note.size() < (run - 1) * (line.size() + 1))
+    if (run >= 3 && line.find_first_not_of(" \t\n") != std::string_view::npos && note.size() < (run - 1) * line.size())
       out += note;
     else
-      for (size_t i = 1; i < run; ++i) (out.append(line)) += '\n';
-    pos = next;
+      for (size_t i = 1; i < run; ++i) out.append(line);
+    pos += run * line.size();
   }
   return out;
 }

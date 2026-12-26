@@ -38,22 +38,29 @@ bool confirm(Term& term, const std::string& question) {
   return r == ReadResult::Line && (answer == "y" || answer == "Y" || answer == "yes");
 }
 
+// The words, each with `before` it, or `first` before the first one.
+std::string spread(const std::vector<std::string>& words, const char* first, const char* before) {
+  std::string out;
+  for (const std::string& word : words) out += (out.empty() ? first : before) + word;
+  return out;
+}
+
+std::string runs(const McpServerConfig& s) {
+  return (s.type == "http" ? "connects to " + s.url : "runs " + s.command) + spread(s.args, " ", " ");
+}
+
+std::string after_colon(const std::string& text) { return text.empty() ? "" : ": " + visible(text); }
+
+// What a plugin is and everything it would add, one item per line.
 void describe(Term& term, const Plugin& p) {
   term.styled(ansi::bold, visible(p.name));
-  term.out((p.version.empty() ? "" : " " + visible(p.version)) + (p.project ? " (project)" : "") +
-           (p.description.empty() ? "" : ": " + visible(p.description)) + "\n");
-  for (const McpServerConfig& s : p.servers) {
-    std::string runs = s.type == "http" ? "connects to " + s.url : "runs " + s.command;
-    for (const std::string& a : s.args) runs += " " + a;
-    term.out("  MCP server " + visible(s.name) + " " + visible(runs) + "\n");
-  }
-  for (const Hook& h : p.hooks) {
-    std::string tools;
-    for (const std::string& t : h.tools) tools += (tools.empty() ? " on " : ", ") + t;
-    term.out(std::string("  hook ") + hook_event_name(h.event) + visible(tools) + "\n");
-  }
-  for (const PluginCommand& c : p.commands) term.out("  command " + visible(c.name) + (c.about.empty() ? "" : ": " + visible(c.about)) + "\n");
-  for (const Skill& s : p.skills) term.out("  skill " + visible(s.name) + ": " + visible(clip_text(s.description, 200)) + "\n");
+  const std::string version = p.version.empty() ? "" : " " + visible(p.version);
+  term.out(version + (p.project ? " (project)" : "") + after_colon(p.description) + "\n");
+  const auto item = [&term](const std::string& line) { term.out("  " + line + "\n"); };
+  for (const McpServerConfig& s : p.servers) item("MCP server " + visible(s.name) + " " + visible(runs(s)));
+  for (const Hook& h : p.hooks) item(std::string("hook ") + hook_event_name(h.event) + visible(spread(h.tools, " on ", ", ")));
+  for (const PluginCommand& c : p.commands) item("command " + visible(c.name) + after_colon(c.about));
+  for (const Skill& s : p.skills) item("skill " + visible(s.name) + ": " + visible(clip_text(s.description, 200)));
 }
 
 // Removed on scope exit unless `path` was cleared.
@@ -91,6 +98,38 @@ bool copy(const std::string& from, const std::string& to, std::string& error) {
   return !ec;
 }
 
+// Reads the plugin in `dir`, and checks that all of it can be fingerprinted.
+bool read_whole(const std::string& dir, const std::string& cwd, Plugin& p, std::string& error, std::vector<std::string>& warnings) {
+  p = {};
+  warnings.clear();
+  return read_plugin(dir, cwd, p, error, warnings) && !plugin_digest(p.dir, error).empty();
+}
+
+// Puts the plugin at `source`, a folder or a git URL, into the empty folder `to`.
+bool stage(const std::string& source, const std::string& to, const std::string& cwd, Term& term, std::string& error) {
+  if (source.find("://") != source.npos || source.starts_with("git@")) {
+    if (!fetch(source, to, term, error)) return false;
+    std::error_code ec;
+    fs::remove_all(to + "/.git", ec);
+    return true;
+  }
+  // A folder is checked before it is copied: it could be a large one that isn't a plugin.
+  Plugin p;
+  std::vector<std::string> warnings;
+  return read_whole(expand_home(source), cwd, p, error, warnings) && copy(p.dir, to, error);
+}
+
+// Whether the user agrees to install what was just described. `status` is what to exit with if not.
+bool agreed(const Plugin& p, bool yes, Term& term, int& status) {
+  if (yes) return true;
+  if (!can_ask_user()) {
+    status = fail("not installed: there is no terminal to ask in; add -y to install without asking");
+    return false;
+  }
+  status = 1;
+  return confirm(term, p.servers.empty() ? "Install it?" : "Its MCP servers run on this machine as you. Install it?");
+}
+
 int add(const std::string& source, const std::string& cwd, bool yes, Term& term) {
   const std::string root = user_plugin_dir();
   std::error_code ec;
@@ -99,25 +138,15 @@ int add(const std::string& source, const std::string& cwd, bool yes, Term& term)
   if (!mkdtemp(temp.data())) return fail("can't make a folder in " + root);
   Staging staging{temp};
 
-  std::vector<std::string> warnings;
   Plugin p;
-  const bool remote = source.find("://") != source.npos || source.rfind("git@", 0) == 0;
-  // A folder is checked before it is copied: it could be a large one that isn't a plugin.
-  if (!remote && (!read_plugin(expand_home(source), cwd, p, error, warnings) || plugin_digest(p.dir, error).empty())) return fail(error);
-  if (!(remote ? fetch(source, temp, term, error) : copy(p.dir, temp, error))) return fail(error);
-  if (remote) fs::remove_all(temp + "/.git", ec);
-  p = {};
-  warnings.clear();
-  if (!read_plugin(temp, cwd, p, error, warnings) || plugin_digest(temp, error).empty()) return fail(error);
-
+  std::vector<std::string> warnings;
+  if (!stage(source, temp, cwd, term, error) || !read_whole(temp, cwd, p, error, warnings)) return fail(error);
   const std::string to = root + "/" + p.name;
   if (fs::exists(fs::symlink_status(to, ec))) return fail(p.name + " is already installed; to replace it, remove it first: serane plugin remove " + p.name);
   describe(term, p);
   warn(term, warnings);
-  if (!yes) {
-    if (!can_ask_user()) return fail("not installed: there is no terminal to ask in; add -y to install without asking");
-    if (!confirm(term, p.servers.empty() ? "Install it?" : "Its MCP servers run on this machine as you. Install it?")) return 1;
-  }
+  if (int status = 0; !agreed(p, yes, term, status)) return status;
+
   fs::permissions(temp, fs::perms::owner_all, ec);
   fs::rename(temp, to, ec);
   if (ec) return fail("can't install it: " + ec.message());

@@ -54,8 +54,12 @@ class CallServer {
     std::string data;
   };
   CallServer() = default;
+  bool listen_at(const std::string& path);
   void run();
+  void accept_client(std::vector<Client>& clients) const;
   bool receive(Client& client);
+  void take_request(const Client& client);  // queues it, or says why not
+  bool next_call(Call& call);
 
   std::string path_, key_;
   std::function<void()> notify_;

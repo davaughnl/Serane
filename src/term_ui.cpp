@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "composer.hpp"
 #include "display_path.hpp"
@@ -22,25 +23,47 @@
 namespace ax {
 
 namespace {
+
+// Empties the pipe that signalled there may be something to do, so poll doesn't spin on it.
+void drain(int fd) {
+  char buf[64];
+  while (::read(fd, buf, sizeof buf) > 0) {}
+}
+
+// Ctrl-C arrived while waiting for input: true once per press.
+bool interrupted() { return errno == EINTR && g_cancel.exchange(false); }
+
 // Waits for stdin, or for wait->ready(). Returns Line when stdin can be read.
 ReadResult wait_idle(const IdleWait& wait) {
-  for (;;) {
-    if (wait.ready()) return ReadResult::Woken;
-    pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {wait.fd, POLLIN, 0}};
-    const long timeout = wait.timeout ? wait.timeout() : -1;
-    if (wait.ready()) return ReadResult::Woken;  // the timeout may have made something due
-    const int n = poll(fds, 2, timeout > INT32_MAX ? -1 : static_cast<int>(timeout));
+  pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {wait.fd, POLLIN, 0}};
+  while (!wait.ready()) {
+    const long due = wait.timeout ? wait.timeout() : -1;
+    if (wait.ready()) break;  // the timeout may have made something due
+    fds[0].revents = fds[1].revents = 0;
+    const int n = poll(fds, 2, due > INT32_MAX ? -1 : static_cast<int>(due));
     if (n < 0 && errno == EINTR) {
-      if (g_cancel.exchange(false)) return ReadResult::Interrupted;
+      if (interrupted()) return ReadResult::Interrupted;
       continue;
     }
-    if (fds[1].revents & POLLIN) {  // a signal: look again, and don't spin on it
-      char buf[64];
-      while (::read(wait.fd, buf, sizeof buf) > 0) {}
-    }
+    if (fds[1].revents & POLLIN) drain(wait.fd);
     if (n > 0 && fds[0].revents) return ReadResult::Line;
   }
+  return ReadResult::Woken;
 }
+
+// Whether the prompt goes on after `line`: it ends in a backslash, which is taken off, or more was pasted with it.
+bool goes_on(std::string& line, Term& term) {
+  if (line.ends_with('\\')) {
+    line.pop_back();
+    term.out("  ");
+    return true;
+  }
+  if (!isatty(STDIN_FILENO)) return false;
+  // A paste delivers its lines at once; typed lines never arrive this fast.
+  pollfd p{STDIN_FILENO, POLLIN, 0};
+  return poll(&p, 1, 15) > 0 && (p.revents & POLLIN);
+}
+
 }  // namespace
 
 ReadResult read_line(std::string& line, const IdleWait* wait) {
@@ -48,24 +71,20 @@ ReadResult read_line(std::string& line, const IdleWait* wait) {
   if (wait && wait->fd >= 0) {
     // The terminal is line-buffered: until Enter, typing isn't readable, so a wake can come in while the user
     // types. What they typed stays in the terminal's buffer, and the message box picks it up.
-    const ReadResult r = wait_idle(*wait);
-    if (r != ReadResult::Line) return r;
+    if (const ReadResult idle = wait_idle(*wait); idle != ReadResult::Line) return idle;
   }
-  char c;
-  for (;;) {
-    ssize_t r = ::read(STDIN_FILENO, &c, 1);
-    if (r == 1) {
+  for (char c;;) {
+    const ssize_t n = ::read(STDIN_FILENO, &c, 1);
+    if (n == 1) {
       if (c == '\n') return ReadResult::Line;
       line.push_back(c);
-    } else if (r == 0) {
+    } else if (n == 0) {
       return line.empty() ? ReadResult::Eof : ReadResult::Line;
-    } else if (errno == EINTR) {
-      if (g_cancel.exchange(false)) {
-        line.clear();
-        return ReadResult::Interrupted;
-      }
-    } else {
+    } else if (errno != EINTR) {
       return ReadResult::Eof;
+    } else if (interrupted()) {
+      line.clear();
+      return ReadResult::Interrupted;
     }
   }
 }
@@ -79,28 +98,18 @@ void discard_pending_input() {
 ReadResult read_prompt(std::string& input, Term& term, const IdleWait* wait) {
   input.clear();
   std::string line;
-  ReadResult r;
-  for (bool first = true;; first = false) {
-    r = read_line(line, first ? wait : nullptr);
-    if (r == ReadResult::Woken) return r;
-    if (r != ReadResult::Line) break;
-    bool more = false;
-    if (!line.empty() && line.back() == '\\') {
-      line.pop_back();
-      more = true;
-      term.out("  ");
-    } else if (isatty(STDIN_FILENO)) {
-      // A paste delivers its lines at once; typed lines never arrive this fast.
-      pollfd p{STDIN_FILENO, POLLIN, 0};
-      more = poll(&p, 1, 15) > 0 && (p.revents & POLLIN);
-    }
+  ReadResult r = read_line(line, wait);
+  if (r == ReadResult::Woken) return r;
+  while (r == ReadResult::Line) {
+    const bool more = goes_on(line, term);
     input += line;
     if (!more) break;
     input += "\n";
+    r = read_line(line);
   }
   term.mark_line_start();
   if (r == ReadResult::Interrupted) return r;
-  return (r == ReadResult::Line || !input.empty()) ? ReadResult::Line : ReadResult::Eof;
+  return r == ReadResult::Line || !input.empty() ? ReadResult::Line : ReadResult::Eof;
 }
 
 std::string fmt_tokens(int64_t n) {
@@ -151,10 +160,12 @@ void Term::diff(const std::vector<DiffLine>& lines) {
   std::lock_guard<std::recursive_mutex> g(mu_);
   ensure_newline();
   for (const DiffLine& l : lines) {
-    if (l.kind == '-') styled(ansi::red, "    - " + l.text + "\n");
-    else if (l.kind == '+') styled(ansi::green, "    + " + l.text + "\n");
-    else if (l.kind == '~') styled(ansi::bold, "    " + l.text + "\n");
-    else out("      " + l.text + "\n");
+    switch (l.kind) {
+      case '-': styled(ansi::red, "    - " + l.text + "\n"); break;
+      case '+': styled(ansi::green, "    + " + l.text + "\n"); break;
+      case '~': styled(ansi::bold, "    " + l.text + "\n"); break;
+      default: out("      " + l.text + "\n");
+    }
   }
 }
 
@@ -193,15 +204,15 @@ void Term::preview(const std::string& text, bool error, int max_lines) {
   std::lock_guard<std::recursive_mutex> g(mu_);
   ensure_newline();
   style(error ? ansi::red : ansi::dim);
-  size_t pos = 0;
-  for (int shown = 0; pos < text.size() && shown < max_lines; ++shown) {
-    const size_t nl = std::min(text.find('\n', pos), text.size());
-    std::string line = text.substr(pos, nl - pos);
-    if (line.size() > 160) line = line.substr(0, 160) + "…";
-    out((shown == 0 ? "  ⎿ " : "    ") + line + "\n");
-    pos = nl + 1;
+  constexpr size_t kWidth = 160;  // bytes of a line that are shown
+  std::string_view rest = text;
+  for (int shown = 0; !rest.empty() && shown < max_lines; ++shown) {
+    const size_t end = rest.find('\n');
+    const std::string_view line = rest.substr(0, end);
+    rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
+    out(std::string(shown ? "    " : "  ⎿ ") + std::string(line.substr(0, kWidth)) + (line.size() > kWidth ? "…\n" : "\n"));
   }
-  if (pos < text.size()) out("    …\n");
+  if (!rest.empty()) out("    …\n");
   style(ansi::reset);
 }
 
@@ -223,8 +234,7 @@ void TerminalFrontend::tool_output(const std::string&, std::string_view text) {
   // The box has one line: the last one that says something.
   const size_t end = text.find_last_not_of(" \t\r\n");
   if (end == std::string_view::npos) return;
-  const size_t nl = text.find_last_of('\n', end);
-  const size_t start = nl == std::string_view::npos ? 0 : nl + 1;
+  const size_t start = text.find_last_of('\n', end) + 1;  // 0 when there is only one line
   composer_->set_activity(std::string(text.substr(start, std::min<size_t>(end + 1 - start, 400))));
 }
 
@@ -291,39 +301,57 @@ void TerminalFrontend::task_end(const std::string& id) {
   if (status_) status_->task_ended(id);
 }
 
-Frontend::Approval TerminalFrontend::approve(const std::string&, const std::string& name, const json::Value& input,
-                                             const std::string& about, std::string& feedback) {
-  feedback.clear();
-  if (!can_ask_user()) {
-    if (!about.empty()) t_.styled(ansi::dim, "  " + visible(about) + "\n");
-    t_.styled(ansi::yellow, "  denied: approval needs a terminal (stdin is not a TTY); pass -y to allow tools\n");
-    return Approval::Deny;
+namespace {
+
+// Closes the message box for as long as this exists, so that what is typed into it can't answer a question.
+struct ComposerClosed {
+  Composer* composer;
+  explicit ComposerClosed(Composer* c) : composer(c) {
+    if (composer) composer->close();
   }
-  const SessionStatus::Asking asking(status_, name, input, about);
-  // So that what is typed into the message box can't be an answer.
-  struct Closed {
-    Composer* c;
-    explicit Closed(Composer* composer) : c(composer) { if (c) c->close(); }
-    ~Closed() { if (c) c->open(); }
-  } closed(composer_);
-  std::string scope = always_label(name, input, "");
-  if (!about.empty()) t_.styled(ansi::dim, "  " + visible(about) + "\n");
-  t_.diff(approval_details(name, input, ""));
-  notify("Serane needs your approval");
-  discard_pending_input();
+  ~ComposerClosed() {
+    if (composer) composer->open();
+  }
+};
+
+// The question whether to allow a call. `scope` is what "don't ask again" would cover, or "".
+Choices approval_choices(const std::string& name, const std::string& scope) {
   Choices choices{"  allow " + name + "?"};
   choices.items.push_back({"Yes", "", "y", 'y'});
   if (!scope.empty()) choices.items.push_back({"Yes, and don't ask again", "for " + scope, "a", 'a'});
   choices.items.push_back({"No", "", "n", 'n'});
+  choices.typed = static_cast<long>(choices.items.size());
   choices.items.push_back({"No, and tell serane what to do instead", "", "tell", 0});
-  choices.typed = static_cast<long>(choices.items.size() - 1);
   choices.typed_prompt = "or type what to do instead: ";
-  const Picked pick = pick_in_terminal(t_, choices);
+  return choices;
+}
+
+}  // namespace
+
+Frontend::Approval TerminalFrontend::approve(const std::string&, const std::string& name, const json::Value& input,
+                                             const std::string& about, std::string& feedback) {
+  feedback.clear();
+  const auto explain = [&] {
+    if (!about.empty()) t_.styled(ansi::dim, "  " + visible(about) + "\n");
+  };
+  if (!can_ask_user()) {
+    explain();
+    t_.styled(ansi::yellow, "  denied: approval needs a terminal (stdin is not a TTY); pass -y to allow tools\n");
+    return Approval::Deny;
+  }
+  const SessionStatus::Asking asking(status_, name, input, about);
+  const ComposerClosed closed(composer_);
+  const std::string scope = always_label(name, input, "");
+  explain();
+  t_.diff(approval_details(name, input, ""));
+  notify("Serane needs your approval");
+  discard_pending_input();
+  const Picked pick = pick_in_terminal(t_, approval_choices(name, scope));
   turn_started();
   if (pick.command == "y") return Approval::Allow;
   if (pick.command == "a") return Approval::AllowAlways;
   if (pick.interrupted) g_cancel.store(true);  // Ctrl-C at the question cancels the turn
-  feedback = pick.command == "tell" ? pick.text : "";
+  if (pick.command == "tell") feedback = pick.text;
   return Approval::Deny;  // no, esc or ctrl-c
 }
 
@@ -364,10 +392,13 @@ void TerminalFrontend::turn_end(const TurnStats& s) {
   end_thinking();
   markdown_.finish();
   t_.ensure_newline();
-  if (s.stop_reason == "cancelled") t_.styled(ansi::yellow, "[interrupted]\n");
-  else if (s.stop_reason == "max_tokens") t_.styled(ansi::yellow, "[response hit max_tokens]\n");
-  else if (s.stop_reason == "model_context_window_exceeded")
-    t_.styled(ansi::yellow, "[response cut off: the context window is full]\n");
+  static constexpr std::pair<const char*, const char*> kStops[] = {
+      {"cancelled", "[interrupted]\n"},
+      {"max_tokens", "[response hit max_tokens]\n"},
+      {"model_context_window_exceeded", "[response cut off: the context window is full]\n"},
+  };
+  for (const auto& [reason, message] : kStops)
+    if (s.stop_reason == reason) t_.styled(ansi::yellow, message);
   t_.styled(ansi::dim, "  " + turn_summary(s) + "\n");
   if (s.stop_reason != "cancelled") notify("Serane has finished");
   if (s.generation_requests) {

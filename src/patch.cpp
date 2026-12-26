@@ -5,7 +5,6 @@
 #include <filesystem>
 #include <optional>
 #include <set>
-#include <tuple>
 
 #include "digest.hpp"
 #include "file_io.hpp"
@@ -28,60 +27,214 @@ std::string_view trim(std::string_view s) { return trimmed_view(s, kSpace); }
 
 std::string_view trim_end(std::string_view s) { return s.substr(0, s.find_last_not_of(kSpace) + 1); }
 
-// "@@ -12,5 +12,6 @@ ...": a unified diff's line numbers, not a line of the file.
-bool unified_header(std::string_view line) {
-  size_t i = 3;
-  auto range = [&](char sign) {
-    if (i >= line.size() || line[i] != sign) return false;
-    const size_t digits = ++i;
-    while (i < line.size() && (std::isdigit(static_cast<unsigned char>(line[i])) || line[i] == ',')) ++i;
-    return i > digits;
-  };
-  if (!range('-') || i >= line.size() || line[i++] != ' ' || !range('+')) return false;
-  return line.substr(i, 3) == " @@" || i == line.size();
-}
-
-bool is_file_header(std::string_view line) {
-  return line.starts_with(kAdd) || line.starts_with(kDelete) || line.starts_with(kUpdate) || trim(line) == kEnd;
-}
-
 std::vector<std::string> split_lines(std::string_view text) {
   std::vector<std::string> out;
-  for (size_t pos = 0, end = 0; pos <= text.size(); pos = end + 1) {
-    end = std::min(text.find('\n', pos), text.size());
-    std::string_view line = text.substr(pos, end - pos);
+  for (;;) {
+    const size_t nl = text.find('\n');
+    std::string_view line = text.substr(0, nl);
     if (line.ends_with('\r')) line.remove_suffix(1);
     out.emplace_back(line);
+    if (nl == std::string_view::npos) return out;
+    text.remove_prefix(nl + 1);
   }
-  return out;
 }
 
 std::string clip(std::string_view s, size_t max = 120) {
   return s.size() <= max ? std::string(s) : std::string(s.substr(0, max)) + "…";
 }
 
+// ---- Reading the patch ----
+
+const char* kFormat =
+    "The patch must start with '*** Begin Patch' and end with '*** End Patch'. Each file starts with "
+    "'*** Add File: <path>' (then every line starts with +), '*** Delete File: <path>', or "
+    "'*** Update File: <path>' (optionally '*** Move to: <path>'), then sections that start with '@@' or "
+    "'@@ <a line to find first>', with lines starting with ' ' (unchanged), '-' (removed) or '+' (added).";
+
+// "@@ -12,5 +12,6 @@ ...": a unified diff's line numbers, not a line of the file.
+bool unified_header(std::string_view line) {
+  size_t i = 3;
+  auto range = [&](char sign) {
+    if (i >= line.size() || line[i] != sign) return false;
+    const size_t digits = ++i;
+    i = std::min(line.find_first_not_of("0123456789,", digits), line.size());
+    return i > digits;
+  };
+  if (!range('-') || i >= line.size() || line[i++] != ' ' || !range('+')) return false;
+  return i == line.size() || line.substr(i, 3) == " @@";
+}
+
+bool is_file_header(std::string_view line) {
+  return line.starts_with(kAdd) || line.starts_with(kDelete) || line.starts_with(kUpdate) || trim(line) == kEnd;
+}
+
+// The lines between "*** Begin Patch" and "*** End Patch", read one file at a time.
+class PatchReader {
+ public:
+  explicit PatchReader(std::string_view text) : lines_(split_lines(trim(text))) { strip_heredoc(); }
+
+  bool read(std::vector<PatchFile>& files, std::string& error) {
+    if (!bounded()) {
+      error = lines_.empty() || trim(lines_.front()) != kBegin
+                  ? "Invalid patch: the first line must be '*** Begin Patch'."
+                  : "Invalid patch: the last line must be '*** End Patch'.";
+      error += " " + std::string(kFormat);
+      return false;
+    }
+    end_ = lines_.size() - 1;
+    for (at_ = 1; at_ < end_;) {
+      if (!next_file(files)) {
+        error = error_;
+        return false;
+      }
+    }
+    return true;
+  }
+
+ private:
+  bool bounded() const {
+    return lines_.size() >= 2 && trim(lines_.front()) == kBegin && trim(lines_.back()) == kEnd;
+  }
+
+  void strip_heredoc() {
+    if (bounded() || lines_.size() < 4) return;
+    const std::string_view first = trim(lines_.front());
+    const bool opens = first == "<<EOF" || first == "<<'EOF'" || first == "<<\"EOF\"";
+    if (!opens || !trim(lines_.back()).ends_with("EOF")) return;
+    lines_.erase(lines_.begin());
+    lines_.pop_back();
+  }
+
+  bool fail(size_t line, const std::string& why) {
+    error_ = "Invalid patch, line " + std::to_string(line + 1) + ": " + why + " " + kFormat;
+    return false;
+  }
+
+  // Whether the current line is `header`; if so, what follows it, and on to the next line.
+  bool take(std::string_view header, std::string& rest) {
+    if (!lines_[at_].starts_with(header)) return false;
+    rest = trim(std::string_view(lines_[at_]).substr(header.size()));
+    ++at_;
+    return true;
+  }
+
+  bool next_file(std::vector<PatchFile>& files) {
+    PatchFile f;
+    const size_t header = at_;
+    if (take(kAdd, f.path)) {
+      f.kind = PatchFile::Kind::Add;
+      added_lines(f.content);
+    } else if (take(kDelete, f.path)) {
+      f.kind = PatchFile::Kind::Delete;
+    } else if (take(kUpdate, f.path)) {
+      if (at_ < end_) take(kMove, f.move_to);
+      if (!sections(f)) return false;
+      const bool changes = std::any_of(f.chunks.begin(), f.chunks.end(),
+                                       [](const PatchChunk& c) { return c.old_lines != c.new_lines; });
+      if (!changes && f.move_to.empty()) return fail(header, "the Update File section for " + f.path + " changes nothing.");
+    } else if (trim(lines_[at_]).empty()) {
+      ++at_;
+      return true;
+    } else {
+      return fail(at_, "expected '*** Add File:', '*** Delete File:' or '*** Update File:', not '" + clip(lines_[at_]) +
+                           "'.");
+    }
+    if (f.path.empty()) return fail(at_ - 1, "a file without a path.");
+    files.push_back(std::move(f));
+    return true;
+  }
+
+  void added_lines(std::string& content) {
+    while (at_ < end_) {
+      if (lines_[at_].starts_with("+")) {
+        content += lines_[at_++].substr(1) + "\n";
+        continue;
+      }
+      // A blank line the model didn't mark with +, when more of the file follows.
+      size_t next = at_;
+      while (next < end_ && trim(lines_[next]).empty()) ++next;
+      if (next == at_ || next >= end_ || !lines_[next].starts_with("+")) return;
+      content.append(next - at_, '\n');
+      at_ = next;
+    }
+  }
+
+  // The "@@" sections of an Update File.
+  bool sections(PatchFile& f) {
+    PatchChunk* chunk = nullptr;
+    for (; at_ < end_ && !is_file_header(lines_[at_]); ++at_) {
+      const std::string& line = lines_[at_];
+      if (trim(line) == kEndOfFile) {
+        if (!chunk) return fail(at_, "'*** End of File' before any change.");
+        chunk->end_of_file = true;
+      } else if (line == "@@" || line.starts_with("@@ ")) {
+        chunk = &f.chunks.emplace_back();
+        if (line.size() > 3 && !unified_header(line)) chunk->context = line.substr(3);
+      } else {
+        if (!chunk) chunk = &f.chunks.emplace_back();  // the first section may leave out its @@
+        if (chunk->end_of_file) return fail(at_, "a change after '*** End of File'; start another section with '@@'.");
+        if (!change_line(line, *chunk))
+          return fail(at_, "'" + clip(line) + "' in the changes to " + f.path + " doesn't start with ' ', '-', '+' or '@@'.");
+      }
+    }
+    return true;
+  }
+
+  static bool change_line(const std::string& line, PatchChunk& chunk) {
+    const char mark = line.empty() ? ' ' : line.front();
+    if (mark != ' ' && mark != '-' && mark != '+') return false;
+    const std::string text = line.empty() ? std::string() : line.substr(1);
+    if (mark == ' ') chunk.context_at.emplace_back(chunk.old_lines.size(), chunk.new_lines.size());
+    if (mark != '+') chunk.old_lines.push_back(text);
+    if (mark != '-') chunk.new_lines.push_back(text);
+    return true;
+  }
+
+  std::vector<std::string> lines_;
+  size_t at_ = 0, end_ = 0;
+  std::string error_;
+};
+
+// ---- Applying sections to a file's lines ----
+
+// The character that starts at s[i], and its length in bytes. Only two and three byte forms are decoded: nothing
+// longer is replaced.
+std::pair<unsigned, size_t> decode(std::string_view s, size_t i) {
+  const unsigned char c = static_cast<unsigned char>(s[i]);
+  if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) return {(c & 0x1Fu) << 6 | (s[i + 1] & 0x3F), 2};
+  if ((c & 0xF0) == 0xE0 && i + 2 < s.size())
+    return {(c & 0x0Fu) << 12 | (s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F), 3};
+  return {c, 1};
+}
+
 // Typographic dashes, quotes and spaces as their ASCII forms, as Codex's last matching pass does.
 std::string normalise(std::string_view s) {
+  struct Range {
+    unsigned first, last;
+    char ascii;
+  };
+  static constexpr Range kRanges[] = {
+      {0x2010, 0x2015, '-'}, {0x2212, 0x2212, '-'}, {0x2018, 0x201B, '\''}, {0x201C, 0x201F, '"'}, {0xA0, 0xA0, ' '},
+      {0x2002, 0x200A, ' '}, {0x202F, 0x202F, ' '}, {0x205F, 0x205F, ' '},  {0x3000, 0x3000, ' '},
+  };
   s = trim(s);
   std::string out;
   out.reserve(s.size());
   for (size_t i = 0; i < s.size();) {
-    const unsigned char c = static_cast<unsigned char>(s[i]);
-    unsigned cp = c;
-    size_t len = 1;
-    if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) cp = (c & 0x1Fu) << 6 | (s[i + 1] & 0x3F), len = 2;
-    else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) cp = (c & 0x0Fu) << 12 | (s[i + 1] & 0x3F) << 6 | (s[i + 2] & 0x3F), len = 3;
-    char ascii = 0;
-    if ((cp >= 0x2010 && cp <= 0x2015) || cp == 0x2212) ascii = '-';
-    else if (cp >= 0x2018 && cp <= 0x201B) ascii = '\'';
-    else if (cp >= 0x201C && cp <= 0x201F) ascii = '"';
-    else if (cp == 0xA0 || (cp >= 0x2002 && cp <= 0x200A) || cp == 0x202F || cp == 0x205F || cp == 0x3000) ascii = ' ';
-    if (ascii) out.push_back(ascii);
-    else out.append(s.substr(i, len));
-    i += len;
+    const auto [cp, length] = decode(s, i);
+    const auto range = std::find_if(std::begin(kRanges), std::end(kRanges),
+                                    [cp = cp](const Range& r) { return cp >= r.first && cp <= r.last; });
+    if (range != std::end(kRanges)) out.push_back(range->ascii);
+    else out.append(s.substr(i, length));
+    i += length;
   }
   return out;
 }
+
+bool exactly(const std::string& a, const std::string& b) { return a == b; }
+bool but_for_line_ends(const std::string& a, const std::string& b) { return trim_end(a) == trim_end(b); }
+bool but_for_margins(const std::string& a, const std::string& b) { return trim(a) == trim(b); }
+bool but_for_typography(const std::string& a, const std::string& b) { return normalise(a) == normalise(b); }
 
 // Where pattern starts in lines, at or after `start`; at the end of the file if eof. Tries exact
 // matches first, then looser ones.
@@ -89,29 +242,116 @@ std::optional<size_t> seek(const std::vector<std::string>& lines, const std::vec
                            bool eof) {
   if (pattern.empty()) return start;
   if (pattern.size() > lines.size()) return std::nullopt;
-  const size_t last = lines.size() - pattern.size();
-  const size_t from = eof ? std::max(last, start) : start;
-  using Same = bool (*)(const std::string&, const std::string&);
-  const Same passes[] = {
-      [](const std::string& a, const std::string& b) { return a == b; },
-      [](const std::string& a, const std::string& b) { return trim_end(a) == trim_end(b); },
-      [](const std::string& a, const std::string& b) { return trim(a) == trim(b); },
-      [](const std::string& a, const std::string& b) { return normalise(a) == normalise(b); },
-  };
-  for (Same same : passes)
-    for (size_t i = from; i <= last; ++i) {
-      size_t k = 0;
-      while (k < pattern.size() && same(lines[i + k], pattern[k])) ++k;
-      if (k == pattern.size()) return i;
-    }
+  const size_t from = eof ? std::max(lines.size() - pattern.size(), start) : start;
+  if (from >= lines.size()) return std::nullopt;
+  for (const auto same : {exactly, but_for_line_ends, but_for_margins, but_for_typography}) {
+    const auto found = std::search(lines.begin() + static_cast<long>(from), lines.end(), pattern.begin(), pattern.end(), same);
+    if (found != lines.end()) return static_cast<size_t>(found - lines.begin());
+  }
   return std::nullopt;
 }
 
-const char* kFormat =
-    "The patch must start with '*** Begin Patch' and end with '*** End Patch'. Each file starts with "
-    "'*** Add File: <path>' (then every line starts with +), '*** Delete File: <path>', or "
-    "'*** Update File: <path>' (optionally '*** Move to: <path>'), then sections that start with '@@' or "
-    "'@@ <a line to find first>', with lines starting with ' ' (unchanged), '-' (removed) or '+' (added).";
+// Lines [at, at + remove) of the file give way to `insert`.
+struct Edit {
+  size_t at, remove;
+  std::vector<std::string> insert;
+};
+
+// Finds each section of one file's changes in turn, and notes what it replaces.
+class SectionMatcher {
+ public:
+  SectionMatcher(const std::vector<std::string>& lines, const std::string& path) : lines_(lines), path_(path) {}
+
+  std::vector<Edit>& edits() { return edits_; }
+
+  bool add(const PatchChunk& c, std::string& error) {
+    if (!c.context.empty() && !skip_to(c.context, error)) return false;
+    if (c.old_lines.empty()) {  // only additions: after the @@ line, else at the end
+      edits_.push_back({c.context.empty() || c.end_of_file ? lines_.size() : after_, 0, c.new_lines});
+      return true;
+    }
+    std::vector<std::string> before = c.old_lines, after = c.new_lines;
+    const auto found = find(c, before, after);
+    if (!found) {
+      error = not_found(c);
+      return false;
+    }
+    replace_changed(c, *found, before.size(), after);
+    after_ = *found + before.size();
+    return true;
+  }
+
+ private:
+  bool skip_to(const std::string& context, std::string& error) {
+    const auto found = seek(lines_, {context}, after_, false);
+    if (!found) {
+      error = "Not applied: can't find the line '" + clip(context) + "' (after '@@') in " + path_ +
+              (after_ ? " after line " + std::to_string(after_) : "") + ". Re-read the file and retry.";
+      return false;
+    }
+    after_ = *found + 1;
+    return true;
+  }
+
+  std::optional<size_t> find(const PatchChunk& c, std::vector<std::string>& before, std::vector<std::string>& after) const {
+    if (auto found = seek(lines_, before, after_, c.end_of_file)) return found;
+    // The @@ line given again as the first unchanged line.
+    if (!c.context.empty() && after_ > 0)
+      if (auto found = seek(lines_, before, after_ - 1, c.end_of_file)) return found;
+    if (!before.back().empty()) return std::nullopt;
+    before.pop_back();  // a blank last line the file doesn't have
+    if (!after.empty() && after.back().empty()) after.pop_back();
+    return seek(lines_, before, after_, c.end_of_file);
+  }
+
+  std::string not_found(const PatchChunk& c) const {
+    std::string shown;
+    for (size_t k = 0; k < c.old_lines.size() && k < 12; ++k) shown += "\n" + clip(c.old_lines[k], 200);
+    if (c.old_lines.size() > 12) shown += "\n…";
+    return "Not applied: can't find these lines in " + path_ + ":" + shown +
+           "\nUnchanged (' ') and removed ('-') lines must match the file. Re-read it and retry. No file was changed.";
+  }
+
+  // Unchanged lines stay as they are in the file, even if they only matched loosely: only what lies between them
+  // is replaced.
+  void replace_changed(const PatchChunk& c, size_t found, size_t length, const std::vector<std::string>& after) {
+    size_t old_from = 0, new_from = 0;
+    auto gap_ends = [&](size_t old_to, size_t new_to) {
+      if (old_from != old_to || new_from != new_to)
+        edits_.push_back({found + old_from, old_to - old_from,
+                          {after.begin() + static_cast<long>(new_from), after.begin() + static_cast<long>(new_to)}});
+      old_from = old_to + 1;
+      new_from = new_to + 1;
+    };
+    for (const auto& [old_at, new_at] : c.context_at) {
+      if (old_at >= length || new_at >= after.size()) break;
+      gap_ends(old_at, new_at);
+    }
+    gap_ends(length, after.size());
+  }
+
+  const std::vector<std::string>& lines_;
+  const std::string& path_;
+  size_t after_ = 0;  // the next section is looked for from here
+  std::vector<Edit> edits_;
+};
+
+// The lines with the edits made. Edits don't overlap, and ones at the same place keep their order.
+std::vector<std::string> spliced(const std::vector<std::string>& lines, std::vector<Edit>& edits) {
+  std::stable_sort(edits.begin(), edits.end(), [](const Edit& a, const Edit& b) { return a.at < b.at; });
+  std::vector<std::string> out;
+  size_t kept = 0;  // lines of the original dealt with
+  auto keep_to = [&](size_t to) {
+    for (; kept < to; ++kept) out.push_back(lines[kept]);
+  };
+  for (const Edit& e : edits) {
+    keep_to(e.at);
+    out.insert(out.end(), e.insert.begin(), e.insert.end());
+    kept += e.remove;
+  }
+  keep_to(lines.size());
+  return out;
+}
 
 // The files of an apply_patch call; none if it doesn't parse.
 std::vector<PatchFile> parsed(const json::Value& input) {
@@ -121,92 +361,116 @@ std::vector<PatchFile> parsed(const json::Value& input) {
   return files;
 }
 
+// ---- Changing the files ----
+
+// One file's change, worked out and ready to be made.
+struct Step {
+  const PatchFile* file = nullptr;
+  std::string from, to, after, digest;
+  FileStamp stamp;
+
+  bool moves() const { return to != from; }
+
+  // "" while nothing has changed the file since its new content was worked out.
+  std::string stale() const {
+    if (file->kind == PatchFile::Kind::Add)
+      return stamp.size >= 0 || stamp_of(from).size < 0 ? "" : file->path + " appeared meanwhile.";
+    if (stamp_of(from) != stamp || file_digest(from) != digest)
+      return file->path + " changed while the patch was prepared. Re-read it and retry.";
+    return "";
+  }
+
+  // Deletes, writes or moves the file and records it; `done` gets its line of the report.
+  bool make(ToolResult& result, std::string& done, std::string& why) const {
+    if (file->kind == PatchFile::Kind::Delete) {
+      if (why = stale(); !why.empty()) return false;
+      std::error_code ec;
+      if (!fs::remove(from, ec)) {
+        why = "can't delete it: " + (ec ? ec.message() : "it's gone");
+        return false;
+      }
+      result.changes.push_back({from, "", false, true});
+      done += "\nD " + file->path;
+      return true;
+    }
+    const bool added = file->kind == PatchFile::Kind::Add;
+    if (!write_all(to, after, why, [this] { return stale(); })) return false;
+    result.changes.push_back({to, sha256(after), added, false});
+    if (moves()) {
+      std::error_code ec;
+      fs::remove(from, ec);
+      result.changes.push_back({from, "", false, true});
+      done += "\nM " + file->path + " -> " + file->move_to;
+    } else {
+      done += (added ? "\nA " : "\nM ") + file->path;
+    }
+    done += " (" + lines_text(after) + ")";
+    return true;
+  }
+};
+
+// Every file's new content, worked out before any is written. "" or why nothing can be applied.
+std::string plan(const std::vector<PatchFile>& files, const ToolContext& ctx, std::vector<Step>& steps) {
+  std::set<std::string> named;
+  for (const PatchFile& f : files) {
+    Step s;
+    s.file = &f;
+    s.from = resolve_tool_path(ctx, f.path);
+    s.to = f.move_to.empty() ? s.from : resolve_tool_path(ctx, f.move_to);
+    if (!named.insert(s.from).second || (s.moves() && !named.insert(s.to).second))
+      return "Not applied: the patch names " + f.path + (f.move_to.empty() ? "" : " or " + f.move_to) +
+             " twice. Put all changes to a file in one section.";
+    std::error_code same_ec;
+    for (const Step& earlier : steps)
+      for (const std::string& p : {s.from, s.to})
+        if (fs::equivalent(p, earlier.from, same_ec) || fs::equivalent(p, earlier.to, same_ec))
+          return "Not applied: " + f.path + " is the same file as " + earlier.file->path +
+                 ". Put all changes to a file in one section.";
+    s.stamp = stamp_of(s.from);
+    std::string before, error;
+    if (f.kind == PatchFile::Kind::Add) {
+      s.after = f.content;
+    } else if (!read_all(s.from, before, error)) {
+      return "Not applied: can't " + std::string(f.kind == PatchFile::Kind::Delete ? "delete " : "update ") + f.path +
+             ": " + error + ". No file was changed.";
+    } else if (f.kind == PatchFile::Kind::Update && !apply_chunks(before, f.chunks, f.path, s.after, error)) {
+      return error;
+    }
+    s.digest = sha256(before);
+    std::error_code ec;
+    if (s.moves() && fs::exists(s.to, ec))
+      return "Not applied: can't move " + f.path + " to " + f.move_to + ", which already exists. No file was changed.";
+    steps.push_back(std::move(s));
+  }
+  return "";
+}
+
+PatchPreview preview(const PatchFile& f, const ToolContext& ctx) {
+  PatchPreview p;
+  const std::string from = resolve_tool_path(ctx, f.path);
+  p.path = f.move_to.empty() ? from : resolve_tool_path(ctx, f.move_to);
+  if (p.path != from) p.moved_from = from;
+  p.exists = current_text(from, p.before);
+  p.applies = p.exists;
+  std::string error;
+  switch (f.kind) {
+    case PatchFile::Kind::Add:
+      p.after = f.content;
+      p.applies = true;
+      break;
+    case PatchFile::Kind::Update:
+      p.applies = p.exists && apply_chunks(p.before, f.chunks, f.path, p.after, error);
+      break;
+    case PatchFile::Kind::Delete: p.deleted = true; break;
+  }
+  return p;
+}
+
 }  // namespace
 
 bool parse_patch(const std::string& text, std::vector<PatchFile>& files, std::string& error) {
   files.clear();
-  std::vector<std::string> lines = split_lines(trim(text));
-  auto bounded = [&] { return lines.size() >= 2 && trim(lines.front()) == kBegin && trim(lines.back()) == kEnd; };
-  if (!bounded() && lines.size() >= 4) {
-    const std::string_view first = trim(lines.front());
-    if ((first == "<<EOF" || first == "<<'EOF'" || first == "<<\"EOF\"") && trim(lines.back()).ends_with("EOF")) {
-      lines.erase(lines.begin());
-      lines.pop_back();
-    }
-  }
-  if (!bounded()) {
-    error = lines.empty() || trim(lines.front()) != kBegin ? "Invalid patch: the first line must be '*** Begin Patch'."
-                                                          : "Invalid patch: the last line must be '*** End Patch'.";
-    error += " " + std::string(kFormat);
-    return false;
-  }
-  const size_t end = lines.size() - 1;
-  auto fail = [&](size_t i, const std::string& why) {
-    error = "Invalid patch, line " + std::to_string(i + 1) + ": " + why + " " + kFormat;
-    return false;
-  };
-  for (size_t i = 1; i < end;) {
-    const std::string& line = lines[i];
-    PatchFile f;
-    if (line.starts_with(kAdd)) {
-      f.kind = PatchFile::Kind::Add;
-      f.path = trim(std::string_view(line).substr(kAdd.size()));
-      for (++i; i < end; ++i) {
-        if (lines[i].starts_with("+")) {
-          f.content += lines[i].substr(1) + "\n";
-          continue;
-        }
-        // A blank line the model didn't mark with +, when more of the file follows.
-        size_t next = i;
-        while (next < end && trim(lines[next]).empty()) ++next;
-        if (next == i || next >= end || !lines[next].starts_with("+")) break;
-        for (; i < next; ++i) f.content += "\n";
-        --i;
-      }
-    } else if (line.starts_with(kDelete)) {
-      f.kind = PatchFile::Kind::Delete;
-      f.path = trim(std::string_view(line).substr(kDelete.size()));
-      ++i;
-    } else if (line.starts_with(kUpdate)) {
-      const size_t header = i;
-      f.path = trim(std::string_view(line).substr(kUpdate.size()));
-      if (++i < end && lines[i].starts_with(kMove)) f.move_to = trim(std::string_view(lines[i++]).substr(kMove.size()));
-      PatchChunk* chunk = nullptr;
-      for (; i < end && !is_file_header(lines[i]); ++i) {
-        const std::string& l = lines[i];
-        if (trim(l) == kEndOfFile) {
-          if (!chunk) return fail(i, "'*** End of File' before any change.");
-          chunk->end_of_file = true;
-          continue;
-        }
-        if (l == "@@" || l.starts_with("@@ ")) {
-          chunk = &f.chunks.emplace_back();
-          if (l.size() > 3 && !unified_header(l)) chunk->context = l.substr(3);
-          continue;
-        }
-        if (!chunk) chunk = &f.chunks.emplace_back();  // the first section may leave out its @@
-        if (chunk->end_of_file) return fail(i, "a change after '*** End of File'; start another section with '@@'.");
-        const char kind = l.empty() ? ' ' : l[0];
-        const std::string rest = l.empty() ? "" : l.substr(1);
-        if (kind == ' ') chunk->context_at.emplace_back(chunk->old_lines.size(), chunk->new_lines.size());
-        else if (kind != '-' && kind != '+')
-          return fail(i, "'" + clip(l) + "' in the changes to " + f.path + " doesn't start with ' ', '-', '+' or '@@'.");
-        if (kind != '+') chunk->old_lines.push_back(rest);
-        if (kind != '-') chunk->new_lines.push_back(rest);
-      }
-      const bool changes = std::any_of(f.chunks.begin(), f.chunks.end(),
-                                       [](const PatchChunk& c) { return c.old_lines != c.new_lines; });
-      if (!changes && f.move_to.empty()) return fail(header, "the Update File section for " + f.path + " changes nothing.");
-    } else if (trim(line).empty()) {
-      ++i;
-      continue;
-    } else {
-      return fail(i, "expected '*** Add File:', '*** Delete File:' or '*** Update File:', not '" + clip(line) + "'.");
-    }
-    if (f.path.empty()) return fail(i - 1, "a file without a path.");
-    files.push_back(std::move(f));
-  }
-  return true;
+  return PatchReader(text).read(files, error);
 }
 
 bool apply_chunks(const std::string& original, const std::vector<PatchChunk>& chunks, const std::string& path,
@@ -215,69 +479,19 @@ bool apply_chunks(const std::string& original, const std::vector<PatchChunk>& ch
   std::vector<std::string> lines = original.empty() ? std::vector<std::string>{} : split_lines(original);
   if (!original.empty() && ends_with_newline) lines.pop_back();
 
-  using Replacement = std::tuple<size_t, size_t, std::vector<std::string>>;  // start, how many lines, new lines
-  std::vector<Replacement> replacements;
-  size_t at = 0;
-  for (const PatchChunk& c : chunks) {
-    if (!c.context.empty()) {
-      const auto found = seek(lines, {c.context}, at, false);
-      if (!found) {
-        error = "Not applied: can't find the line '" + clip(c.context) + "' (after '@@') in " + path +
-                (at ? " after line " + std::to_string(at) : "") + ". Re-read the file and retry.";
-        return false;
-      }
-      at = *found + 1;
-    }
-    if (c.old_lines.empty()) {  // only additions: after the @@ line, else at the end
-      replacements.emplace_back(c.context.empty() || c.end_of_file ? lines.size() : at, 0, c.new_lines);
-      continue;
-    }
-    std::vector<std::string> pattern = c.old_lines, replacement = c.new_lines;
-    auto found = seek(lines, pattern, at, c.end_of_file);
-    // The @@ line given again as the first unchanged line.
-    if (!found && !c.context.empty() && at > 0) found = seek(lines, pattern, at - 1, c.end_of_file);
-    if (!found && pattern.back().empty()) {  // a blank last line the file doesn't have
-      pattern.pop_back();
-      if (!replacement.empty() && replacement.back().empty()) replacement.pop_back();
-      found = seek(lines, pattern, at, c.end_of_file);
-    }
-    if (!found) {
-      std::string shown;
-      for (size_t k = 0; k < c.old_lines.size() && k < 12; ++k) shown += "\n" + clip(c.old_lines[k], 200);
-      if (c.old_lines.size() > 12) shown += "\n…";
-      error = "Not applied: can't find these lines in " + path + ":" + shown +
-              "\nUnchanged (' ') and removed ('-') lines must match the file. Re-read it and retry. No file was changed.";
-      return false;
-    }
-    // Unchanged lines stay as they are in the file, even if they only matched loosely.
-    size_t old_from = 0, new_from = 0;
-    auto replace_up_to = [&](size_t old_to, size_t new_to) {
-      if (old_from != old_to || new_from != new_to)
-        replacements.emplace_back(*found + old_from, old_to - old_from,
-                                  std::vector<std::string>(replacement.begin() + new_from, replacement.begin() + new_to));
-    };
-    for (const auto& [old_at, new_at] : c.context_at) {
-      if (old_at >= pattern.size() || new_at >= replacement.size()) break;
-      replace_up_to(old_at, new_at);
-      old_from = old_at + 1;
-      new_from = new_at + 1;
-    }
-    replace_up_to(pattern.size(), replacement.size());
-    at = *found + pattern.size();
-  }
-  std::stable_sort(replacements.begin(), replacements.end(),
-                   [](const Replacement& a, const Replacement& b) { return std::get<0>(a) < std::get<0>(b); });
-  for (auto it = replacements.rbegin(); it != replacements.rend(); ++it) {
-    const auto& [start, count, with] = *it;
-    const auto from = lines.begin() + static_cast<long>(start);
-    lines.insert(lines.erase(from, from + static_cast<long>(count)), with.begin(), with.end());
-  }
+  SectionMatcher matcher(lines, path);
+  for (const PatchChunk& c : chunks)
+    if (!matcher.add(c, error)) return false;
+
   const std::string eol = original.find("\r\n") != std::string::npos ? "\r\n" : "\n";
   out.clear();
-  for (size_t i = 0; i < lines.size(); ++i) {
-    out += lines[i];
-    if (i + 1 < lines.size() || ends_with_newline) out += eol;
+  const char* gap = "";
+  for (const std::string& line : spliced(lines, matcher.edits())) {
+    out += gap;
+    out += line;
+    gap = eol.c_str();
   }
+  if (ends_with_newline && *gap) out += eol;  // unless no lines are left
   return true;
 }
 
@@ -305,22 +519,9 @@ std::vector<std::string> patch_added_paths(const json::Value& input) {
 }
 
 std::vector<PatchPreview> patch_previews(const json::Value& input, const std::string& cwd) {
-  std::vector<PatchPreview> out;
-  std::string error;
   const ToolContext ctx{cwd, nullptr};
-  for (const PatchFile& f : parsed(input)) {
-    PatchPreview p;
-    const std::string from = resolve_tool_path(ctx, f.path);
-    p.path = f.move_to.empty() ? from : resolve_tool_path(ctx, f.move_to);
-    if (p.path != from) p.moved_from = from;
-    p.exists = current_text(from, p.before);
-    p.deleted = f.kind == PatchFile::Kind::Delete;
-    if (f.kind == PatchFile::Kind::Add) p.after = f.content;
-    else if (f.kind == PatchFile::Kind::Update)
-      p.applies = p.exists && apply_chunks(p.before, f.chunks, f.path, p.after, error);
-    else p.applies = p.exists;
-    out.push_back(std::move(p));
-  }
+  std::vector<PatchPreview> out;
+  for (const PatchFile& f : parsed(input)) out.push_back(preview(f, ctx));
   return out;
 }
 
@@ -350,82 +551,19 @@ ToolResult apply_patch(const json::Value& input, const ToolContext& ctx) {
   if (!parse_patch(text, files, error)) return {error, true};
   if (files.empty()) return {"Not applied: the patch changes no files.", true};
 
-  // Work out every file's new content before writing any.
-  struct Step {
-    const PatchFile* file;
-    std::string from, to, after, digest;
-    FileStamp stamp;
-  };
   std::vector<Step> steps;
-  std::set<std::string> named;
-  for (const PatchFile& f : files) {
-    Step s{&f, resolve_tool_path(ctx, f.path), "", "", "", {}};
-    s.to = f.move_to.empty() ? s.from : resolve_tool_path(ctx, f.move_to);
-    if (!named.insert(s.from).second || (s.to != s.from && !named.insert(s.to).second))
-      return {"Not applied: the patch names " + f.path + (f.move_to.empty() ? "" : " or " + f.move_to) +
-                  " twice. Put all changes to a file in one section.", true};
-    std::error_code same_ec;
-    for (const Step& earlier : steps)
-      for (const std::string& p : {s.from, s.to})
-        if (fs::equivalent(p, earlier.from, same_ec) || fs::equivalent(p, earlier.to, same_ec))
-          return {"Not applied: " + f.path + " is the same file as " + earlier.file->path +
-                      ". Put all changes to a file in one section.", true};
-    s.stamp = stamp_of(s.from);
-    std::string before;
-    if (f.kind == PatchFile::Kind::Add) {
-      s.after = f.content;
-    } else if (!read_all(s.from, before, error)) {
-      return {"Not applied: can't " + std::string(f.kind == PatchFile::Kind::Delete ? "delete " : "update ") + f.path +
-                  ": " + error + ". No file was changed.", true};
-    } else if (f.kind == PatchFile::Kind::Update && !apply_chunks(before, f.chunks, f.path, s.after, error)) {
-      return {error, true};
-    }
-    s.digest = sha256(before);
-    std::error_code ec;
-    if (s.to != s.from && fs::exists(s.to, ec))
-      return {"Not applied: can't move " + f.path + " to " + f.move_to + ", which already exists. No file was changed.", true};
-    steps.push_back(std::move(s));
-  }
+  if (std::string why = plan(files, ctx, steps); !why.empty()) return {why, true};
   if (ctx.before_replace)
     if (std::string no = ctx.before_replace(); !no.empty()) return {no, true};
 
   ToolResult result;
-  std::string done;
-  auto stopped = [&](const Step& s, const std::string& why) {
+  std::string done, why;
+  for (const Step& s : steps) {
+    if (s.make(result, done, why)) continue;
     result.is_error = true;
     result.text = "Stopped at " + s.file->path + ": " + why + "\n" +
                   (done.empty() ? "No file was changed." : "These changes were made before it:" + done);
     return result;
-  };
-  for (const Step& s : steps) {
-    const PatchFile& f = *s.file;
-    const bool existed = s.stamp.size >= 0;
-    // Nothing may have changed the file since its new content was worked out.
-    auto unchanged = [&]() -> std::string {
-      if (f.kind == PatchFile::Kind::Add) return existed || stamp_of(s.from).size < 0 ? "" : f.path + " appeared meanwhile.";
-      if (stamp_of(s.from) != s.stamp || file_digest(s.from) != s.digest)
-        return f.path + " changed while the patch was prepared. Re-read it and retry.";
-      return "";
-    };
-    if (f.kind == PatchFile::Kind::Delete) {
-      if (std::string why = unchanged(); !why.empty()) return stopped(s, why);
-      std::error_code ec;
-      if (!fs::remove(s.from, ec)) return stopped(s, "can't delete it: " + (ec ? ec.message() : "it's gone"));
-      result.changes.push_back({s.from, "", false, true});
-      done += "\nD " + f.path;
-      continue;
-    }
-    if (!write_all(s.to, s.after, error, unchanged)) return stopped(s, error);
-    result.changes.push_back({s.to, sha256(s.after), f.kind == PatchFile::Kind::Add, false});
-    if (s.to != s.from) {
-      std::error_code ec;
-      fs::remove(s.from, ec);
-      result.changes.push_back({s.from, "", false, true});
-      done += "\nM " + f.path + " -> " + f.move_to;
-    } else {
-      done += std::string(f.kind == PatchFile::Kind::Add ? "\nA " : "\nM ") + f.path;
-    }
-    done += " (" + lines_text(s.after) + ")";
   }
   result.text = "Applied the patch:" + done;
   if (result.changes.size() == 1) result.file_digest = result.changes[0].digest;

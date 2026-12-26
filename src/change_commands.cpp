@@ -8,7 +8,9 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <regex>
 #include <set>
+#include <string_view>
 
 #include "path_policy.hpp"
 #include "util.hpp"
@@ -19,29 +21,28 @@ namespace ax {
 
 namespace {
 
+using Words = std::vector<std::string>;
+
 // Options a program may have here: letters after a single dash (every letter must be listed), and whole words.
 struct Options {
   const char* letters;
   std::set<std::string> words;
+
+  bool allow(const std::string& word) const {
+    if (words.count(word)) return true;
+    return word[1] != '-' &&
+           std::all_of(word.begin() + 1, word.end(), [this](char c) { return std::strchr(letters, c) != nullptr; });
+  }
 };
 
 // Splits words after the program into operands, checking every option. Everything after "--" is an operand.
-bool operands_of(const std::vector<std::string>& w, size_t from, const Options& ok, std::vector<std::string>& out) {
+bool operands_of(const Words& w, const Options& allowed, Words& out) {
   bool options = true;
-  for (size_t i = from; i < w.size(); ++i) {
+  for (size_t i = 1; i < w.size(); ++i) {
     const std::string& word = w[i];
-    if (options && word == "--") {
-      options = false;
-      continue;
-    }
-    if (!options || word.size() < 2 || word[0] != '-') {
-      out.push_back(word);
-      continue;
-    }
-    if (ok.words.count(word)) continue;
-    if (word[1] == '-') return false;
-    for (size_t k = 1; k < word.size(); ++k)
-      if (!std::strchr(ok.letters, word[k])) return false;
+    if (options && word == "--") options = false;
+    else if (!options || word.size() < 2 || word[0] != '-') out.push_back(word);
+    else if (!allowed.allow(word)) return false;
   }
   return true;
 }
@@ -114,26 +115,80 @@ bool in_root(const std::string& word, const std::vector<std::string>& dirs, cons
   return true;
 }
 
-bool chmod_mode(const std::string& m) {
-  if (m.size() == 3 && std::all_of(m.begin(), m.end(), [](char c) { return c >= '0' && c <= '7'; })) return true;
-  size_t i = 0;
-  for (;;) {  // [ugoa]*[-+=][rwxX]*, comma-separated: no setuid, setgid or sticky bits
-    while (i < m.size() && std::strchr("ugoa", m[i])) ++i;
-    if (i == m.size() || !std::strchr("-+=", m[i])) return false;
-    ++i;
-    while (i < m.size() && std::strchr("rwxX", m[i])) ++i;
-    if (i == m.size()) return true;
-    if (m[i++] != ',') return false;
-  }
+// ---------------------------------------------------------------- commands on files
+
+bool removes(const Words& operands, const Words& dirs, const std::string& root) {
+  return all_removable(operands, dirs, root);
 }
 
-bool sed_in_place(const std::vector<std::string>& w, const std::vector<std::string>& dirs, const std::string& root) {
-  bool in_place = false;
-  std::vector<std::string> scripts;
-  size_t i = 1;
-  auto plain_suffix = [](const std::string& s) {
-    return std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || std::strchr("._~-", c); });
+bool moves(const Words& operands, const Words& dirs, const std::string& root) {
+  return operands.size() >= 2 && all_removable(operands, dirs, root);
+}
+
+bool copies(const Words& operands, const Words& dirs, const std::string& root) {
+  if (operands.size() < 2) return false;
+  const std::string& target = operands.back();
+  Words targets;
+  if (has_glob(target) || !expand(target, dirs, targets)) return false;
+  // A file that is there is written in place, keeping its identity; anything else is a new entry.
+  const bool safe = std::all_of(targets.begin(), targets.end(), [&](const std::string& path) {
+    struct stat st {};
+    const bool file = stat(path.c_str(), &st) == 0 && !S_ISDIR(st.st_mode);
+    return file ? ordinary_write(path, root) : removable_path(path, root);
+  });
+  return safe && all_removable(Words(operands.begin(), operands.end() - 1), dirs, root);
+}
+
+// Three octal digits, or comma-separated [ugoa]*[-+=][rwxX]*: no setuid, setgid or sticky bits.
+bool chmod_mode(const std::string& mode) {
+  static const std::regex allowed("[0-7]{3}|[ugoa]*[-+=][rwxX]*(,[ugoa]*[-+=][rwxX]*)*");
+  return std::regex_match(mode, allowed);
+}
+
+bool changes_mode(const Words& operands, const Words& dirs, const std::string& root) {
+  return operands.size() >= 2 && chmod_mode(operands[0]) &&
+         all_removable(Words(operands.begin() + 1, operands.end()), dirs, root);
+}
+
+bool appends(const Words& operands, const Words& dirs, const std::string& root) {
+  return all_writable(operands, dirs, root, true);
+}
+
+struct FileCommand {
+  std::string_view name;
+  Options options;
+  bool (*allows)(const Words& operands, const Words& dirs, const std::string& root);
+};
+
+const std::vector<FileCommand>& file_commands() {
+  static const std::vector<FileCommand> commands = {
+      {"rm", {"rRfdv", {"--recursive", "--force", "--dir", "--verbose"}}, removes},
+      {"rmdir", {"pv", {"--parents", "--verbose"}}, removes},
+      {"mv", {"fvn", {"--force", "--verbose", "--no-clobber"}}, moves},
+      // Not -L or -H: they copy what links lead to, which may be outside.
+      {"cp", {"rRpafvnP", {"--recursive", "--force", "--verbose", "--no-clobber", "--preserve", "--archive"}}, copies},
+      {"chmod", {"Rvf", {"--recursive", "--verbose"}}, changes_mode},
+      {"tee", {"ai", {"--append"}}, appends},
   };
+  return commands;
+}
+
+// ---------------------------------------------------------------- sed -i
+
+struct SedCall {
+  bool in_place = false;
+  Words scripts, files;
+};
+
+bool plain_suffix(std::string_view suffix) {
+  return std::all_of(suffix.begin(), suffix.end(),
+                     [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || std::strchr("._~-", c); });
+}
+
+// False for an option that isn't known to be harmless.
+bool parse_sed(const Words& w, SedCall& call) {
+  static const std::set<std::string> harmless = {"-E", "-r", "-n", "-s", "--regexp-extended"};
+  size_t i = 1;
   for (; i < w.size(); ++i) {
     const std::string& s = w[i];
     if (s == "--") {
@@ -142,64 +197,157 @@ bool sed_in_place(const std::vector<std::string>& w, const std::vector<std::stri
     }
     if (s.empty() || s[0] != '-') break;
     if (s == "-i") {
-      in_place = true;
+      call.in_place = true;
 #ifdef __APPLE__
       // BSD sed: the next word is the backup suffix, even when it's empty.
       if (++i >= w.size() || !plain_suffix(w[i])) return false;
 #endif
     } else if (s.starts_with("-i") || s.starts_with("--in-place=")) {
-      in_place = true;
-      if (!plain_suffix(s.substr(s[1] == 'i' ? 2 : 11))) return false;  // a backup somewhere else
+      call.in_place = true;
+      if (!plain_suffix(std::string_view(s).substr(s[1] == 'i' ? 2 : 11))) return false;  // a backup somewhere else
     } else if (s == "--in-place") {
-      in_place = true;
+      call.in_place = true;
     } else if (s == "-e" || s == "--expression") {
       if (++i >= w.size()) return false;
-      scripts.push_back(w[i]);
-    } else if (s != "-E" && s != "-r" && s != "-n" && s != "-s" && s != "--regexp-extended") {
+      call.scripts.push_back(w[i]);
+    } else if (!harmless.count(s)) {
       return false;
     }
   }
-  if (!in_place) return false;
-  if (scripts.empty()) {
-    if (i >= w.size()) return false;
-    scripts.push_back(w[i++]);
-  }
-  if (!std::all_of(scripts.begin(), scripts.end(), sed_edit_script)) return false;
-  const std::vector<std::string> files(w.begin() + static_cast<long>(i), w.end());
-  // GNU sed takes options after the files too.
-  if (std::any_of(files.begin(), files.end(), [](const std::string& f) { return f.starts_with('-'); })) return false;
-  return all_writable(files, dirs, root, false);
+  if (call.scripts.empty() && i < w.size()) call.scripts.push_back(w[i++]);
+  call.files.assign(w.begin() + static_cast<long>(i), w.end());
+  return true;
 }
 
-bool git_change(const std::vector<std::string>& w, const std::vector<std::string>& dirs, const std::string& root) {
+bool sed_in_place(const Words& w, const Words& dirs, const std::string& root) {
+  SedCall call;
+  if (!parse_sed(w, call) || !call.in_place || call.scripts.empty()) return false;
+  if (!std::all_of(call.scripts.begin(), call.scripts.end(), sed_edit_script)) return false;
+  // GNU sed takes options after the files too.
+  if (std::any_of(call.files.begin(), call.files.end(), [](const std::string& f) { return f.starts_with('-'); }))
+    return false;
+  return all_writable(call.files, dirs, root, false);
+}
+
+// Reads a sed script piece by piece. Each step says whether what it read is allowed.
+class SedReader {
+ public:
+  explicit SedReader(const std::string& text) : text_(text) {}
+
+  bool done() {
+    skip(" ;\n");
+    return at_ == text_.size();
+  }
+
+  // An optional address or range, then s, d, p or =, up to the end of the command.
+  bool command() {
+    if (!address()) return false;
+    if (next_is(',')) {
+      ++at_;
+      if (!address()) return false;
+    }
+    skip(" ");
+    if (at_ == text_.size()) return false;
+    const char verb = text_[at_++];
+    if (verb == 's' ? !substitution() : !std::strchr("dp=", verb)) return false;
+    skip(" ");
+    return at_ == text_.size() || next_is(';') || next_is('\n');
+  }
+
+ private:
+  bool next_is(char c) const { return at_ < text_.size() && text_[at_] == c; }
+  bool next_is_digit() const { return at_ < text_.size() && std::isdigit(static_cast<unsigned char>(text_[at_])); }
+  void skip(std::string_view chars) {
+    while (at_ < text_.size() && chars.find(text_[at_]) != chars.npos) ++at_;
+  }
+
+  bool address() {
+    if (next_is('$')) {
+      ++at_;
+    } else if (next_is('/')) {
+      ++at_;
+      return past('/', true);
+    } else {
+      while (next_is_digit()) ++at_;
+    }
+    return true;
+  }
+
+  bool substitution() {
+    if (at_ >= text_.size()) return false;
+    const char delim = text_[at_++];
+    if (delim == '\\' || delim == '\n' || delim == ' ') return false;
+    if (!past(delim, true) || !past(delim, false)) return false;
+    while (at_ < text_.size() && std::strchr("gIipmM0123456789", text_[at_])) ++at_;  // not w (writes) or e (runs)
+    return true;
+  }
+
+  // Past a regex or replacement ending in `delim`, with backslash escapes and, in a regex, bracket expressions.
+  bool past(char delim, bool regex) {
+    while (at_ < text_.size()) {
+      const char c = text_[at_];
+      if (c == '\n') return false;
+      if (c == '\\') {
+        at_ += 2;
+      } else if (regex && c == '[') {
+        if (!brackets()) return false;
+      } else {
+        ++at_;
+        if (c == delim) return true;
+      }
+    }
+    return false;
+  }
+
+  // Past [...] or [^...], in which a leading ] stands for itself.
+  bool brackets() {
+    size_t i = at_ + 1;
+    if (i < text_.size() && text_[i] == '^') ++i;
+    if (i < text_.size() && text_[i] == ']') ++i;
+    const size_t close = text_.find(']', i);
+    if (close == std::string::npos) return false;
+    at_ = close + 1;
+    return true;
+  }
+
+  const std::string& text_;
+  size_t at_ = 0;
+};
+
+// ---------------------------------------------------------------- git
+
+// Options that run a program, write outside the folder, reach the network or wait for an editor.
+bool forbidden_git_option(const std::string& subcommand, const std::string& word) {
+  static const std::set<std::string> never = {"--exec", "--upload-pack", "--receive-pack", "--git-dir", "--work-tree",
+                                              "--output", "--config", "--strategy", "--interactive",
+                                              "--recurse-submodules", "--edit", "--patch", "--template"};
+  static const std::set<std::string> never_short = {"-c", "-e", "-p", "-x", "-X", "-i"};
+  static const std::set<std::string> merges = {"merge", "rebase", "cherry-pick", "revert"};
+  if (never.count(word.substr(0, word.find('='))) || never_short.count(word)) return true;
+  if (merges.count(subcommand) && word.starts_with("-s")) return true;  // a merge strategy is a program
+  // clean: ignored files (-x, -X) or interactive
+  return subcommand == "clean" && word[0] == '-' && word[1] != '-' && word.find_first_of("xXi") != std::string::npos;
+}
+
+bool git_change(const Words& w, const Words& dirs, const std::string& root) {
   // Local commands whose changes undo can put back (it saves the files before them) or git itself can (the reflog).
   // Not push, pull, fetch, clone or submodule commands: they reach other machines.
   static const std::set<std::string> local = {"add", "commit", "checkout", "switch", "restore", "stash", "branch", "mv",
                                               "rm", "reset", "tag", "merge", "rebase", "cherry-pick", "revert", "clean"};
   if (w.size() < 2 || !local.count(w[1])) return false;  // nothing before the subcommand, such as -c or --git-dir
-  const std::string& sub = w[1];
   bool message = false;  // the next word is a commit or tag message
   for (size_t i = 2; i < w.size(); ++i) {
     const std::string& word = w[i];
-    if (message || word == "-m" || word == "--message") {
-      message = !message;
-      continue;
+    if (message) {
+      message = false;
+    } else if (word == "-m" || word == "--message") {
+      message = true;
+    } else if (!word.starts_with("--message=")) {
+      if (forbidden_git_option(w[1], word)) return false;
+      const size_t eq = word.find('=');
+      const bool option_value = eq != std::string::npos && word[0] == '-';
+      if (!in_root(option_value ? word.substr(eq + 1) : word, dirs, root)) return false;
     }
-    if (word.starts_with("--message=")) continue;
-    const std::string name = word.substr(0, word.find('='));
-    // Options that run a program, write outside the folder, reach the network or wait for an editor.
-    static const std::set<std::string> never = {"--exec", "--upload-pack", "--receive-pack", "--git-dir", "--work-tree",
-                                                "--output", "--config", "--strategy", "--interactive",
-                                                "--recurse-submodules", "--edit", "--patch", "--template"};
-    if (never.count(name) || word == "-c" || word == "-e" || word == "-p" || word == "-x" || word == "-X" ||
-        word == "-i")
-      return false;
-    if ((sub == "merge" || sub == "rebase" || sub == "cherry-pick" || sub == "revert") && word.starts_with("-s"))
-      return false;  // a merge strategy is a program
-    if (sub == "clean" && word[0] == '-' && word[1] != '-' && word.find_first_of("xXi") != std::string::npos)
-      return false;  // ignored files (-x, -X) or interactive
-    if (!in_root(word[0] == '-' && word.find('=') != std::string::npos ? word.substr(word.find('=') + 1) : word, dirs, root))
-      return false;
   }
   return !message;
 }
@@ -207,101 +355,23 @@ bool git_change(const std::vector<std::string>& w, const std::vector<std::string
 }  // namespace
 
 bool sed_edit_script(const std::string& script) {
-  size_t i = 0;
-  // Past a regex or replacement ending in `delim`, with backslash escapes and, in a regex, bracket expressions.
-  auto skip_to = [&](char delim, bool regex) {
-    while (i < script.size()) {
-      const char c = script[i];
-      if (c == '\n') return false;
-      if (c == '\\') {
-        i += 2;
-        continue;
-      }
-      if (regex && c == '[') {
-        size_t j = i + 1;
-        if (j < script.size() && script[j] == '^') ++j;
-        if (j < script.size() && script[j] == ']') ++j;
-        j = script.find(']', j);
-        if (j == std::string::npos) return false;
-        i = j + 1;
-        continue;
-      }
-      ++i;
-      if (c == delim) return true;
-    }
-    return false;
-  };
-  auto address = [&] {
-    if (i >= script.size()) return true;
-    if (script[i] == '$') return ++i, true;
-    if (std::isdigit(static_cast<unsigned char>(script[i]))) {
-      while (i < script.size() && std::isdigit(static_cast<unsigned char>(script[i]))) ++i;
-      return true;
-    }
-    if (script[i] == '/') return ++i, skip_to('/', true);
-    return true;  // none
-  };
-  auto blanks = [&] { while (i < script.size() && script[i] == ' ') ++i; };
+  SedReader reader(script);
   bool any = false;
-  for (;;) {
-    while (i < script.size() && (script[i] == ' ' || script[i] == ';' || script[i] == '\n')) ++i;
-    if (i == script.size()) return any;
-    if (!address()) return false;
-    if (i < script.size() && script[i] == ',') {
-      ++i;
-      if (!address()) return false;
-    }
-    blanks();
-    if (i == script.size()) return false;
-    const char cmd = script[i++];
-    if (cmd == 's') {
-      if (i >= script.size()) return false;
-      const char delim = script[i++];
-      if (delim == '\\' || delim == '\n' || delim == ' ') return false;
-      if (!skip_to(delim, true) || !skip_to(delim, false)) return false;
-      while (i < script.size() && std::strchr("gIipmM0123456789", script[i])) ++i;  // not w (writes) or e (runs)
-    } else if (!std::strchr("dp=", cmd)) {
-      return false;
-    }
-    blanks();
-    if (i < script.size() && script[i] != ';' && script[i] != '\n') return false;
-    any = true;
-  }
+  for (; !reader.done(); any = true)
+    if (!reader.command()) return false;
+  return any;
 }
 
 bool workspace_change(const std::vector<std::string>& w, const std::vector<std::string>& dirs, const std::string& root) {
   if (w.empty() || dirs.empty()) return false;
-  const std::string& prog = w[0];
-  std::vector<std::string> ops;
-  auto operands = [&](const Options& ok) { return operands_of(w, 1, ok, ops); };
-  if (prog == "rm")
-    return operands({"rRfdv", {"--recursive", "--force", "--dir", "--verbose"}}) && all_removable(ops, dirs, root);
-  if (prog == "rmdir") return operands({"pv", {"--parents", "--verbose"}}) && all_removable(ops, dirs, root);
-  if (prog == "mv")
-    return operands({"fvn", {"--force", "--verbose", "--no-clobber"}}) && ops.size() >= 2 && all_removable(ops, dirs, root);
-  if (prog == "cp") {
-    // Not -L or -H: they copy what links lead to, which may be outside.
-    if (!operands({"rRpafvnP", {"--recursive", "--force", "--verbose", "--no-clobber", "--preserve", "--archive"}}) ||
-        ops.size() < 2)
-      return false;
-    const std::vector<std::string> sources(ops.begin(), ops.end() - 1);
-    std::vector<std::string> dest;
-    if (has_glob(ops.back()) || !expand(ops.back(), dirs, dest)) return false;
-    for (const std::string& d : dest) {
-      struct stat st {};
-      // A file that is there is written in place, keeping its identity; anything else is a new entry.
-      const bool file = stat(d.c_str(), &st) == 0 && !S_ISDIR(st.st_mode);
-      if (file ? !ordinary_write(d, root) : !removable_path(d, root)) return false;
-    }
-    return all_removable(sources, dirs, root);
+  const std::string& program = w[0];
+  if (program == "sed") return sed_in_place(w, dirs, root);
+  if (program == "git") return git_change(w, dirs, root);
+  for (const FileCommand& command : file_commands()) {
+    if (command.name != program) continue;
+    Words operands;
+    return operands_of(w, command.options, operands) && command.allows(operands, dirs, root);
   }
-  if (prog == "chmod") {
-    if (!operands({"Rvf", {"--recursive", "--verbose"}}) || ops.size() < 2 || !chmod_mode(ops[0])) return false;
-    return all_removable(std::vector<std::string>(ops.begin() + 1, ops.end()), dirs, root);
-  }
-  if (prog == "tee") return operands({"ai", {"--append"}}) && all_writable(ops, dirs, root, true);
-  if (prog == "sed") return sed_in_place(w, dirs, root);
-  if (prog == "git") return git_change(w, dirs, root);
   return false;
 }
 

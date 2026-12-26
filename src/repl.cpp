@@ -58,6 +58,120 @@ Choices session_choices(const char* title, const std::vector<SessionInfo>& sessi
       choices.items.push_back({s.title.empty() ? s.id : s.title, s.provider + " · " + s.model, command + " " + s.id});
   return choices;
 }
+
+// The whole of `text` as a number, or false.
+bool all_digits(std::string_view text, size_t& out) {
+  const auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), out);
+  return err == std::errc() && end == text.data() + text.size();
+}
+
+// The last part of a reply, cut between characters.
+std::string tail_of(std::string reply) {
+  constexpr size_t kShown = 1500;
+  if (reply.size() <= kShown) return reply;
+  size_t cut = reply.size() - kShown;
+  while (cut < reply.size() && (static_cast<unsigned char>(reply[cut]) & 0xC0) == 0x80) ++cut;
+  return "…" + reply.substr(cut);
+}
+
+// The saved conversations as a numbered list. Returns those that got a number.
+std::vector<SessionInfo> numbered(Term& term, std::vector<SessionInfo> sessions, bool everywhere) {
+  print_sessions(term, sessions, kListed, everywhere);
+  sessions.resize(std::min(sessions.size(), kListed));
+  return sessions;
+}
+
+bool any_of_names(const std::string& word, std::initializer_list<std::string_view> names) {
+  return std::find(names.begin(), names.end(), word) != names.end();
+}
+
+void print_all(Term& term, const std::vector<std::string>& lines, const char* none) {
+  if (lines.empty()) term.out(none);
+  for (const auto& line : lines) term.out(line + "\n");
+}
+
+// /wakes and /wakes off.
+void wake_command(Term& term, WakeHub* hub, bool cancel) {
+  if (!hub) term.out("wakes are off (--no-wake)\n");
+  else if (cancel) term.out("cancelled " + std::to_string(hub->cancel_all()) + " wake rules\n");
+  else print_all(term, hub->list(), "no wake rules\n");
+}
+
+// /ps, and /stop with an id.
+void process_command(Term& term, Processes& processes, const std::string& input) {
+  if (input != "/ps" && !processes.stop(std::atoi(input.c_str() + std::min<size_t>(6, input.size()))))
+    term.styled(ansi::yellow, "no such process\n");
+  auto lines = processes.list();
+  for (auto& line : lines) line = visible(line);
+  print_all(term, lines, "no processes running\n");
+}
+
+void print_usage(Term& term, const Usage& u, int64_t context) {
+  const std::pair<const char*, int64_t> counts[] = {{"input ", u.input},
+                                                    {" · cache read ", u.cache_read},
+                                                    {" · cache write ", u.cache_write},
+                                                    {" · output ", u.output},
+                                                    {" · context ", context}};
+  std::string line;
+  for (const auto& [name, count] : counts) line += name + fmt_tokens(count);
+  term.out(line + "\n");
+}
+
+// Sends what was typed, or woke the agent, to the model, with messages typed meanwhile held by the composer.
+template <typename Turn>
+void composed_turn(Term& term, Composer& composer, Turn&& turn) {
+  composer.open();
+  const std::string stop = turn();
+  composer.close();
+  if (stop != "end_turn") composer.stopped();
+  term.out("\n");
+}
+
+// Runs the turn for wake rules that have fired, unless too many have run without the user.
+void woken_turn(Repl& repl, Composer& composer, WakeHub& hub) {
+  Term& term = repl.term();
+  term.out("\n");
+  if (!hub.may_wake()) {
+    term.styled(ansi::yellow, "wake rules fired, but " + std::to_string(repl.agent().config().max_wakes) +
+                                  " woken turns ran in a row: they wait for your next message\n");
+    return;
+  }
+  const std::string note = hub.take_fired();
+  if (note.empty()) return;
+  const size_t end = note.find('\n');
+  term.styled(ansi::dim, "↻ woken: " + visible(note.substr(2, end - 2)) + (end == std::string::npos ? "" : " (and more)") + "\n");
+  hub.woke();
+  composed_turn(term, composer, [&] { return repl.run_woken_turn(note); });
+}
+
+// The next prompt: one that came with a command, one typed during the last turn, or one asked for now.
+ReadResult next_input(Repl& repl, Composer& composer, WakeHub* hub, std::string& input) {
+  Term& term = repl.term();
+  ReadResult r = ReadResult::Line;
+  if (input = repl.setup_command().empty() ? repl.take_message() : ""; !input.empty()) {
+    term.prompt(input);
+  } else if (composer.next(input) || composer.finish_draft(input, r)) {
+    if (!input.empty() && r == ReadResult::Line) term.prompt(input);
+  } else {
+    IdleWait idle;
+    if (hub) {
+      idle.fd = hub->fd();
+      idle.timeout = [hub] { return hub->timeout_ms(); };
+      idle.ready = [hub] { return hub->has_fired() && (hub->may_wake() || hub->just_paused()); };
+    }
+    term.styled(ansi::bold, "›");
+    term.out(" ");
+    r = read_prompt(input, term, hub ? &idle : nullptr);
+  }
+  return r;
+}
+
+// Every command, to choose from.
+Choices command_choices() {
+  Choices choices{"Choose a command"};
+  for (const auto& command : session_commands()) choices.items.push_back({command.name, command.about, command.name});
+  return choices;
+}
 }  // namespace
 
 const std::vector<CommandInfo>& session_commands() { return command_list(); }
@@ -87,8 +201,7 @@ std::string choose_session(const std::vector<SessionInfo>& sessions, Term& term)
     if (r != ReadResult::Line || ans.empty()) return "";
     const bool view = ans[0] == 'v';
     size_t k = 0;
-    auto [end, err] = std::from_chars(ans.data() + (view ? 1 : 0), ans.data() + ans.size(), k);
-    if (err != std::errc() || end != ans.data() + ans.size() || k < 1 || k > n) continue;
+    if (!all_digits(std::string_view(ans).substr(view ? 1 : 0), k) || k < 1 || k > n) continue;
     if (!view) return sessions[k - 1].id;
     std::string error;
     if (!print_chat(term, {sessions[k - 1].id}, error)) term.styled(ansi::yellow, visible(error) + "\n");
@@ -161,13 +274,7 @@ void Repl::print_continuing(const std::string& title, const std::string& forked_
   term_.styled(ansi::dim, (forked_from.empty() ? "Continuing " : "Forked " + forked_from + " as ") + agent_->session_id() + ": ");
   term_.out(title + "\n");
   if (!forked_from.empty()) term_.styled(ansi::dim, "The original is unchanged. Files weren't changed back.\n");
-  std::string reply = agent_->last_reply();
-  constexpr size_t kShown = 1500;
-  if (reply.size() > kShown) {
-    size_t cut = reply.size() - kShown;
-    while (cut < reply.size() && (static_cast<unsigned char>(reply[cut]) & 0xC0) == 0x80) ++cut;
-    reply = "…" + reply.substr(cut);
-  }
+  const std::string reply = tail_of(agent_->last_reply());
   if (!reply.empty()) term_.out("\n"), term_.reply(reply);
   term_.ensure_newline();
   term_.out("\n");
@@ -195,107 +302,106 @@ void Repl::continue_with(const Open& next) {
 bool Repl::history_command(const std::string& input) {
   const size_t space = input.find_first_of(" \t");
   const std::string name = input.substr(0, space);
+  if (!any_of_names(name, {"/history", "/show", "/resume", "/fork", "/attach", "/detach"})) return false;
   const std::string arg = trimmed(space == std::string::npos ? "" : input.substr(space), " \t");
-  if (name != "/history" && name != "/show" && name != "/resume" && name != "/fork" && name != "/attach" && name != "/detach")
-    return false;
-  const std::string current = agent_->session_id();
-  std::string error;
-  if (arg.find_first_of(" \t\n") != std::string::npos) {
-    warn(name + " takes one thing at most (see serane --help)");
-  } else if (name == "/history") {
-    if (!arg.empty() && arg != "all") {
-      warn("use /history or /history all");
-      return true;
-    }
-    shown_ = list_sessions(arg == "all" ? "" : agent_->config().cwd);
-    if (shown_.empty()) term_.out("no saved conversations\n");
-    if (present_choices && !shown_.empty()) {
-      present_choices(session_choices("Choose a conversation to view", shown_, "/show"));
-      return true;
-    }
-    print_sessions(term_, shown_, kListed, arg == "all");
-    shown_.resize(std::min(shown_.size(), kListed));
-  } else if (name == "/show") {
-    ChatRef ref{current};
-    if (arg.empty() && current.empty()) warn("this conversation isn't saved");
-    else if ((!arg.empty() && !parse_chat_ref(arg, shown_, ref, error)) || !print_chat(term_, ref, error)) warn(error);
-  } else if (name == "/resume" || name == "/fork") {
-    Open next;
-    if (!agent_->config().save) {
-      warn("--no-save is on, so there's nowhere to save it; start serane without it");
-      return true;
-    }
-    if (name == "/fork") {
-      next.id = current;
-      next.fork = next.ours = true;
-      auto [end, err] = std::from_chars(arg.data(), arg.data() + arg.size(), next.turns);
-      if (!arg.empty() && (err != std::errc() || end != arg.data() + arg.size() || next.turns < 1)) {
-        warn("/fork takes how many turns to keep; /show numbers them");
-      } else if (current.empty()) {
-        warn("there's nothing to fork: this conversation isn't saved");
-      } else {
-        next.model = agent_->config().model;
-        next.effort = agent_->config().effort;
-        continue_with(next);
-      }
-      return true;
-    }
-    ChatRef ref;
-    if (arg.empty()) {
-      const auto sessions = list_sessions(agent_->config().cwd);
-      if (sessions.empty()) {
-        term_.out("no saved conversations\n");
-        return true;
-      }
-      if (present_choices) {
-        present_choices(session_choices("Choose a conversation to resume", sessions, "/resume"));
-        return true;
-      }
-      if (!may_pick || !can_ask_user()) {
-        shown_ = sessions;
-        print_sessions(term_, shown_, kListed, false);
-        shown_.resize(std::min(shown_.size(), kListed));
-        term_.styled(ansi::dim, "/resume <number> continues one\n");
-        return true;
-      }
-      ref.id = choose_session(sessions, term_);
-      if (ref.id.empty()) return true;
-    } else if (!parse_chat_ref(arg, shown_, ref, error)) {
-      warn(error);
-      return true;
-    }
-    if (ref.first) {
-      warn("/resume continues a whole conversation; use /fork after it to keep only its first turns");
-    } else if (ref.id == current) {
-      warn("you're already in that conversation");
-    } else {
-      next.id = ref.id;
-      continue_with(next);
-    }
-  } else if (name == "/attach") {
-    ChatRef ref;
-    Reference reference;
-    if (arg.empty() && present_choices) {
-      Choices choices = session_choices("Choose a conversation to attach", list_sessions(agent_->config().cwd), "/attach", current);
-      if (choices.items.empty()) term_.out("no other saved conversations to attach\n");
-      else present_choices(std::move(choices));
-    } else if (arg.empty()) {
-      if (agent_->attachments().empty()) term_.out("nothing is attached; use /attach <chat> (/history lists them)\n");
-      for (const auto& a : agent_->attachments()) term_.out("attached " + a.label + "\n");
-    } else if (!parse_chat_ref(arg, shown_, ref, error)) {
-      warn(error);
-    } else if (ref.id == current) {
-      warn("that's this conversation");
-    } else if (!make_reference(ref, reference, error) || !attach(reference, error)) {
-      warn(error);
-    }
-  } else if (agent_->attachments().empty()) {
-    term_.out("nothing is attached\n");
-  } else {
-    agent_->attachments().clear();
-    term_.out("nothing will be attached to your next message\n");
-  }
+  if (arg.find_first_of(" \t\n") != std::string::npos) warn(name + " takes one thing at most (see serane --help)");
+  else if (name == "/history") list_history(arg);
+  else if (name == "/show") show_chat(arg);
+  else if (name == "/resume" || name == "/fork") reopen_command(name == "/fork", arg);
+  else if (name == "/attach") attach_command(arg);
+  else detach_all();
   return true;
+}
+
+void Repl::list_history(const std::string& arg) {
+  if (!arg.empty() && arg != "all") return warn("use /history or /history all");
+  const bool everywhere = arg == "all";
+  shown_ = list_sessions(everywhere ? "" : agent_->config().cwd);
+  if (shown_.empty()) term_.out("no saved conversations\n");
+  else if (present_choices) return present_choices(session_choices("Choose a conversation to view", shown_, "/show"));
+  shown_ = numbered(term_, std::move(shown_), everywhere);
+}
+
+void Repl::show_chat(const std::string& arg) {
+  const std::string current = agent_->session_id();
+  if (arg.empty() && current.empty()) return warn("this conversation isn't saved");
+  ChatRef ref{current};
+  std::string error;
+  if ((!arg.empty() && !parse_chat_ref(arg, shown_, ref, error)) || !print_chat(term_, ref, error)) warn(error);
+}
+
+// /resume and /fork: both carry on in a saved conversation.
+void Repl::reopen_command(bool fork, const std::string& arg) {
+  if (!agent_->config().save) return warn("--no-save is on, so there's nowhere to save it; start serane without it");
+  if (fork) return fork_here(arg);
+  ChatRef ref;
+  std::string error;
+  if (arg.empty()) {
+    ref.id = pick_to_resume();
+    if (ref.id.empty()) return;
+  } else if (!parse_chat_ref(arg, shown_, ref, error)) {
+    return warn(error);
+  }
+  if (ref.first) return warn("/resume continues a whole conversation; use /fork after it to keep only its first turns");
+  if (ref.id == agent_->session_id()) return warn("you're already in that conversation");
+  Open next;
+  next.id = ref.id;
+  continue_with(next);
+}
+
+void Repl::fork_here(const std::string& arg) {
+  Open next;
+  next.id = agent_->session_id();
+  next.fork = next.ours = true;
+  if (!arg.empty() && (!all_digits(arg, next.turns) || next.turns < 1))
+    return warn("/fork takes how many turns to keep; /show numbers them");
+  if (next.id.empty()) return warn("there's nothing to fork: this conversation isn't saved");
+  next.model = agent_->config().model;
+  next.effort = agent_->config().effort;
+  continue_with(next);
+}
+
+// The id the user picks now. "" if they pick later, pick nothing or there is nothing to pick.
+std::string Repl::pick_to_resume() {
+  const auto sessions = list_sessions(agent_->config().cwd);
+  if (sessions.empty()) {
+    term_.out("no saved conversations\n");
+  } else if (present_choices) {
+    present_choices(session_choices("Choose a conversation to resume", sessions, "/resume"));
+  } else if (!may_pick || !can_ask_user()) {
+    shown_ = numbered(term_, sessions, false);
+    term_.styled(ansi::dim, "/resume <number> continues one\n");
+  } else {
+    return choose_session(sessions, term_);
+  }
+  return "";
+}
+
+void Repl::attach_command(const std::string& arg) {
+  const std::string current = agent_->session_id();
+  if (arg.empty() && present_choices) {
+    Choices choices = session_choices("Choose a conversation to attach", list_sessions(agent_->config().cwd), "/attach", current);
+    if (choices.items.empty()) term_.out("no other saved conversations to attach\n");
+    else present_choices(std::move(choices));
+    return;
+  }
+  if (arg.empty()) {
+    if (agent_->attachments().empty()) term_.out("nothing is attached; use /attach <chat> (/history lists them)\n");
+    for (const auto& a : agent_->attachments()) term_.out("attached " + a.label + "\n");
+    return;
+  }
+  ChatRef ref;
+  Reference reference;
+  std::string error;
+  if (!parse_chat_ref(arg, shown_, ref, error)) warn(error);
+  else if (ref.id == current) warn("that's this conversation");
+  else if (!make_reference(ref, reference, error) || !attach(reference, error)) warn(error);
+}
+
+void Repl::detach_all() {
+  if (agent_->attachments().empty()) return term_.out("nothing is attached\n");
+  agent_->attachments().clear();
+  term_.out("nothing will be attached to your next message\n");
 }
 
 void Repl::allow_resume(std::string program) {
@@ -336,13 +442,7 @@ bool Repl::run_command(const std::string& input, bool& quit) {
   if (input == "/exit" || input == "/quit") return quit = true;
   WakeHub* hub = agent_->wakes();
   if (input == "/wakes" || input == "/wakes off") {
-    if (!hub) term_.out("wakes are off (--no-wake)\n");
-    else if (input == "/wakes off") term_.out("cancelled " + std::to_string(hub->cancel_all()) + " wake rules\n");
-    else {
-      const auto lines = hub->list();
-      if (lines.empty()) term_.out("no wake rules\n");
-      for (const auto& l : lines) term_.out(l + "\n");
-    }
+    wake_command(term_, hub, input == "/wakes off");
     return true;
   }
   if (input == "/clear") {
@@ -368,31 +468,17 @@ bool Repl::run_command(const std::string& input, bool& quit) {
     return true;
   }
   if (input == "/ps" || input.rfind("/stop ", 0) == 0 || input == "/stop") {
-    if (input != "/ps" && !agent_->processes().stop(std::atoi(input.c_str() + std::min<size_t>(6, input.size()))))
-      term_.styled(ansi::yellow, "no such process\n");
-    auto lines = agent_->processes().list();
-    if (lines.empty()) term_.out("no processes running\n");
-    for (const auto& l : lines) term_.out(visible(l) + "\n");
-    return true;
-  }
-  if (input == "/mcp") {
-    auto lines = mcp_.status_lines();
-    if (lines.empty()) term_.out("no MCP servers configured\n");
-    for (const auto& l : lines) term_.out(l + "\n");
-    return true;
-  }
-  if (input == "/plugins") {
+    process_command(term_, agent_->processes(), input);
+  } else if (input == "/mcp") {
+    print_all(term_, mcp_.status_lines(), "no MCP servers configured\n");
+  } else if (input == "/plugins") {
     print_plugins(term_, agent_->config().plugins.get());
-    return true;
+  } else if (input == "/usage") {
+    print_usage(term_, agent_->totals(), agent_->context_tokens());
+  } else {
+    return plugin_command(input);
   }
-  if (input == "/usage") {
-    const auto& u = agent_->totals();
-    term_.out("input " + fmt_tokens(u.input) + " · cache read " + fmt_tokens(u.cache_read) + " · cache write " +
-              fmt_tokens(u.cache_write) + " · output " + fmt_tokens(u.output) + " · context " +
-              fmt_tokens(agent_->context_tokens()) + "\n");
-    return true;
-  }
-  return plugin_command(input);
+  return true;
 }
 
 void Repl::finish(const std::vector<std::string>& unsent) {
@@ -430,40 +516,10 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
     print_update_notice(updater.state(), told, term);
     // Looked up each time: /resume, /fork and /handoff replace the agent, and its rules with it.
     WakeHub* hub = repl.agent().wakes();
-    IdleWait idle;
-    if (hub) {
-      idle.fd = hub->fd();
-      idle.timeout = [hub] { return hub->timeout_ms(); };
-      idle.ready = [hub] { return hub->has_fired() && (hub->may_wake() || hub->just_paused()); };
-    }
     std::string input;
-    ReadResult r = ReadResult::Line;
-    if (input = repl.setup_command().empty() ? repl.take_message() : ""; !input.empty()) {
-      term.prompt(input);
-    } else if (composer.next(input) || composer.finish_draft(input, r)) {
-      if (!input.empty() && r == ReadResult::Line) term.prompt(input);
-    } else {
-      term.styled(ansi::bold, "›");
-      term.out(" ");
-      r = read_prompt(input, term, hub ? &idle : nullptr);
-    }
+    const ReadResult r = next_input(repl, composer, hub, input);
     if (r == ReadResult::Woken) {
-      term.out("\n");
-      if (!hub->may_wake()) {
-        term.styled(ansi::yellow, "wake rules fired, but " + std::to_string(repl.agent().config().max_wakes) +
-                                      " woken turns ran in a row: they wait for your next message\n");
-        continue;
-      }
-      const std::string note = hub->take_fired();
-      if (note.empty()) continue;
-      term.styled(ansi::dim, "↻ woken: " + visible(note.substr(2, note.find('\n') - 2)) +
-                                 (note.find('\n') == std::string::npos ? "" : " (and more)") + "\n");
-      hub->woke();
-      composer.open();
-      const std::string stop = repl.run_woken_turn(note);
-      composer.close();
-      if (stop != "end_turn") composer.stopped();
-      term.out("\n");
+      woken_turn(repl, composer, *hub);
       continue;
     }
     if (r == ReadResult::Eof) {
@@ -477,11 +533,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
     if (input.find_first_not_of(" \t\r\n") == std::string::npos) continue;
     bool quit = false;
     const bool menu = input == "/" && repl.present_choices;
-    if (menu) {
-      Choices choices{"Choose a command"};
-      for (const auto& command : session_commands()) choices.items.push_back({command.name, command.about, command.name});
-      repl.present_choices(std::move(choices));
-    }
+    if (menu) repl.present_choices(command_choices());
     if (menu || repl.command(input, quit)) {
       if (quit) break;
       input = repl.take_message();
@@ -494,11 +546,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       continue;
     }
     fe.turn_started();
-    composer.open();
-    const std::string stop = repl.run_user_turn(input);
-    composer.close();
-    if (stop != "end_turn") composer.stopped();
-    term.out("\n");
+    composed_turn(term, composer, [&] { return repl.run_user_turn(input); });
   }
   std::vector<std::string> unsent;
   for (std::string m; composer.next(m);) unsent.push_back(m);

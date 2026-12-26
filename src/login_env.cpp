@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <iterator>
+#include <optional>
 #include <random>
 #include <set>
 #include <vector>
@@ -43,37 +45,43 @@ std::string user_shell() {
 
 }  // namespace
 
+// The login shell's folders come before the system ones, and after the others this process already has.
 std::string merge_path(const std::string& current, const std::string& login) {
   static const std::set<std::string> system = {"/usr/local/sbin", "/usr/local/bin", "/usr/sbin",
                                                "/usr/bin",        "/sbin",          "/bin"};
   const std::vector<std::string> ours = split_path(current), theirs = split_path(login);
-  if (std::all_of(theirs.begin(), theirs.end(),
-                  [&](const std::string& d) { return std::find(ours.begin(), ours.end(), d) != ours.end(); }))
+  const std::set<std::string> have(ours.begin(), ours.end());
+  if (std::all_of(theirs.begin(), theirs.end(), [&](const std::string& d) { return have.count(d) > 0; }))
     return current;
+
+  std::vector<std::string> order;
+  std::copy_if(ours.begin(), ours.end(), std::back_inserter(order),
+               [&](const std::string& d) { return !system.count(d); });
+  order.insert(order.end(), theirs.begin(), theirs.end());
+  order.insert(order.end(), ours.begin(), ours.end());
+
   std::string out;
   std::set<std::string> seen;
-  auto add = [&](const std::string& d) {
+  for (const std::string& d : order)
     if (seen.insert(d).second) out += (out.empty() ? "" : ":") + d;
-  };
-  for (const auto& d : ours)
-    if (!system.count(d)) add(d);
-  for (const auto& d : theirs) add(d);
-  for (const auto& d : ours) add(d);
   return out;
 }
 
 bool parse_env_dump(const std::string& output, const std::string& marker, EnvList& out) {
   const size_t first = output.find(marker), last = output.rfind(marker);
-  if (first == std::string::npos || first == last) return false;
+  if (first == std::string::npos || last < first + marker.size()) return false;
   EnvList vars;
-  for (size_t pos = first + marker.size(); pos < last;) {
-    const size_t end = output.find('\0', pos);
-    if (end == std::string::npos || end >= last) return false;
-    const std::string entry = output.substr(pos, end - pos);
+  // Between the marks are NUL-ended NAME=value entries.
+  std::string_view rest = std::string_view(output).substr(first + marker.size(), last - first - marker.size());
+  while (!rest.empty()) {
+    const size_t end = rest.find('\0');
+    if (end == rest.npos) return false;
+    const std::string_view entry = rest.substr(0, end);
+    rest.remove_prefix(end + 1);
     const size_t eq = entry.find('=');
-    if (eq != std::string::npos && valid_name(entry.substr(0, eq)))
-      vars.emplace_back(entry.substr(0, eq), entry.substr(eq + 1));
-    pos = end + 1;
+    if (eq == entry.npos) continue;
+    const std::string name(entry.substr(0, eq));
+    if (valid_name(name)) vars.emplace_back(name, entry.substr(eq + 1));
   }
   if (vars.empty()) return false;
   out = std::move(vars);
@@ -103,15 +111,32 @@ EnvList login_env_changes(const EnvList& login) {
   return out;
 }
 
-bool load_login_env() {
+namespace {
+
+// The environment a login shell ends up with, or nothing if it couldn't say.
+std::optional<EnvList> shell_env(const std::string& shell, const std::string& home, const EnvList& keys,
+                                 const std::string& id, bool interactive) {
   constexpr long kInteractiveMs = 5000, kLoginOnlyMs = 2000;
+  // The command has the marker in two pieces, so a shell that prints its commands can't fake it.
+  const std::string mark = "printf %s%s AXENV " + id;
+  std::vector<std::string> argv = {shell, "-l"};
+  if (interactive) argv.push_back("-i");
+  argv.insert(argv.end(), {"-c", mark + "; /usr/bin/env -0; " + mark});
+  // In its own session: an interactive shell would otherwise try to take over our terminal.
+  const ProcResult result =
+      run_process(argv, home, interactive ? kInteractiveMs : kLoginOnlyMs, nullptr, keys, {}, true);
+  EnvList login;
+  if (!result.spawn_error.empty() || result.dropped || !parse_env_dump(result.output, "AXENV" + id, login))
+    return std::nullopt;
+  return login;
+}
+
+}  // namespace
+
+bool load_login_env() {
   const std::string home = expand_home("~");
   if (!home.starts_with('/')) return false;
   const std::string shell = user_shell();
-  const std::string id = std::to_string(std::random_device{}());
-  // The command has the marker in two pieces, so a shell that prints its commands can't fake it.
-  const std::string mark = "printf %s%s AXENV " + id;
-  const std::string command = mark + "; /usr/bin/env -0; " + mark;
 
   // Startup files may check these, for example to fetch a key only if there isn't one.
   EnvList keys;
@@ -120,19 +145,12 @@ bool load_login_env() {
 
   // Many people set PATH in the interactive startup file (.zshrc, .bashrc), but
   // that file may need a terminal, so fall back to the login files alone.
-  for (bool interactive : {true, false}) {
-    std::vector<std::string> argv = {shell, "-l"};
-    if (interactive) argv.push_back("-i");
-    argv.insert(argv.end(), {"-c", command});
-    // In its own session: an interactive shell would otherwise try to take over our terminal.
-    const ProcResult result =
-        run_process(argv, home, interactive ? kInteractiveMs : kLoginOnlyMs, nullptr, keys, {}, true);
-    EnvList login;
-    if (!result.spawn_error.empty() || result.dropped || !parse_env_dump(result.output, "AXENV" + id, login)) continue;
-    for (const auto& [name, value] : login_env_changes(login)) setenv(name.c_str(), value.c_str(), 1);
-    return true;
-  }
-  return false;
+  const std::string id = std::to_string(std::random_device{}());
+  std::optional<EnvList> login = shell_env(shell, home, keys, id, true);
+  if (!login) login = shell_env(shell, home, keys, id, false);
+  if (!login) return false;
+  for (const auto& [name, value] : login_env_changes(*login)) setenv(name.c_str(), value.c_str(), 1);
+  return true;
 }
 
 }  // namespace ax

@@ -28,19 +28,26 @@ class WritingProgress {
   void reset() { start(static_cast<size_t>(-1)); }  // before another reply
 
  private:
+  // Where the scan of the input stands. Of JSON, only the top level's strings matter: the path and the text are there.
+  struct Scan {
+    int depth = 0;
+    bool in_string = false, escaped = false, is_key = false;
+    std::string key, text;  // text: the current JSON string or raw line, capped
+  };
+
   void start(size_t block);
-  void json(char c);
   void raw(char c);
-  void line_done(const std::string& line);
+  void outside_string(char c);
+  void inside_string(char c);
+  void end_string();
+  void end_line(bool of_patch);
+  void keep(char c);
 
   Report report_;
   Writing now_;
+  Scan scan_;
   size_t block_ = static_cast<size_t>(-1);
   std::chrono::steady_clock::time_point reported_{};
-  // Of JSON, only the top level's strings matter: that's where the path and the text are.
-  int depth_ = 0;
-  bool in_string_ = false, escaped_ = false, is_key_ = false;
-  std::string key_, text_;  // text_: the current JSON string or raw line, capped
 };
 
 }  // namespace ax

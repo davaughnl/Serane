@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <utility>
 
 namespace fs = std::filesystem;
 namespace ax {
@@ -13,14 +14,21 @@ constexpr size_t kMaxChecks = 4;  // files per batch
 constexpr long kCheckBudgetMs = 10000;
 constexpr size_t kMaxPendingChecks = 128;
 
-long elapsed_ms(std::chrono::steady_clock::time_point since) {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - since).count();
+using Clock = std::chrono::steady_clock;
+
+long elapsed_ms(Clock::time_point since) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - since).count();
 }
 
-struct ObservationTimer {
-  int64_t& elapsed;
-  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-  ~ObservationTimer() { elapsed += elapsed_ms(start); }
+// Adds the time from its creation to its end to a total of milliseconds.
+class ObservationTimer {
+ public:
+  explicit ObservationTimer(int64_t& total) : total_(total), start_(Clock::now()) {}
+  ~ObservationTimer() { total_ += elapsed_ms(start_); }
+
+ private:
+  int64_t& total_;
+  const Clock::time_point start_;
 };
 
 std::string paths_note(const std::vector<std::string>& paths) {
@@ -37,12 +45,60 @@ std::string paths_note(const std::vector<std::string>& paths) {
 }
 
 NoteKind check_kind(CheckStatus status) {
-  switch (status) {
-    case CheckStatus::Failed: return NoteKind::CheckError;
-    case CheckStatus::Passed: return NoteKind::CheckPassed;
-    default: return NoteKind::CheckSkip;
-  }
+  if (status == CheckStatus::Failed) return NoteKind::CheckError;
+  return status == CheckStatus::Passed ? NoteKind::CheckPassed : NoteKind::CheckSkip;
 }
+
+CheckStatus verification_status(const VerificationEvent& event) {
+  if (event.no_tests) return CheckStatus::Skipped;
+  return event.exit_code == 0 && !event.findings ? CheckStatus::Passed : CheckStatus::Failed;
+}
+
+// Whether a bash command or another call could change files, so its effects are worth a snapshot.
+bool may_change_files(const std::string& name, const json::Value& input, bool mutating) {
+  if (name == "bash") return mutating || !is_read_only_command(input["command"].as_str());
+  return mutating || name == "process";
+}
+
+bool contains_path(const std::vector<std::string>& paths, const std::string& path) {
+  return std::find(paths.begin(), paths.end(), path) != paths.end();
+}
+
+// The first files of a change set, each with what happened to it.
+class ChangeList {
+ public:
+  ChangeList(const std::string& cwd, const std::set<std::string>& read_before) : cwd_(cwd), read_before_(read_before) {}
+
+  void add(const std::vector<std::string>& paths, std::string_view verb) {
+    total_ += paths.size();
+    for (const auto& path : paths) {
+      if (items_.size() >= kMaxListed) break;
+      items_.push_back(visible(line(path, verb)));
+    }
+  }
+
+  std::string note(const std::string& name, bool reused) const {
+    std::string out = "[serane] " + std::to_string(total_) + (total_ == 1 ? " file" : " files") + " changed while this ";
+    out += name == "bash" ? "command" : "call";
+    out += reused ? " ran or just before it: " : " ran: ";
+    out += paths_note(items_);
+    if (total_ > items_.size()) out += ", and " + std::to_string(total_ - items_.size()) + " more";
+    return out;
+  }
+
+ private:
+  std::string line(const std::string& path, std::string_view verb) const {
+    std::string out = std::string(verb) + " " + path;
+    if (read_before_.contains((fs::path(cwd_) / path).lexically_normal().string()))
+      out += " (you read this earlier; re-read before editing)";
+    return out;
+  }
+
+  const std::string& cwd_;
+  const std::set<std::string>& read_before_;
+  std::vector<std::string> items_;  // at most kMaxListed
+  size_t total_ = 0;
+};
 
 }  // namespace
 
@@ -58,16 +114,21 @@ void Feedback::reset(std::string cwd) {
 }
 
 void Feedback::subscribe() {
+  // A file the model had read, and that has now changed, is pointed out in the next change note.
+  const auto remember_read = [this](const std::string& path) {
+    if (ledger_.touched(path)) touched_reads_.insert(path);
+  };
+  const auto stale = [this](const Event& e) { state_.invalidate(e.path); };
   bus_.subscribe(EventKind::FileWritten, [this](const Event& e) { changed(e.path); });
-  bus_.subscribe(EventKind::FileChanged, [this](const Event& e) {
+  bus_.subscribe(EventKind::FileChanged, [this, remember_read](const Event& e) {
     changed(e.path);
-    if (ledger_.touched(e.path)) touched_reads_.insert(e.path);
+    remember_read(e.path);
   });
-  bus_.subscribe(EventKind::FileDeleted, [this](const Event& e) {
-    state_.invalidate(e.path);
-    if (ledger_.touched(e.path)) touched_reads_.insert(e.path);
+  bus_.subscribe(EventKind::FileDeleted, [stale, remember_read](const Event& e) {
+    stale(e);
+    remember_read(e.path);
   });
-  bus_.subscribe(EventKind::ReadStale, [this](const Event& e) { state_.invalidate(e.path); });
+  bus_.subscribe(EventKind::ReadStale, stale);
 }
 
 void Feedback::clear() {
@@ -91,12 +152,10 @@ void Feedback::before(const std::string& name, const json::Value& input, bool no
   // A stale read means something did change in between: report it as that, not as this command's change.
   observer_.begin(back_to_back && pending_stale_.empty());
   bus_.begin_call(name);
-  if (name == "read_file") {
+  if (name == "read_file")
     ledger_.before_read(tool_path(ToolContext{cwd_, nullptr}, name, input));
-  } else if (notes && ((name == "bash" && !is_read_only_command(input["command"].as_str())) ||
-                       name == "process" || mutating)) {
+  else if (notes && may_change_files(name, input, mutating))
     observer_.open(name == "process", cancel);
-  }
 }
 
 void Feedback::after(const std::string& name, const json::Value& input, ToolResult& result,
@@ -108,23 +167,23 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
   const std::string path = tool_path(ToolContext{cwd_, nullptr}, name, input);
   repeated_ = false;
 
-  if (name == "read_file" && !result.is_error) {
+  const bool reading = name == "read_file", editing = name == "edit_file";
+  const bool writing = editing || name == "write_file";
+  if (reading && !result.is_error) {
     repeated_ = ledger_.after_read(path, result, with_notes);
-  } else if ((name == "write_file" || name == "edit_file") && !result.is_error) {
-    const bool was_stale = std::find(pending_stale_.begin(), pending_stale_.end(), path) != pending_stale_.end();
-    if (was_stale && name == "edit_file")
+  } else if (writing && !result.is_error) {
+    if (editing && contains_path(pending_stale_, path))
       notes.add(NoteKind::StaleRead, "[serane] " + rel(path) +
                                          " had changed outside your tools since you read it; the edit matched the current content.");
     bus_.publish({EventKind::FileWritten, path});
-    ledger_.after_write(path, name == "write_file", result.file_digest);
+    ledger_.after_write(path, !editing, result.file_digest);
   } else if (!result.changes.empty()) {  // apply_patch, also what it changed before it stopped
     for (const FileChange& c : result.changes) {
       if (!c.deleted) bus_.publish({EventKind::FileWritten, c.path});
       ledger_.after_write(c.path, c.whole, c.digest);
-      if (c.deleted) {
-        state_.invalidate(c.path);
-        observer_.mark(c.path);
-      }
+      if (!c.deleted) continue;
+      state_.invalidate(c.path);
+      observer_.mark(c.path);
     }
   } else if (observer_.is_open()) {
     add_changes(name, notes, cancel);
@@ -133,8 +192,7 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
   add_stale(notes, path, result.is_error);
   if (with_notes && !defer_checks) add_checks(notes, cancel);
   bus_.end_call();
-  if (!with_notes || notes.empty()) return;
-  append_note(result, budget_.spend(notes, !defer_checks));
+  if (with_notes && !notes.empty()) append_note(result, budget_.spend(notes, !defer_checks));
 }
 
 void Feedback::add_changes(const std::string& name, NoteSink& notes, const std::atomic<bool>* cancel) {
@@ -145,25 +203,12 @@ void Feedback::add_changes(const std::string& name, NoteSink& notes, const std::
                                              ". You won't be told again while this lasts, so check for changes yourself.");
   const ChangeSet& cs = seen.changes;
   if (cs.empty()) return;
-  std::vector<std::string> items;  // at most kMaxListed
-  const size_t total = cs.created.size() + cs.modified.size() + cs.deleted.size();
-  auto add = [&](const std::vector<std::string>& paths, const char* verb) {
-    for (const auto& p : paths) {
-      std::string item = std::string(verb) + " " + p;
-      if (touched_reads_.contains((fs::path(cwd_) / p).lexically_normal().string()))
-        item += " (you read this earlier; re-read before editing)";
-      if (items.size() < kMaxListed) items.push_back(visible(item));
-    }
-  };
-  add(cs.modified, "modified");
-  add(cs.created, "new");  // created, or no longer ignored
-  add(cs.deleted, "deleted");
+  ChangeList list(cwd_, touched_reads_);
+  list.add(cs.modified, "modified");
+  list.add(cs.created, "new");  // created, or no longer ignored
+  list.add(cs.deleted, "deleted");
   touched_reads_.clear();
-  std::string note = "[serane] " + std::to_string(total) + " file" + (total == 1 ? "" : "s") + " changed while this " +
-                     (name == "bash" ? "command" : "call") + " ran" + (seen.reused ? " or just before it" : "") + ": " +
-                     paths_note(items);
-  if (total > items.size()) note += ", and " + std::to_string(total - items.size()) + " more";
-  notes.add(NoteKind::Changes, std::move(note));
+  notes.add(NoteKind::Changes, list.note(name, seen.reused));
 }
 
 void Feedback::add_stale(NoteSink& notes, const std::string& path, bool is_error) {
@@ -179,8 +224,11 @@ void Feedback::add_stale(NoteSink& notes, const std::string& path, bool is_error
 void Feedback::queue_check(const std::string& path) {
   // Installed packages and caches aren't the model's code: checking them only crowds out its own files.
   if (in_dependency_dir(relative_path(cwd_, path))) return;
-  if (pending_checks_.size() < kMaxPendingChecks || pending_checks_.contains(path)) pending_checks_[path] = stamp_of(path);
-  else ++dropped_checks_;
+  if (!pending_checks_.contains(path) && pending_checks_.size() >= kMaxPendingChecks) {
+    ++dropped_checks_;
+    return;
+  }
+  pending_checks_[path] = stamp_of(path);
 }
 
 void Feedback::changed(const std::string& path) {
@@ -205,49 +253,58 @@ std::string Feedback::check_edits(const std::vector<std::string>& paths, const s
 
 void Feedback::add_checks(NoteSink& notes, const std::atomic<bool>* cancel, const std::set<std::string>* only,
                           std::vector<std::string>* passed) {
-  const auto start = std::chrono::steady_clock::now();
+  const auto start = Clock::now();
   std::string revision;
   size_t bytes = 0;
-  auto spent = [&] { return elapsed_ms(start); };
-  for (auto it = pending_checks_.begin(); it != pending_checks_.end() && batch_checks_ < kMaxChecks;) {
-    if (only && !only->contains(it->first)) { ++it; continue; }
-    const auto elapsed = batch_check_ms_ + spent();
-    if (elapsed >= kCheckBudgetMs || (cancel && cancel->load())) break;
-    const auto path = it->first;
-    it = pending_checks_.erase(it);
-    auto result = checks_.run(path, cwd_, cancel, static_cast<long>(kCheckBudgetMs - elapsed));
+  auto next = pending_checks_.begin();
+  while (next != pending_checks_.end() && batch_checks_ < kMaxChecks) {
+    if (only && !only->contains(next->first)) {
+      ++next;
+      continue;
+    }
+    const long left = kCheckBudgetMs - (batch_check_ms_ + elapsed_ms(start));
+    if (left <= 0 || (cancel && cancel->load())) break;
+    const std::string path = next->first;
+    next = pending_checks_.erase(next);
+
+    const auto result = checks_.run(path, cwd_, cancel, left);
     ++metrics_.checks;
     metrics_.elapsed_ms += result.elapsed_ms;
     metrics_.skipped += result.status == CheckStatus::Skipped;
     metrics_.timed_out += result.status == CheckStatus::TimedOut;
+    if (result.status != CheckStatus::Skipped) ++batch_checks_;
+
     // Only failures reach the model, and the check that clears one: a passing or skipped check is noise that
     // costs tokens and invites checking by hand. The state summary still has every result.
-    const bool failed = result.status == CheckStatus::Failed;
-    const bool show = failed ? (failing_.insert(path), true) : result.status == CheckStatus::Passed && failing_.erase(path);
-    if (result.status != CheckStatus::Skipped) ++batch_checks_;
-    if (passed && result.status == CheckStatus::Passed && !show) passed->push_back(rel(path));
+    bool show = false;
+    if (result.status == CheckStatus::Failed) {
+      failing_.insert(path);
+      show = true;
+    } else if (result.status == CheckStatus::Passed) {
+      show = failing_.erase(path) > 0;
+      if (!show && passed) passed->push_back(rel(path));
+    }
+
     if (result.workspace_dependent && revision.empty()) {
       ObservationTimer timer{metrics_.observation_ms};
       revision = snapshot_revision(observer_.current(cancel));
     }
     state_.record({"file:" + path, path, result.note, result.workspace_dependent ? revision : "", result.status, result.version});
     bus_.publish({EventKind::CheckResult, path, result.note, static_cast<int>(result.status)});
-    if (show) {
-      std::string text = visible(rel(path)) + ": " + result.note;
-      bytes += text.size() + 1;
-      notes.add(check_kind(result.status), std::move(text));
-      if (bytes > NoteBudget::kCheckNotes) break;
-    }
+    if (!show) continue;
+    std::string text = visible(rel(path)) + ": " + result.note;
+    bytes += text.size() + 1;
+    notes.add(check_kind(result.status), std::move(text));
+    if (bytes > NoteBudget::kCheckNotes) break;
   }
-  batch_check_ms_ += spent();
+  batch_check_ms_ += elapsed_ms(start);
   if (only) return;  // report the remaining work once, at the end of the batch
+  const auto incomplete = [&](const std::string& what) { notes.add(NoteKind::TrackingProblem, "[serane check] " + what); };
   if (!pending_checks_.empty())
-    notes.add(NoteKind::TrackingProblem, "[serane check] " + std::to_string(pending_checks_.size()) +
-                                             " files still await syntax checks (batch/time budget reached); verification is incomplete.");
-  if (dropped_checks_) {
-    notes.add(NoteKind::TrackingProblem, "[serane check] Additional changed files exceeded the 128-file queue; verify the affected project explicitly.");
-    dropped_checks_ = 0;
-  }
+    incomplete(std::to_string(pending_checks_.size()) +
+               " files still await syntax checks (batch/time budget reached); verification is incomplete.");
+  if (std::exchange(dropped_checks_, 0))
+    incomplete("Additional changed files exceeded the 128-file queue; verify the affected project explicitly.");
 }
 
 std::string Feedback::poll(const std::atomic<bool>* cancel) {
@@ -270,9 +327,7 @@ void Feedback::verification(const std::vector<VerificationEvent>& events) {
   // One snapshot is shared by all checks delivered at this observation boundary.
   const std::string revision = snapshot_revision(observer_.current(nullptr));
   for (const auto& event : events) {
-    const CheckStatus status = event.no_tests ? CheckStatus::Skipped
-                               : event.exit_code == 0 && !event.findings ? CheckStatus::Passed
-                                                                          : CheckStatus::Failed;
+    const CheckStatus status = verification_status(event);
     state_.record({"command:" + event.command, "", event.note, revision, status});
     bus_.publish({EventKind::Verification, "", event.command, static_cast<int>(status)});
   }

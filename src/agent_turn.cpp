@@ -30,6 +30,18 @@ using json::Value;
 // How often in a row a reply that ends the turn without finishing it is followed up.
 constexpr int kMaxFollowUps = 3;
 
+constexpr size_t kMaxPartial = 8000;  // of an interrupted reply that is passed on
+
+Value text_block(std::string text) { return Value(Object{{"type", "text"}, {"text", std::move(text)}}); }
+
+Value user_message(Array content) { return Value(Object{{"role", "user"}, {"content", Value(std::move(content))}}); }
+
+std::string joined(const std::vector<std::string>& items) {
+  std::string out;
+  for (const auto& item : items) out += (out.empty() ? "" : ", ") + item;
+  return out;
+}
+
 // Whether a reply says or does anything. Thinking alone doesn't, and some APIs refuse it back on its own.
 bool has_answer(const std::vector<Value>& blocks) {
   return std::any_of(blocks.begin(), blocks.end(), [](const Value& b) {
@@ -38,6 +50,61 @@ bool has_answer(const std::vector<Value>& blocks) {
     return type != "thinking" && type != "redacted_thinking";
   });
 }
+
+// The reply as it goes into the conversation.
+Value reply_message(Api api, const StreamAccumulator& acc, const std::string& model) {
+  Value reply(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}});
+  if (api == Api::AnthropicMessages) return reply;
+  if (api == Api::OpenAIResponses) reply.set("items", Value(acc.items));
+  reply.set("model", model);
+  return reply;
+}
+
+// What to tell the model about a reply the user cut short to send a message.
+std::string interrupted_note(const std::string& partial) {
+  if (partial.empty()) return "";
+  size_t from = partial.size() > kMaxPartial ? partial.size() - kMaxPartial : 0;
+  // Not in the middle of a UTF-8 character.
+  while (from < partial.size() && (static_cast<unsigned char>(partial[from]) & 0xC0) == 0x80) ++from;
+  return "The user interrupted your reply to send the message below. The reply isn't in the conversation, but they had "
+         "seen this much of it" + std::string(from ? " (only the end is shown)" : "") + ":\n\n" + partial.substr(from);
+}
+
+// Whether the response stopped early, so a tool call's input may be incomplete.
+bool truncated(const std::string& stop_reason) {
+  return stop_reason == "max_tokens" || stop_reason == "model_context_window_exceeded" || stop_reason == "incomplete";
+}
+
+// Results marked as errors may only be able to hold text, so say it in words if there are images.
+void keep_images(ToolResult& res) {
+  if (!res.is_error || !res.content.is_array()) return;
+  const auto& items = res.content.items();
+  if (std::all_of(items.begin(), items.end(), [](const Value& c) { return c["type"].as_str() == "text"; })) return;
+  Array& content = res.content.items_mut();
+  content.insert(content.begin(), text_block("The tool reported an error:"));
+  res.is_error = false;
+}
+
+Value result_block(const std::string& id, const ToolResult& res) {
+  Object block{{"type", "tool_result"}, {"tool_use_id", id}};
+  if (res.content.is_array() && res.content.size() > 0) block.emplace_back("content", res.content);
+  else block.emplace_back("content", res.text.empty() ? std::string("(empty)") : res.text);
+  if (res.is_error) block.emplace_back("is_error", true);
+  return Value(std::move(block));
+}
+
+// Why the on-demand tool loader can't do what `input` asks, for reasons that don't depend on the session.
+std::string loader_problem(const Value& input) {
+  const std::string& action = input["action"].as_str();
+  if (action != "call" && action != "describe") return "Not run: \"action\" must be call or describe.";
+  const std::string& tool = input["tool"].as_str();
+  return is_lazy_tool(tool) ? "" : "Not run: there is no on-demand tool " + tool + ".";
+}
+
+constexpr const char* kWebOff = "Not run: the web tools are turned off (--no-web or SERANE_WEB=off).";
+
+// The result of a call that isn't run, with `why` for the model.
+ToolResult refused(std::string why) { return {std::move(why), true, Value()}; }
 
 }  // namespace
 
@@ -83,17 +150,14 @@ std::string Agent::refuse(const std::string& name, const json::Value& input) con
     if (std::string no = cfg_.policy->refuse(name, input, cfg_.cwd); !no.empty()) return no;
   if (is_automation(name)) return check_automation(name, input);
   if (name == "tools") {
-    const std::string& action = input["action"].as_str();
+    if (std::string no = loader_problem(input); !no.empty()) return no;
     const std::string& tool = input["tool"].as_str();
-    if (action != "call" && action != "describe") return "Not run: \"action\" must be call or describe.";
-    if (!is_lazy_tool(tool)) return "Not run: there is no on-demand tool " + tool + ".";
     if (cfg_.policy && !cfg_.policy->tools.count(tool)) return "Not run: this role can't use " + tool + ".";
-    if (is_web_tool(tool) && !cfg_.web) return "Not run: the web tools are turned off (--no-web or SERANE_WEB=off).";
-    if (action == "call") return "Not run: \"input\" must be an object with " + tool + "'s parameters.";
-    return "";
+    if (is_web_tool(tool) && !cfg_.web) return kWebOff;
+    return input["action"].as_str() == "call" ? "Not run: \"input\" must be an object with " + tool + "'s parameters." : "";
   }
   if (is_web_tool(name)) {
-    if (!cfg_.web) return "Not run: the web tools are turned off (--no-web or SERANE_WEB=off).";
+    if (!cfg_.web) return kWebOff;
     const std::string problem = web_problem(name, input);
     return problem.empty() ? "" : "Not run: " + problem + ".";
   }
@@ -102,8 +166,7 @@ std::string Agent::refuse(const std::string& name, const json::Value& input) con
 
 std::string Agent::report(const Instructions::Loaded& loaded) {
   for (const auto& w : loaded.warnings) fe_->notice(Frontend::Level::Warn, w);
-  std::string paths;
-  for (const auto& p : loaded.paths) paths += (paths.empty() ? "" : ", ") + p;
+  const std::string paths = joined(loaded.paths);
   if (!paths.empty()) fe_->notice(Frontend::Level::Info, "instructions: " + paths);
   return tagged(kInstructionsTag, loaded.text);
 }
@@ -119,24 +182,24 @@ void Agent::follow_up(bool cut_off, int n, int most) {
 }
 
 void Agent::go_on(const std::string& note) {
-  Value message(Object{{"role", "user"}, {"content", Value(Array{Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, note)}})})}});
+  Value message = user_message(Array{text_block(tagged(kNoteTag, note))});
   mark_effort(message);
   change(messages_.size(), 0, {std::move(message)}, {{"kind", "follow_up"}});
 }
 
 std::string Agent::run_turn(const std::string& text) {
-  return run_turn(Array{Value(Object{{"type", "text"}, {"text", text}})});
+  return run_turn(Array{text_block(text)});
 }
 
 std::string Agent::run_user_turn(const std::string& text) {
   trust_links(text);
-  Array content{Value(Object{{"type", "text"}, {"text", text}})};
+  Array content{text_block(text)};
   const std::vector<Mention> mentions = find_mentions(text, cfg_.cwd);
   if (!mentions.empty()) {
-    std::string names;
-    for (const Mention& m : mentions) names += (names.empty() ? "" : ", ") + m.rel + (m.dir && m.rel.back() != '/' ? "/" : "");
-    fe_->notice(Frontend::Level::Info, "attached " + names);
-    content.push_back(Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, describe_mentions(mentions))}}));
+    std::vector<std::string> names;
+    for (const Mention& m : mentions) names.push_back(m.rel + (m.dir && m.rel.back() != '/' ? "/" : ""));
+    fe_->notice(Frontend::Level::Info, "attached " + joined(names));
+    content.push_back(text_block(tagged(kNoteTag, describe_mentions(mentions))));
   }
   return run_turn(std::move(content));
 }
@@ -145,7 +208,7 @@ std::string Agent::run_woken_turn(const std::string& note) {
   woken_ = true;
   feedback_.events().publish({EventKind::Wake, "", note});
   const std::string text = "Woken by your wake rules, not by a message from the user:\n" + note;
-  const std::string stop = run_turn(Array{Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, text)}})});
+  const std::string stop = run_turn(Array{text_block(tagged(kNoteTag, text))});
   woken_ = false;
   return stop;
 }
@@ -156,11 +219,15 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
   bool back_to_back = run.after_bash && name == "bash";
   const bool saved = run.after_save && back_to_back;
   run.after_bash = run.after_save = false;
-  if (std::string no = refuse(name, input); !no.empty()) return {no, true, Value()};  // don't ask to approve what can't work
+  // Every way out before the tool runs; an interrupt also stops the calls that follow.
+  const auto skip = [&](std::string why) {
+    if (cancel_->load()) run.stop = true;
+    return refused(std::move(why));
+  };
+  if (std::string no = refuse(name, input); !no.empty()) return refused(std::move(no));  // don't ask to approve what can't work
   if (std::string problem = check_mcp(name, input); !problem.empty()) {
     hide_code(problem);
-    if (cancel_->load()) run.stop = true;
-    return {problem, true, Value()};
+    return skip(std::move(problem));
   }
   bool allowed = true;
   std::string feedback;
@@ -168,10 +235,7 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
   std::string ask;
   if (hooked(HookEvent::PreTool, name)) {
     back_to_back = false;  // a hook can take a while too
-    if (std::string no = check_call(name, input, ask); !no.empty()) {
-      if (cancel_->load()) run.stop = true;
-      return {"Not run: " + no, true, Value()};
-    }
+    if (std::string no = check_call(name, input, ask); !no.empty()) return skip("Not run: " + no);
   }
   if (traits.approval || !ask.empty()) {
     back_to_back = false;  // the user can take any amount of time
@@ -188,14 +252,11 @@ ToolResult Agent::run_call(const std::string& id, const std::string& name, const
   // Nothing has happened since the save after the last command, but that has to finish before anything does.
   if (may_change && saved && back_to_back) finish_saving();
   else if (may_change && !cancel_->load()) save_files("", cancel_);
-  if (cancel_->load()) {
-    run.stop = true;
-    return {"Not run: the user interrupted.", true, Value()};
-  }
+  if (cancel_->load()) return skip("Not run: the user interrupted.");
   if (!allowed) {
-    if (feedback.empty()) run.stop = true;  // a plain "no" hands control back
-    return {feedback.empty() ? "The user denied this tool call." : "The user denied this tool call and said: " + feedback,
-            true, Value()};
+    if (!feedback.empty()) return refused("The user denied this tool call and said: " + feedback);
+    run.stop = true;  // a plain "no" hands control back
+    return refused("The user denied this tool call.");
   }
   // On disk first if it may change something, so it's never taken for a call that didn't start. An exec
   // script's calls are covered by the exec call's own record.
@@ -325,18 +386,20 @@ std::string Agent::run_turn(json::Array user_content) {
   // These are only sent once, even if the prompt is undone: they may be why.
   Array attached;
   std::vector<Attachment> kept;  // except these, if the prompt is rejected
-  for (size_t i = attachments_.size(); i-- > 0;) {
-    user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", tagged(kNoteTag, attachments_[i].text)}}));
-    attached.insert(attached.begin(), attachments_[i].label);
-    if (attachments_[i].keep) kept.insert(kept.begin(), attachments_[i]);
+  Array content;                 // the notes, then the attachments, then what the user sent
+  content.reserve(notes.size() + attachments_.size() + user_content.size());
+  for (const std::string& note : notes) content.push_back(text_block(note));
+  for (const Attachment& a : attachments_) {
+    content.push_back(text_block(tagged(kNoteTag, a.text)));
+    attached.push_back(a.label);
+    if (a.keep) kept.push_back(a);
   }
   attachments_.clear();
-  for (size_t i = notes.size(); i-- > 0;)
-    user_content.insert(user_content.begin(), Value(Object{{"type", "text"}, {"text", notes[i]}}));
+  content.insert(content.end(), std::make_move_iterator(user_content.begin()), std::make_move_iterator(user_content.end()));
   const bool had_attachments = attached.size() > kept.size();
   Object more{{"kind", "prompt"}};
   if (!attached.empty()) more.emplace_back("attached", Value(std::move(attached)));
-  Value prompt(Object{{"role", "user"}, {"content", Value(std::move(user_content))}});
+  Value prompt = user_message(std::move(content));
   check_settings();  // for the model's catalog entry and the history's effort
   mark_effort(prompt);
   change(messages_.size(), 0, {std::move(prompt)}, std::move(more));
@@ -374,16 +437,8 @@ std::string Agent::run_turn(json::Array user_content) {
     Rejected rejected;
     if (!send(acc, false, rejected)) {
       if (interrupted_ && !cancel_->load()) {
-        std::string note;
-        if (!partial_.empty()) {
-          constexpr size_t kMaxPartial = 8000;
-          size_t from = partial_.size() > kMaxPartial ? partial_.size() - kMaxPartial : 0;
-          while (from < partial_.size() && (static_cast<unsigned char>(partial_[from]) & 0xC0) == 0x80) ++from;
-          note = "The user interrupted your reply to send the message below. The reply isn't in the conversation, but they had "
-                 "seen this much of it" + std::string(from ? " (only the end is shown)" : "") + ":\n\n" + partial_.substr(from);
-        }
         // If they took the messages back in the meantime, this just asks again.
-        if (add_messages(note)) new_message = true;
+        if (add_messages(interrupted_note(partial_))) new_message = true;
         continue;
       }
       stats.stop_reason = cancel_->load() ? "cancelled" : "error";
@@ -420,14 +475,8 @@ std::string Agent::run_turn(json::Array user_content) {
 
     // An empty message would make the next request fail.
     const bool has_reply = has_answer(acc.blocks);
-    if (has_reply || (acc.stop_reason == "pause_turn" && !acc.blocks.empty())) {
-      Value reply(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}});
-      if (cfg_.api != Api::AnthropicMessages) {
-        if (cfg_.api == Api::OpenAIResponses) reply.set("items", Value(acc.items));
-        reply.set("model", cfg_.model);
-      }
-      push(std::move(reply));
-    }
+    if (has_reply || (acc.stop_reason == "pause_turn" && !acc.blocks.empty()))
+      push(reply_message(cfg_.api, acc, cfg_.model));
     if (acc.stop_reason == "pause_turn") continue;
 
     std::vector<size_t> tool_idx;
@@ -483,29 +532,29 @@ std::string Agent::run_turn(json::Array user_content) {
         not_run = "Not run: the user interrupted or declined an earlier tool call.";
       } else if (send_now()) {
         not_run = "Not run: the user sent a message first. Read it, then decide whether this is still needed.";
-      } else if (acc.stop_reason == "max_tokens" || acc.stop_reason == "model_context_window_exceeded" ||
-                 acc.stop_reason == "incomplete") {
+      } else if (truncated(acc.stop_reason)) {
         not_run = "Not run: the response was cut off (" + acc.stop_reason + "), so this input may be truncated. Retry with a "
                   "smaller input (for example, write the file in parts).";
       } else if (auto it = acc.input_errors.find(i); it != acc.input_errors.end()) {
         not_run = "Not run: the tool input was not valid JSON (" + it->second + "). Retry the call.";
       }
       if (!not_run.empty()) {
-        res = {not_run, true, Value()};
+        res = refused(std::move(not_run));
         run.after_bash = run.after_save = false;
       } else {
         // Reads that follow a read run alongside it.
+        auto runs_alongside = [&](size_t next) {
+          const Value& call = acc.blocks[next];
+          const auto& tool = call["name"].as_str();
+          const auto& args = call["input"];
+          const bool reads = tool == "read_file" || tool == "search" || is_web_tool(tool);
+          return reads && !acc.input_errors.count(next) && refuse(tool, args).empty() && !classify(tool, args).approval &&
+                 !hooked(HookEvent::PreTool, tool) && !cancel_->load() && !send_now() &&
+                 batch.schedule(next, tool, args, ToolContext{cfg_.cwd, cancel_});
+        };
         auto schedule = [&] {
-          for (size_t j = pos + 1; j < tool_idx.size() && j < pos + ReadBatch::width; ++j) {
-            const size_t next = tool_idx[j];
-            const Value& call = acc.blocks[next];
-            const auto& tool = call["name"].as_str();
-            const auto& args = call["input"];
-            if ((tool != "read_file" && tool != "search" && !is_web_tool(tool)) || acc.input_errors.count(next) || !refuse(tool, args).empty() ||
-                classify(tool, args).approval || hooked(HookEvent::PreTool, tool) || cancel_->load() || send_now() ||
-                !batch.schedule(next, tool, args, ToolContext{cfg_.cwd, cancel_})) break;
-            ++parallel_reads_;
-          }
+          const size_t end = std::min(tool_idx.size(), pos + ReadBatch::width);
+          for (size_t j = pos + 1; j < end && runs_alongside(tool_idx[j]); ++j) ++parallel_reads_;
         };
         res = run_call(id, name, input, run, i, schedule);
       }
@@ -515,25 +564,12 @@ std::string Agent::run_turn(json::Array user_content) {
       shown.text = untagged(std::move(shown.text));
       fe_->tool_end(id, name, input, shown);
 
-      // Results marked as errors may only be able to hold text, so say it in words if there are images.
-      if (res.is_error && res.content.is_array()) {
-        bool text_only = true;
-        for (const Value& c : res.content.items()) text_only = text_only && c["type"].as_str() == "text";
-        if (!text_only) {
-          Array& content = res.content.items_mut();
-          content.insert(content.begin(), Value(Object{{"type", "text"}, {"text", "The tool reported an error:"}}));
-          res.is_error = false;
-        }
-      }
-      Object r{{"type", "tool_result"}, {"tool_use_id", id}};
-      if (res.content.is_array() && res.content.size() > 0) r.emplace_back("content", res.content);
-      else r.emplace_back("content", res.text.empty() ? std::string("(empty)") : res.text);
-      if (res.is_error) r.emplace_back("is_error", true);
-      results.push_back(Value(std::move(r)));
+      keep_images(res);
+      results.push_back(result_block(id, res));
       if (log_) save(Value(Object{{"type", "result"}, {"process", processes_.last_id()}, {"block", results.back()}}));
     }
     save(Value(Object{{"type", "results"}}));  // the same as pushing this message
-    messages_.push_back(Value(Object{{"role", "user"}, {"content", Value(std::move(results))}}));
+    messages_.push_back(user_message(std::move(results)));
     if (stop) {
       stats.stop_reason = cancel_->load() ? "cancelled" : "denied";
       break;

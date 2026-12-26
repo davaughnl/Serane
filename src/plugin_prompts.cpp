@@ -1,6 +1,7 @@
 // Plugin text: front matter, command arguments and the skill catalog.
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <sstream>
 
 #include "plugins.hpp"
@@ -41,54 +42,77 @@ std::string FrontMatter::get(const std::string& key) const {
   return "";
 }
 
+namespace {
+
+bool starts_indented(const std::string& line) { return !line.empty() && std::isspace(static_cast<unsigned char>(line[0])); }
+
+// Takes one line of a header into `fields`.
+void read_header_line(const std::string& line, decltype(FrontMatter::fields)& fields) {
+  if (starts_indented(line)) {
+    // An indented line continues the value above, as after `description: >`.
+    const std::string more = trimmed(line);
+    if (fields.empty() || more.empty()) return;
+    std::string& value = fields.back().second;
+    value += value.empty() ? more : " " + more;
+    return;
+  }
+  const size_t colon = line.find(':');
+  if (colon == line.npos || line[0] == '#') return;
+  std::string value = trimmed(line.substr(colon + 1));
+  const bool block_marker = value == ">" || value == "|" || value == ">-" || value == "|-";
+  const bool quoted = value.size() > 1 && (value.front() == '"' || value.front() == '\'') && value.back() == value.front();
+  if (block_marker) value.clear();
+  else if (quoted) value = value.substr(1, value.size() - 2);
+  fields.emplace_back(trimmed(line.substr(0, colon)), value);
+}
+
+// The word number of "$1" to "$9" at the start of `rest`, or -1. Longer numbers are amounts, such as $100.
+int positional(std::string_view rest) {
+  const auto digit = [&](size_t at) { return at < rest.size() && std::isdigit(static_cast<unsigned char>(rest[at])); };
+  return rest.starts_with('$') && digit(1) && rest[1] != '0' && !digit(2) ? rest[1] - '1' : -1;
+}
+
+}  // namespace
+
 FrontMatter parse_front_matter(const std::string& text) {
-  FrontMatter out;
+  const FrontMatter no_header{{}, text};
   std::istringstream in(text);
   std::string line;
-  if (!std::getline(in, line) || trimmed(line) != "---") return {{}, text};
+  if (!std::getline(in, line) || trimmed(line) != "---") return no_header;
+  FrontMatter out;
   while (std::getline(in, line)) {
-    if (trimmed(line) == "---") {
-      std::ostringstream rest;
-      rest << in.rdbuf();
-      out.body = rest.str();
-      return out;
-    } else if (!line.empty() && std::isspace(static_cast<unsigned char>(line[0]))) {
-      // An indented line continues the value above, as after `description: >`.
-      if (!out.fields.empty() && !trimmed(line).empty()) {
-        std::string& value = out.fields.back().second;
-        value += (value.empty() ? "" : " ") + trimmed(line);
-      }
-    } else if (const size_t colon = line.find(':'); colon != line.npos && line[0] != '#') {
-      std::string value = trimmed(line.substr(colon + 1));
-      if (value == ">" || value == "|" || value == ">-" || value == "|-") value.clear();
-      if (value.size() > 1 && (value[0] == '"' || value[0] == '\'') && value.back() == value[0]) value = value.substr(1, value.size() - 2);
-      out.fields.emplace_back(trimmed(line.substr(0, colon)), value);
+    if (trimmed(line) != "---") {
+      read_header_line(line, out.fields);
+      continue;
     }
+    std::ostringstream rest;
+    rest << in.rdbuf();
+    out.body = rest.str();
+    return out;
   }
-  return {{}, text};  // never closed, so it wasn't a header
+  return no_header;  // never closed, so it wasn't a header
 }
 
 std::string fill_arguments(const std::string& body, const std::string& args) {
-  static const std::string kAll = "$ARGUMENTS";
-  std::vector<std::string> words;
+  constexpr std::string_view kAll = "$ARGUMENTS";
   std::istringstream in(args);
-  for (std::string w; in >> w;) words.push_back(w);
+  const std::vector<std::string> words{std::istream_iterator<std::string>(in), {}};
   std::string out;
   bool used = false;
-  for (size_t i = 0; i < body.size();) {
-    auto digit = [&](size_t at) { return at < body.size() && std::isdigit(static_cast<unsigned char>(body[at])); };
-    if (body.compare(i, kAll.size(), kAll) == 0) {
+  for (std::string_view rest = body; !rest.empty();) {
+    size_t taken = 1;
+    if (rest.starts_with(kAll)) {
       out += args;
-      i += kAll.size();
+      taken = kAll.size();
       used = true;
-    } else if (body[i] == '$' && digit(i + 1) && body[i + 1] != '0' && !digit(i + 2)) {  // not $100
-      const size_t n = static_cast<size_t>(body[i + 1] - '1');
-      if (n < words.size()) out += words[n];
-      i += 2;
+    } else if (const int word = positional(rest); word >= 0) {
+      if (static_cast<size_t>(word) < words.size()) out += words[static_cast<size_t>(word)];
+      taken = 2;
       used = true;
     } else {
-      out += body[i++];
+      out += rest.front();
     }
+    rest.remove_prefix(taken);
   }
   out = trimmed(out);
   return used || args.empty() ? out : out + "\n\n" + args;

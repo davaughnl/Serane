@@ -4,6 +4,8 @@
 #include <charconv>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 #include "file_io.hpp"
@@ -23,17 +25,18 @@ constexpr std::time_t kCheckEvery = 6 * 60 * 60;
 constexpr long kCheckTimeout = 10'000, kVersionTimeout = 10'000, kInstallTimeout = 15 * 60'000;
 using Phase = UpdateState::Phase;
 
-std::vector<int> numbers(const std::string& version) {
+// The parts of a dot-separated number; none if `version` is anything else.
+std::vector<int> numbers(std::string_view version) {
   std::vector<int> out;
-  const char *at = version.data(), *end = at + version.size();
-  for (;;) {
+  while (true) {
+    const size_t dot = version.find('.');
+    const std::string_view part = version.substr(0, dot);
     int n = 0;
-    const auto [next, err] = std::from_chars(at, end, n);
-    if (err != std::errc() || n < 0) return {};
+    const auto [end, err] = std::from_chars(part.data(), part.data() + part.size(), n);
+    if (err != std::errc() || end != part.data() + part.size() || n < 0) return {};
     out.push_back(n);
-    if (next == end) return out;
-    if (*next != '.') return {};
-    at = next + 1;
+    if (dot == std::string_view::npos) return out;
+    version.remove_prefix(dot + 1);
   }
 }
 
@@ -74,16 +77,63 @@ std::string installed_version(const Installation& to, const std::atomic<bool>& c
   return release_version(r.output.substr(name.size(), r.output.find('\n') - name.size()));
 }
 
-std::string install_release(const Installation& to, const std::string& version, const std::atomic<bool>& cancel) {
-  if (to.kind == Installation::Kind::Homebrew) {
-    // No cleanup: this process still uses the old version's helpers.
-    const EnvList quiet = {{"HOMEBREW_NO_AUTO_UPDATE", "1"}, {"HOMEBREW_NO_INSTALL_CLEANUP", "1"}, {"HOMEBREW_NO_ENV_HINTS", "1"}};
-    if (std::string error = run_step({to.brew, "update"}, quiet, cancel, kInstallTimeout); !error.empty()) return error;
-    return run_step({to.brew, "upgrade", "serane"}, quiet, cancel, kInstallTimeout);
-  }
+std::string brew_upgrade(const std::string& brew, const std::atomic<bool>& cancel) {
+  // No cleanup: this process still uses the old version's helpers.
+  const EnvList quiet = {{"HOMEBREW_NO_AUTO_UPDATE", "1"}, {"HOMEBREW_NO_INSTALL_CLEANUP", "1"}, {"HOMEBREW_NO_ENV_HINTS", "1"}};
+  const std::vector<std::string> steps[] = {{brew, "update"}, {brew, "upgrade", "serane"}};
+  for (const auto& step : steps)
+    if (std::string error = run_step(step, quiet, cancel, kInstallTimeout); !error.empty()) return error;
+  return "";
+}
+
+std::string run_installer(const Installation& to, const std::string& version, const std::atomic<bool>& cancel) {
   EnvList settings = {{"SERANE_INSTALL_VERSION", version}, {"SERANE_BIN_DIR", fs::path(to.command).parent_path().string()}};
   if (!to.home.empty()) settings.emplace_back("SERANE_INSTALL_DIR", to.home);
   return run_step({"/bin/sh", "-c", kInstaller}, settings, cancel, kInstallTimeout);
+}
+
+// Brings the installed serane to `version`, unless another session already has. Why it didn't, or "".
+std::string upgrade(const Installation& to, const std::string& version, const std::atomic<bool>& cancel,
+                    const UpdateReport& report) {
+  if (installed_version(to, cancel) == version) return "";
+  report({Phase::Installing, version});
+  const bool homebrew = to.kind == Installation::Kind::Homebrew;
+  if (std::string error = homebrew ? brew_upgrade(to.brew, cancel) : run_installer(to, version, cancel); !error.empty())
+    return error;
+  const std::string now = installed_version(to, cancel);
+  if (now == version) return "";
+  if (homebrew) return "Homebrew doesn't have v" + version + " yet; try again later";
+  return to.command + " is still " + (now.empty() ? "another version" : "v" + now);
+}
+
+std::optional<Installation> homebrew_installation(const std::string& real) {
+  const size_t cellar = real.find("/Cellar/serane/");
+  if (cellar == std::string::npos) return std::nullopt;
+  const std::string bin = real.substr(0, cellar) + "/bin/";
+  return Installation{Installation::Kind::Homebrew, bin + "serane", "", bin + "brew"};
+}
+
+// install.sh's layout is <home>/<version>/bin/serane, and <home>/current. Its <home>, or "".
+std::string installer_home(const fs::path& real) {
+  const fs::path version = real.parent_path().parent_path();
+  std::error_code ec;
+  if (release_version(version.filename().string()).empty() || !fs::is_symlink(version.parent_path() / "current", ec))
+    return "";
+  return version.parent_path().string();
+}
+
+// Which command on PATH starts `real`, or "". A link to somewhere else, such as a build folder, is the
+// user's own arrangement, so without an install.sh home a link doesn't count.
+std::string command_on_path(const fs::path& real, const std::string& path, bool links_count) {
+  std::error_code ec;
+  for (size_t at = 0; at <= path.size();) {
+    const size_t end = std::min(path.find(':', at), path.size());
+    const fs::path command = fs::path(path.substr(at, end - at)) / "serane";
+    at = end + 1;
+    if (!command.is_absolute() || fs::canonical(command, ec) != real || ec) continue;
+    if (links_count || !fs::is_symlink(command, ec)) return command.string();
+  }
+  return "";
 }
 }  // namespace
 
@@ -144,28 +194,10 @@ Installation find_installation(const std::string& exe, const std::string& path) 
   std::error_code ec;
   const fs::path real = fs::canonical(exe, ec);
   if (exe.empty() || ec) return out;
-
-  const std::string s = real.string();
-  if (const size_t cellar = s.find("/Cellar/serane/"); cellar != std::string::npos) {
-    const std::string bin = s.substr(0, cellar) + "/bin/";
-    return {Installation::Kind::Homebrew, bin + "serane", "", bin + "brew"};
-  }
-  // install.sh's layout: <home>/<version>/bin/serane, and <home>/current.
-  const fs::path version = real.parent_path().parent_path();
-  if (!release_version(version.filename().string()).empty() && fs::is_symlink(version.parent_path() / "current", ec))
-    out.home = version.parent_path().string();
-  // Which command on PATH starts it.
-  for (size_t at = 0; at <= path.size();) {
-    const size_t end = std::min(path.find(':', at), path.size());
-    const fs::path command = fs::path(path.substr(at, end - at)) / "serane";
-    at = end + 1;
-    if (!command.is_absolute() || fs::canonical(command, ec) != real || ec) continue;
-    // A link to somewhere else, such as a build folder, is the user's own arrangement.
-    if (out.home.empty() && fs::is_symlink(command, ec)) continue;
-    out.kind = Installation::Kind::Script;
-    out.command = command.string();
-    return out;
-  }
+  if (const auto brewed = homebrew_installation(real.string())) return *brewed;
+  out.home = installer_home(real);
+  out.command = command_on_path(real, path, !out.home.empty());
+  if (!out.command.empty()) out.kind = Installation::Kind::Script;
   return out;
 }
 
@@ -173,21 +205,14 @@ void run_update(const Installation& to, const std::atomic<bool>& cancel, const U
   report({Phase::Checking});
   std::string error;
   const std::string version = latest_release(cancel, error);
-  if (version.empty()) return report({Phase::Failed, "", error});
+  const auto failed = [&](const std::string& why) { report({Phase::Failed, version, why}); };
+  if (version.empty()) return failed(error);
   save_found(version);
   if (!newer(version, SERANE_VERSION)) return report({Phase::Current});
   if (to.kind == Installation::Kind::Other)
-    return report({Phase::Failed, version,
-                   "v" + version + " is out, but this serane wasn't installed in a folder on your PATH; update it the way you built it"});
-  // Another session may have installed it already.
-  if (installed_version(to, cancel) != version) {
-    report({Phase::Installing, version});
-    if (error = install_release(to, version, cancel); !error.empty()) return report({Phase::Failed, version, error});
-    if (const std::string now = installed_version(to, cancel); now != version)
-      return report({Phase::Failed, version, to.kind == Installation::Kind::Homebrew
-                                                 ? "Homebrew doesn't have v" + version + " yet; try again later"
-                                                 : to.command + " is still " + (now.empty() ? "another version" : "v" + now)});
-  }
+    return failed("v" + version +
+                  " is out, but this serane wasn't installed in a folder on your PATH; update it the way you built it");
+  if (error = upgrade(to, version, cancel, report); !error.empty()) return failed(error);
   report({Phase::Installed, version});
 }
 

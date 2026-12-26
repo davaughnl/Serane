@@ -98,33 +98,44 @@ bool read_all(int fd, std::string& data, size_t limit) {
   return true;
 }
 
+std::string random_hex(std::random_device& rnd, int words) {
+  std::string out;
+  char buf[9];
+  for (int i = 0; i < words; ++i) {
+    std::snprintf(buf, sizeof buf, "%08x", rnd());
+    out += buf;
+  }
+  return out;
+}
+
 }  // namespace
 
 // --- In serane
 
 std::unique_ptr<CallServer> CallServer::start(const std::string& dir, std::function<void()> notify) {
-  std::unique_ptr<CallServer> s(new CallServer);
+  if (dir.empty()) return nullptr;
+  std::unique_ptr<CallServer> server(new CallServer);
   std::random_device rnd;
-  char buf[40];
-  std::snprintf(buf, sizeof buf, "%08x%08x%08x%08x", rnd(), rnd(), rnd(), rnd());
-  s->key_ = buf;
-  std::snprintf(buf, sizeof buf, "/calls-%08x", rnd());
-  const std::string path = dir + buf;
-  sockaddr_un addr{};
-  if (dir.empty() || !socket_address(path, addr)) return nullptr;
-  s->listen_ = socket(AF_UNIX, SOCK_STREAM, 0);
-  if (s->listen_ < 0 || !set_flags(s->listen_, true) ||
-      bind(s->listen_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0)
-    return nullptr;
-  s->path_ = path;  // from here on it has to be removed
-  if (chmod(path.c_str(), 0600) != 0 || listen(s->listen_, 64) != 0 || !make_pipe(s->wake_)) return nullptr;
-  s->notify_ = std::move(notify);
+  server->key_ = random_hex(rnd, 4);
+  if (!server->listen_at(dir + "/calls-" + random_hex(rnd, 1))) return nullptr;
+  server->notify_ = std::move(notify);
   try {
-    s->thread_ = std::thread([raw = s.get()] { raw->run(); });
+    server->thread_ = std::thread([raw = server.get()] { raw->run(); });
   } catch (const std::system_error&) {
     return nullptr;
   }
-  return s;
+  return server;
+}
+
+// On false, the destructor removes what was made.
+bool CallServer::listen_at(const std::string& path) {
+  sockaddr_un addr{};
+  if (!socket_address(path, addr)) return false;
+  listen_ = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (listen_ < 0 || !set_flags(listen_, true)) return false;
+  if (bind(listen_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) return false;
+  path_ = path;  // from here on it has to be removed
+  return chmod(path.c_str(), 0600) == 0 && listen(listen_, 64) == 0 && make_pipe(wake_);
 }
 
 CallServer::~CallServer() {
@@ -146,14 +157,17 @@ bool CallServer::waiting() const {
   return !calls_.empty();
 }
 
+bool CallServer::next_call(Call& call) {
+  std::lock_guard<std::mutex> g(mu_);
+  if (calls_.empty()) return false;
+  call = std::move(calls_.front());
+  calls_.pop_front();
+  return true;
+}
+
 void CallServer::handle_next(const Handler& handler, const std::atomic<bool>* cancel) {
   Call call{};
-  {
-    std::lock_guard<std::mutex> g(mu_);
-    if (calls_.empty()) return;
-    call = std::move(calls_.front());
-    calls_.pop_front();
-  }
+  if (!next_call(call)) return;
   // It sends nothing after its request, so if there is something to read, it has gone.
   pollfd p{call.fd, POLLIN, 0};
   if (poll(&p, 1, 0) != 0) {
@@ -170,7 +184,8 @@ void CallServer::run() {
   std::vector<Client> clients;
   std::vector<pollfd> fds;
   for (;;) {
-    fds = {{wake_[0], POLLIN, 0}, {clients.size() < kMaxClients ? listen_ : -1, POLLIN, 0}};
+    const bool room = clients.size() < kMaxClients;
+    fds = {{wake_[0], POLLIN, 0}, {room ? listen_ : -1, POLLIN, 0}};
     for (const Client& c : clients) fds.push_back({c.fd, POLLIN, 0});
     if (poll(fds.data(), static_cast<nfds_t>(fds.size()), -1) < 0) {
       if (errno == EINTR) continue;
@@ -178,19 +193,27 @@ void CallServer::run() {
     }
     if (fds[0].revents) break;
 
-    std::vector<Client> unfinished;
-    for (size_t i = 0; i < clients.size(); ++i)
-      if (!fds[i + 2].revents || receive(clients[i])) unfinished.push_back(std::move(clients[i]));
-    clients = std::move(unfinished);
-
-    if (fds[1].revents) {
-      const int fd = accept(listen_, nullptr, nullptr);
-      if (fd >= 0 && same_user(fd) && set_flags(fd, true)) clients.push_back({fd, ""});
-      else if (fd >= 0) close(fd);
-      else if (errno == EMFILE || errno == ENFILE) usleep(10000);
+    size_t kept = 0;
+    for (size_t i = 0; i < clients.size(); ++i) {
+      if (fds[i + 2].revents && !receive(clients[i])) continue;
+      if (kept != i) clients[kept] = std::move(clients[i]);
+      ++kept;
     }
+    clients.resize(kept);
+    if (fds[1].revents) accept_client(clients);
   }
   for (const Client& c : clients) answer(c.fd, not_run(kStopped));
+}
+
+void CallServer::accept_client(std::vector<Client>& clients) const {
+  const int fd = accept(listen_, nullptr, nullptr);
+  if (fd < 0) {
+    if (errno == EMFILE || errno == ENFILE) usleep(10000);
+  } else if (same_user(fd) && set_flags(fd, true)) {
+    clients.push_back({fd, ""});
+  } else {
+    close(fd);
+  }
 }
 
 // Reads what there is. False once the client is finished with: queued, answered or gone.
@@ -204,95 +227,138 @@ bool CallServer::receive(Client& c) {
     return false;
   }
   if (c.data.back() != '\n') return true;
-  Value request;
-  if (!json::try_parse(c.data, request) || !same_key(request["key"].as_str(), key_)) {
-    answer(c.fd, not_run("this isn't the command that serane is waiting for."));
-  } else if (request["version"].as_num() != kVersion) {
-    answer(c.fd, not_run("it was sent by a different version of serane. Use \"$SERANE_BIN\"."));
-  } else {
-    used_ = true;
-    {
-      std::lock_guard lock(mu_);
-      calls_.push_back({c.fd, std::move(request)});
-    }
-    notify_();
-  }
+  take_request(c);
   return false;
 }
+
+void CallServer::take_request(const Client& c) {
+  Value request;
+  if (!json::try_parse(c.data, request) || !same_key(request["key"].as_str(), key_))
+    return answer(c.fd, not_run("this isn't the command that serane is waiting for."));
+  if (request["version"].as_num() != kVersion)
+    return answer(c.fd, not_run("it was sent by a different version of serane. Use \"$SERANE_BIN\"."));
+  used_ = true;
+  {
+    std::lock_guard lock(mu_);
+    calls_.push_back({c.fd, std::move(request)});
+  }
+  notify_();
+}
+
+namespace {
+
+// The text of a part of an MCP result, or null if it isn't text.
+const Value* text_of(const Value& part) {
+  const std::string& type = part["type"].as_str();
+  const Value* text = nullptr;
+  if (type == "text") text = part.find("text");
+  else if (type == "resource") text = part["resource"].find("text");
+  return text && text->is_string() ? text : nullptr;
+}
+
+}  // namespace
 
 std::string mcp_data(const Value& result, std::string& left_out) {
   std::string text;
   size_t texts = 0, others = 0;
-  for (const Value& c : result["content"].items()) {
-    const std::string& type = c["type"].as_str();
-    const Value* part = type == "text" ? c.find("text") : type == "resource" ? c["resource"].find("text") : nullptr;
-    if (!part || !part->is_string()) {
+  for (const Value& part : result["content"].items()) {
+    if (const Value* t = text_of(part)) {
+      if (texts++) text += "\n";
+      text += t->as_str();
+    } else {
       ++others;
-      continue;
     }
-    if (texts++) text += "\n";
-    text += part->as_str();
   }
   left_out.clear();
   if (others)
     left_out = std::to_string(others) + (others == 1 ? " part that isn't text was" : " parts that aren't text were") +
                " left out; --raw has everything";
-  return result["structuredContent"].is_null() ? text : result["structuredContent"].dump();
+  const Value& structured = result["structuredContent"];
+  return structured.is_null() ? text : structured.dump();
 }
 
 // --- In the command
 
-int run_mcp_call(int argc, char** argv) {
-  signal(SIGPIPE, SIG_IGN);
-  auto fail = [](int code, const std::string& why) {
-    std::fprintf(stderr, "serane mcp call: %s\n", why.c_str());
-    return code;
-  };
-  const char* usage = "use: serane mcp call <tool> [<input as JSON>, or - to read it from stdin] [--raw]";
-  std::vector<std::string> args(argv, argv + argc);
-  const bool raw = std::erase(args, "--raw") > 0;
-  if (args.empty() || args.size() > 2) return fail(kCallUsage, usage);
+namespace {
 
-  Value input(Object{});
-  if (args.size() == 2) {
-    std::string text = args[1], error;
-    if (text == "-") {
-      text.clear();
-      if (!read_all(STDIN_FILENO, text, kMaxRequest))
-        return fail(kCallUsage, std::string("can't read stdin: ") + std::strerror(errno));
-    }
-    if (!json::try_parse(text, input, &error)) return fail(kCallUsage, "the input isn't valid JSON (" + error + "); " + usage);
-    if (!input.is_object()) return fail(kCallUsage, std::string("the input must be a JSON object; ") + usage);
+constexpr const char* kUsage = "use: serane mcp call <tool> [<input as JSON>, or - to read it from stdin] [--raw]";
+
+// Why `serane mcp call` ends without the tool's own result.
+struct Failure {
+  int code = kCallOk;
+  std::string why;
+};
+
+// The tool's input from its argument, "-" for stdin.
+Failure read_input(const std::string& arg, Value& input) {
+  std::string text = arg, error;
+  if (text == "-") {
+    text.clear();
+    if (!read_all(STDIN_FILENO, text, kMaxRequest))
+      return {kCallUsage, std::string("can't read stdin: ") + std::strerror(errno)};
   }
+  if (!json::try_parse(text, input, &error))
+    return {kCallUsage, "the input isn't valid JSON (" + error + "); " + kUsage};
+  if (!input.is_object()) return {kCallUsage, std::string("the input must be a JSON object; ") + kUsage};
+  return {};
+}
 
-  const char* where = std::getenv("SERANE_CALLS");
-  const std::string to = where ? where : "";
+// Sends the call to the serane whose $SERANE_CALLS is `to`, and waits for its reply.
+Failure exchange(const std::string& to, const std::string& tool, Value input, bool raw, Value& reply) {
   const size_t colon = to.rfind(':');
   if (to == kNoCalls)
-    return fail(kCallNotRun, "Not run: serane couldn't set this up. If TMPDIR is a long path, start serane with a shorter one.");
+    return {kCallNotRun, "Not run: serane couldn't set this up. If TMPDIR is a long path, start serane with a shorter one."};
   if (colon == std::string::npos)
-    return fail(kCallNotRun, "Not run: this only works in a command that serane is running, without tty, if it has MCP servers.");
-  const std::string request = Value(Object{{"version", kVersion}, {"key", to.substr(colon + 1)}, {"tool", args[0]},
+    return {kCallNotRun, "Not run: this only works in a command that serane is running, without tty, if it has MCP servers."};
+  const std::string request = Value(Object{{"version", kVersion}, {"key", to.substr(colon + 1)}, {"tool", tool},
                                            {"input", std::move(input)}, {"raw", raw}}).dump() + "\n";
-  if (request.size() > kMaxRequest) return fail(kCallUsage, "the input is too large");
+  if (request.size() > kMaxRequest) return {kCallUsage, "the input is too large"};
   sockaddr_un addr{};
   const int fd = socket_address(to.substr(0, colon), addr) ? socket(AF_UNIX, SOCK_STREAM, 0) : -1;
   if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0 || connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 ||
       !send_all(fd, request))  // it isn't used without the newline at its end
-    return fail(kCallNotRun, std::string("Not run: ") + kStopped);
+    return {kCallNotRun, std::string("Not run: ") + kStopped};
 
   std::string data;
   read_all(fd, data, std::string::npos - 1);  // a reply cut short lacks its newline
-  Value reply;
   if (data.empty() || data.back() != '\n' || !json::try_parse(data, reply) || !reply["exit"].is_number())
-    return fail(kCallUnknown, "serane didn't answer, so the tool may or may not have run. Check before calling it again.");
+    return {kCallUnknown, "serane didn't answer, so the tool may or may not have run. Check before calling it again."};
+  return {};
+}
 
+// Prints what serane answered with. False if its output couldn't be written.
+bool print_reply(const Value& reply) {
   std::string out = reply["out"].as_str();
   if (!out.empty() && out.back() != '\n') out += "\n";
   const bool written = std::fwrite(out.data(), 1, out.size(), stdout) == out.size() && std::fflush(stdout) == 0;
   if (!reply["err"].as_str().empty()) std::fprintf(stderr, "%s\n", reply["err"].as_str().c_str());
+  return written;
+}
+
+}  // namespace
+
+int run_mcp_call(int argc, char** argv) {
+  signal(SIGPIPE, SIG_IGN);
+  const auto fail = [](const Failure& f) {
+    std::fprintf(stderr, "serane mcp call: %s\n", f.why.c_str());
+    return f.code;
+  };
+  std::vector<std::string> args(argv, argv + argc);
+  const bool raw = std::erase(args, "--raw") > 0;
+  if (args.empty() || args.size() > 2) return fail({kCallUsage, kUsage});
+
+  Value input(Object{});
+  if (args.size() == 2)
+    if (const Failure f = read_input(args[1], input); f.code) return fail(f);
+
+  const char* where = std::getenv("SERANE_CALLS");
+  Value reply;
+  if (const Failure f = exchange(where ? where : "", args[0], std::move(input), raw, reply); f.code) return fail(f);
+
+  const bool written = print_reply(reply);
   const int code = static_cast<int>(reply["exit"].as_num());
-  return code == kCallOk && !written ? fail(kCallFailed, "the tool ran, but its result couldn't be written") : code;
+  if (code == kCallOk && !written) return fail({kCallFailed, "the tool ran, but its result couldn't be written"});
+  return code;
 }
 
 }  // namespace ax

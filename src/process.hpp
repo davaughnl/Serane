@@ -92,6 +92,8 @@ class Processes {
  private:
   struct Proc;
   struct Logs;
+  struct Reader;  // a command's reader thread
+  struct Launch;  // one call of run()
   struct Ended {
     int id;
     std::string summary;  // "" for a command the model was never given the number of
@@ -103,6 +105,9 @@ class Processes {
   std::vector<std::shared_ptr<Proc>> snapshot() const;            // procs_, copied under mu_
   std::string verification(Proc& p, bool* recognized = nullptr);  // with p.mu held; reports once
   void retire(const std::shared_ptr<Proc>& p);                    // after it has ended
+  void remember(Ended ended);
+  std::string gone(int id, bool acting) const;
+  std::string update(const std::shared_ptr<Proc>& p, bool announce);
   static void read_output(std::shared_ptr<Proc> p);
   static void stop_procs(const std::vector<std::shared_ptr<Proc>>& procs, int grace_ms);
 

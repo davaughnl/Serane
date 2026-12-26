@@ -38,6 +38,34 @@ bool is_integer(const Value& v) {
   return v.is_number() && std::trunc(v.as_num()) == v.as_num() && std::abs(v.as_num()) <= 1e9;
 }
 
+const Value* definition_of(const Array& defs, const std::string& name) {
+  const Value* found = nullptr;
+  for (const Value& d : defs)
+    if (d["name"].as_str() == name) found = &d;
+  return found;
+}
+
+// Why the value of a parameter doesn't fit its schema, or "".
+std::string check_parameter(const std::string& key, const Value& value, const Value& property) {
+  const std::string& type = property["type"].as_str();
+  if ((type == "integer" && !is_integer(value)) || (type == "string" && !value.is_string()))
+    return "Invalid type for " + key;
+  if (!property.find("enum")) return "";
+  for (const Value& option : property["enum"].items())
+    if (option.as_str() == value.as_str()) return "";
+  return "Unsupported " + key;
+}
+
+std::string check_parameters(const Value& input, const Value& schema) {
+  std::set<std::string> keys;
+  for (const auto& [key, value] : input.members()) {
+    const Value* property = schema["properties"].find(key);
+    if (!property || !keys.insert(key).second) return "Unknown or duplicate parameter: " + key;
+    if (std::string why = check_parameter(key, value, *property); !why.empty()) return why;
+  }
+  return "";
+}
+
 }  // namespace
 
 void Agent::stop_automation() {
@@ -50,9 +78,7 @@ bool Agent::prepare_automation(Array& defs) {
   for (const std::string name : {"browser", "computer"}) {
     const bool browser = name == "browser";
     if (!(browser ? cfg_.browser : cfg_.computer_use)) continue;
-    const Value* saved = nullptr;
-    for (const Value& d : defs)
-      if (d["name"].as_str() == name) saved = &d;
+    const Value* saved = definition_of(defs, name);
     if (resumed_ && !saved) {
       fe_->notice(Frontend::Level::Warn, name + " was absent from the saved tools. Start a new conversation to enable it.");
       continue;
@@ -94,18 +120,7 @@ std::string Agent::check_automation(const std::string& name, const Value& input)
            " to enable this tool.";
   if (!input.is_object() || input["action"].as_str().empty()) return "Specify an action.";
   const Value& schema = automation_.at(name)->tools().front().input_schema;
-  std::set<std::string> keys;
-  for (const auto& [key, value] : input.members()) {
-    const Value* property = schema["properties"].find(key);
-    if (!property || !keys.insert(key).second) return "Unknown or duplicate parameter: " + key;
-    const std::string& type = (*property)["type"].as_str();
-    if ((type == "integer" && !is_integer(value)) || (type == "string" && !value.is_string()))
-      return "Invalid type for " + key;
-    if (!property->find("enum")) continue;
-    bool allowed = false;
-    for (const Value& option : (*property)["enum"].items()) allowed |= option.as_str() == value.as_str();
-    if (!allowed) return "Unsupported " + key;
-  }
+  if (std::string why = check_parameters(input, schema); !why.empty()) return why;
   if (input["action"].as_str() == "screenshot" && cfg_.api == Api::OpenAICompletions) {
     const auto* model = find_provider_model(cfg_.provider, cfg_.model);
     if (!model || !model->images) return "This model accepts text only. Use snapshot instead.";

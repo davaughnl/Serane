@@ -19,11 +19,14 @@ std::string cached_share(const Usage& u) {
   return number("%.0f%% cached", 100.0 * static_cast<double>(u.cache_read) / static_cast<double>(prompt_tokens(u)));
 }
 
-std::string start(const TurnStats& s) {
-  return fmt_seconds(s.seconds) + " · " + std::to_string(s.requests) + (s.requests == 1 ? " request" : " requests");
+// The time and request count, the tokens as given, and the cost if it is known.
+std::string summary_line(const TurnStats& s, const std::string& tokens) {
+  std::string line = fmt_seconds(s.seconds) + " · " + std::to_string(s.requests);
+  line += s.requests == 1 ? " request" : " requests";
+  line += " · " + tokens;
+  if (s.cost) line += " · " + fmt_cost(*s.cost);
+  return line;
 }
-
-std::string cost(const TurnStats& s) { return s.cost ? " · " + fmt_cost(*s.cost) : ""; }
 }  // namespace
 
 std::string fmt_seconds(double s) {
@@ -37,15 +40,16 @@ std::string fmt_cost(double d) { return d < 0.001 ? "<$0.001" : number(d < 0.1 ?
 
 std::string turn_summary(const TurnStats& s) {
   const Usage& u = s.usage;
-  return start(s) + " · in " + fmt_tokens(u.input) + " (cache read " + fmt_tokens(u.cache_read) + ", write " +
-         fmt_tokens(u.cache_write) + (prompt_tokens(u) > 0 ? ", " + cached_share(u) : "") + ") · out " +
-         fmt_tokens(u.output) + cost(s);
+  std::string cache = "cache read " + fmt_tokens(u.cache_read) + ", write " + fmt_tokens(u.cache_write);
+  if (prompt_tokens(u) > 0) cache += ", " + cached_share(u);
+  return summary_line(s, "in " + fmt_tokens(u.input) + " (" + cache + ") · out " + fmt_tokens(u.output));
 }
 
 std::string short_turn_summary(const TurnStats& s) {
   const Usage& u = s.usage;
-  return start(s) + " · " + fmt_tokens(prompt_tokens(u)) + " in" + (u.cache_read > 0 ? " (" + cached_share(u) + ")" : "") +
-         " · " + fmt_tokens(u.output) + " out" + cost(s);
+  std::string in = fmt_tokens(prompt_tokens(u)) + " in";
+  if (u.cache_read > 0) in += " (" + cached_share(u) + ")";
+  return summary_line(s, in + " · " + fmt_tokens(u.output) + " out");
 }
 
 }  // namespace ax
