@@ -626,6 +626,13 @@ def test_retention_refused():
     check(code == 0 and "fine" in out and len(s.bodies) == 3 and "prompt_cache_options" not in s.bodies[2] and
           out.count("long prompt cache lifetime") == 1, "a refused lifetime is dropped once", out)
 
+    # A second rejection can still name the field the gateway already asked us to drop.
+    s = Server([refused, refused, "unneeded retry"])
+    code, out = s.ax(env=s.env(SERANE_CACHE_RETENTION="long"))
+    check(code != 0 and len(s.bodies) == 2 and "prompt_cache_options" not in s.bodies[1] and
+          out.count("long prompt cache lifetime") == 1 and "HTTP 400" in out,
+          "a rejection after dropping the lifetime is reported without resending the same request", out)
+
 
 def updates(items):
     return [i for i in items if i["type"] == "configuration_update"]

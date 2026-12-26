@@ -552,7 +552,6 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
   std::string body;
   try { body = build_body(count, compact_now); }
   catch (const std::invalid_argument& e) { fe_->notice(Frontend::Level::Error, e.what()); return false; }
-  const bool sent_long_cache = retention() == "long";
   Delivery delivery(cfg_, socket_, http_, *cancel_, std::move(body));
   std::string rejected_token;
   WritingProgress writing([this](const Writing& w) { fe_->tool_writing(w); });
@@ -583,7 +582,7 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
   // Something optional was refused: go on without it. Says what was given up, or nullptr.
   const auto give_up_option = [&](const HttpResult& r) -> const char* {
     const auto refused = [&r](const char* what) { return r.status == 400 && r.error_body.find(what) != std::string::npos; };
-    if (sent_long_cache && (refused("prompt_cache_retention") || refused("prompt_cache_options") || refused("ttl"))) {
+    if (retention() == "long" && (refused("prompt_cache_retention") || refused("prompt_cache_options") || refused("ttl"))) {
       long_cache_ = false;  // not every model or gateway takes it; the cache still works, for less time
       return "this model doesn't take the long prompt cache lifetime; using the default";
     }
