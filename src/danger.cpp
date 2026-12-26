@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <set>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace ax {
@@ -19,7 +21,8 @@ Words rough_words(const std::string& cmd) {
     word.clear();
   };
   for (char c : cmd) {
-    if (std::string_view(" \t\n\r;|&()<>`'\"{}\0", 16).find(c) == std::string_view::npos) {
+    static constexpr char kBreaks[] = " \t\n\r;|&()<>`'\"{}";
+    if (std::string_view(kBreaks, sizeof kBreaks).find(c) == std::string_view::npos) {  // a NUL breaks words too
       word.push_back(c);
       continue;
     }

@@ -537,16 +537,18 @@ class AutoRun {
     bool globs = false;
     if (has_hidden_words(segment, globs)) return false;
     std::vector<std::string> words = split_words(segment);
+    const std::vector<std::string> typed = words;  // with any `export` and NAME=value words
     if (words.empty() || !take_assignments(words)) return false;
     for (const std::string& target : writes)
       if (!may_write(target)) return false;
     if (words.empty()) return true;  // only variables, but a redirection still wrote its file
-    if (read_only_part(words, globs)) return words[0] == "cd" ? change_dir(words) : !shows_secrets(words, globs, policy_.outside);
+    if (read_only_part(words, globs))
+      return words[0] == "cd" ? change_dir(words) : !shows_secrets(typed, words, globs, policy_.outside);
     // Changes, which undo can put back, stay in cwd, whatever reads may do.
     if (!changes_) return false;
     if (workspace_change(words, dirs_, root_)) return true;
     if (!dev_command(words)) return false;
-    return stays_inside(words) && !shows_secrets(words, globs, false);
+    return stays_inside(words) && !shows_secrets(typed, words, globs, false);
   }
 
  private:
@@ -586,9 +588,13 @@ class AutoRun {
     return true;
   }
 
-  bool shows_secrets(const std::vector<std::string>& words, bool globs, bool outside) const {
+  // `words` is the command itself, which says what its arguments mean. With variables in front, everything typed
+  // is checked as well, so neither their values nor a program that opens no files hides the name of a secret.
+  bool shows_secrets(const std::vector<std::string>& typed, const std::vector<std::string>& words, bool globs,
+                     bool outside) const {
     return std::any_of(dirs_.begin(), dirs_.end(), [&](const std::string& dir) {
-      return SecretCheck(dir, log_dir_, globs, outside).shows(words);
+      SecretCheck check(dir, log_dir_, globs, outside);
+      return check.shows(words) || (typed.size() != words.size() && check.shows(typed));
     });
   }
 

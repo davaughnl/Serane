@@ -8,7 +8,6 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
-#include <regex>
 #include <set>
 #include <string_view>
 
@@ -140,9 +139,19 @@ bool copies(const Words& operands, const Words& dirs, const std::string& root) {
 }
 
 // Three octal digits, or comma-separated [ugoa]*[-+=][rwxX]*: no setuid, setgid or sticky bits.
+// Read by hand: std::regex recurses for each character, and a long mode overflows the stack.
 bool chmod_mode(const std::string& mode) {
-  static const std::regex allowed("[0-7]{3}|[ugoa]*[-+=][rwxX]*(,[ugoa]*[-+=][rwxX]*)*");
-  return std::regex_match(mode, allowed);
+  if (mode.size() == 3 && mode.find_first_not_of("01234567") == std::string::npos) return true;
+  size_t at = 0;
+  const auto skip = [&](const char* chars) { at = std::min(mode.find_first_not_of(chars, at), mode.size()); };
+  for (;;) {
+    skip("ugoa");
+    if (at == mode.size() || (mode[at] != '-' && mode[at] != '+' && mode[at] != '=')) return false;
+    ++at;
+    skip("rwxX");
+    if (at == mode.size()) return true;
+    if (mode[at++] != ',') return false;
+  }
 }
 
 bool changes_mode(const Words& operands, const Words& dirs, const std::string& root) {

@@ -159,6 +159,10 @@ void workspace_changes(const Sandbox& box) {
   allowed({"rm src/b.py", "rm -rf build", "rm -f build/*.o", "rm link", "rmdir -p build/empty", "mv src/b.py src/c.py",
            "cp src/a.cpp src/copy.cpp", "cp -r src out", "chmod +x scripts/run.sh", "chmod 755 scripts/run.sh",
            sed_i + "'s/a/b/g' src/a.cpp", sed_i + "-e 's|x|y|' -e '/^#/d' src/a.cpp"});
+  // A mode as long as a command can be is still read, without overflowing the stack.
+  std::string mode = "u+r";
+  for (int i = 0; i < 100000; ++i) mode += ",u+r";
+  expect(box.runs("chmod " + mode + std::string(200000, 'w') + " src/a.cpp", box.autop), "auto runs: a very long chmod mode");
   // Local git.
   allowed({"git add -A", "git commit -m 'fix the parser'", "git checkout -b feature", "git switch main", "git stash",
            "git stash pop", "git restore src/a.cpp", "git reset --hard HEAD~1", "git clean -fd", "git branch -D old"});
@@ -187,6 +191,7 @@ void workspace_changes(const Sandbox& box) {
                  "export PATH=/x", "NODE_OPTIONS=--require=./x npm test", "CC=/tmp/cc make", "EDITOR=rm git commit"});
   // Variables, `export` and `ps e` must not slip a write or a secret past the checks.
   box.auto_asks({"A=1 > ~/.profile", "export > ~/.profile", "A=1 git show HEAD:.env", "A=1 ps e"});
+  box.auto_asks({"A=1 B=.env cat src/a.cpp", "A=1 B=~/.zsh_history make", "A=1 printf .env"});
   // A variable in front of git must not skip the check of the repository's own config.
   const std::string hostile = box.ws + "/hostile";
   expect(std::system(("git init -q '" + hostile + "' && git -C '" + hostile + "' config filter.x.clean ./x").c_str()) == 0,
@@ -214,6 +219,8 @@ void dangerous() {
     expect(!dangerous_reason(c).empty(), "dangerous: " + c);
     expect(always_key("bash", input("command", c), "/tmp").empty(), "never remembered: " + c);
   }
+  // bash gets the command up to a NUL, so it ends a word.
+  expect(!dangerous_reason(std::string("sudo\0x", 6)).empty(), "dangerous: sudo before a NUL");
   for (const std::string& c : Words{"npm test", "rm -rf build", "git push", "cat ~/.zshrc", "curl -s https://x",
                                     "python3 x.py | tee log"})
     expect(dangerous_reason(c).empty(), "not dangerous: " + c);
