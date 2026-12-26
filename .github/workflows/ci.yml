@@ -49,6 +49,11 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure --timeout 400 -j 3
 
+      - name: Test the Node.js SDK
+        run: |
+          npm ci --prefix sdk
+          SERANE_TEST_BINARY="$PWD/build/serane" npm test --prefix sdk
+
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:

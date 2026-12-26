@@ -20,6 +20,7 @@ repo=davaughnl/Serane
 home=${SERANE_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/serane}
 bin_dir=${SERANE_BIN_DIR:-$HOME/.local/bin}
 releases=${SERANE_RELEASES:-https://github.com/$repo/releases}
+case $home in /*) ;; *) home=$PWD/$home ;; esac  # the command links into it, so a relative path would break
 
 say() { printf 'serane: %s\n' "$*"; }
 die() { printf 'serane: %s\n' "$*" >&2; exit 1; }
@@ -101,8 +102,11 @@ check_binary() {
 # One folder per version, with `current` pointing at the one in use, so an update never overwrites files in place.
 install_version() {
   mkdir -p "$home" "$bin_dir"
+  # Moved in beside the old copy first: that can fail (a full disk), and the version in use must survive it.
+  rm -rf "${home:?}/$version.new"
+  mv "$tmp/serane" "$home/$version.new"
   rm -rf "${home:?}/$version"
-  mv "$tmp/serane" "$home/$version"
+  mv "$home/$version.new" "$home/$version"
   ln -sfn "$version" "$home/current"
   ln -sf "$home/current/bin/serane" "$bin_dir/serane"
   say "installed serane $version in $home/$version"

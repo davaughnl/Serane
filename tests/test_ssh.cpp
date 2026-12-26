@@ -353,7 +353,7 @@ static void test_provider_description() {
 int main() {
   curl_global_init(CURL_GLOBAL_DEFAULT);
   for (void (*test)() : {test_prompt_and_defaults, test_flags, test_rejected_options, test_host, test_quote, test_read_only,
-                         test_oauth_headers, test_provider_description})
+                         test_oauth_headers, test_provider_description, test_switches})
     test();
 
   char dir[] = "/tmp/serane-relay-XXXXXX";

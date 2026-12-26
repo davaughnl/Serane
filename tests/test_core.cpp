@@ -1551,7 +1551,7 @@ static void test_processes() {
     CHECK(has(r.text, "got 6") && !has(r.text, "secret") && has(r.text, "ended with exit code 0"));
     CHECK(type(id, "x").is_error);
 
-    r = bash("PS1='$ ' exec bash --norc --noprofile -i", 20000, true);
+    r = bash("PS1='$ ' HISTFILE=/dev/null exec bash --norc --noprofile -i", 20000, true);
     id = id_of(r);
     type(id, "cd / && V=kept\n");
     CHECK(has(type(id, "echo \"$PWD $V\"\n").text, "\n/ kept\n"));

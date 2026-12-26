@@ -137,8 +137,8 @@ Users can override both and add any number of roles, in `~/.serane/team.json` (u
     "worker":       { "provider": "deepseek",  "model": "deepseek-flash", "effort": "low" },
     "reviewer": {
       "description": "Reviews a finished change for bugs and missed requirements. Use after workers finish.",
-      "provider": "google",
-      "model": "gemini-4-neon",
+      "provider": "xai",
+      "model": "grok-4.7",
       "tools": ["read_file", "bash"],
       "instructionsFile": "roles/reviewer.md",
       "maxTurns": 12

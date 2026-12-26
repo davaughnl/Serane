@@ -2,7 +2,7 @@
 # Uses Zig to build self-contained Linux binaries (static musl, with libcurl and mbedTLS built in), on macOS or Linux.
 #   scripts/build-static-linux.sh             x86_64 and aarch64
 #   scripts/build-static-linux.sh aarch64     just one
-# Writes dist/serane-<version>-linux-<arch>.tar.gz (binary, LICENSE, THIRD_PARTY_NOTICES.md) and dist/SHA256SUMS.
+# Writes dist/serane-<version>-linux-<arch>.tar.gz (binary, LICENSE, NOTICE, THIRD_PARTY_NOTICES.md) and dist/SHA256SUMS.
 set -eu
 
 die() { echo "build-static-linux: $*" >&2; exit 1; }
@@ -31,7 +31,7 @@ for arch in ${*:-x86_64 aarch64}; do
   name=serane-$version-linux-$arch
   rm -rf "${build:?}/$name"
   mkdir -p "$build/$name"
-  cp "$build/serane" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$build/$name/"
+  cp "$build/serane" "$root/LICENSE" "$root/NOTICE" "$root/THIRD_PARTY_NOTICES.md" "$build/$name/"
   tar -C "$build" -czf "$dist/$name.tar.gz" "$name"
   echo "built $dist/$name.tar.gz ($(wc -c < "$build/serane" | tr -d ' ') byte binary)"
 done

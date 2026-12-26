@@ -86,6 +86,33 @@ def machine(root, name):
     return home, exe
 
 
+def install(root, **more):
+    """Runs install.sh against a release on disk, with `root` as the home folder."""
+    latest = os.path.join(root, "releases", "latest", "download")
+    os.makedirs(latest, exist_ok=True)
+    data = archive()
+    for name in (n for n in ARCHIVES if n.endswith(".gz")):
+        with open(os.path.join(latest, name), "wb") as f:
+            f.write(data)
+    with open(os.path.join(latest, "SHA256SUMS"), "w") as f:
+        f.writelines(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name in ARCHIVES)
+    env = {"PATH": "/usr/bin:/bin", "HOME": root, "SERANE_RELEASES": f"file://{root}/releases",
+           "SERANE_INSTALL_FORMAT": "gz", "SERANE_BIN_DIR": os.path.join(root, "bin"), **more}
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../install.sh")
+    return subprocess.run(["sh", script], cwd=root, env=env, capture_output=True, text=True)
+
+
+def installs_into_a_relative_folder(root):
+    run = install(root, SERANE_INSTALL_DIR="apps/serane")
+    exe = os.path.join(root, "bin", "serane")
+    check(run.returncode == 0 and os.path.exists(exe) and installed(exe) == f"serane {NEW}",
+          "a relative SERANE_INSTALL_DIR gives a command that runs", run.stdout + run.stderr)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    installs_into_a_relative_folder(os.path.realpath(tmp))
+
+
 def checks_and_installs(root, releases):
     home, exe = machine(root, "text")
     old = installed(exe)
@@ -120,6 +147,38 @@ def can_be_turned_off(root, releases):
     check(releases.checks == before, "SERANE_UPDATE_CHECK=off doesn't look")
 
 
+def failed_reinstall_keeps_the_old_one(root):
+    """Installing the version in use again, with a move that fails as on a full disk."""
+    latest = os.path.join(root, "releases", "latest", "download")
+    os.makedirs(latest)
+    data = archive()
+    for name in (n for n in ARCHIVES if n.endswith(".gz")):
+        with open(os.path.join(latest, name), "wb") as f:
+            f.write(data)
+    with open(os.path.join(latest, "SHA256SUMS"), "w") as f:
+        f.writelines(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name in ARCHIVES)
+    env = {"PATH": "/usr/bin:/bin", "HOME": root, "SERANE_RELEASES": f"file://{root}/releases",
+           "SERANE_INSTALL_FORMAT": "gz", "SERANE_BIN_DIR": os.path.join(root, "bin"),
+           "SERANE_INSTALL_DIR": os.path.join(root, "apps")}
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../install.sh")
+    run = lambda env: subprocess.run(["sh", script], env=env, capture_output=True, text=True)
+    first = run(env)
+    exe = os.path.join(root, "bin", "serane")
+    check(first.returncode == 0 and installed(exe) == f"serane {NEW}", "install.sh installs", first.stderr)
+    fake = os.path.join(root, "fake")
+    os.makedirs(fake)
+    with open(os.path.join(fake, "mv"), "w") as f:
+        f.write('#!/bin/sh\ncase $1 in */serane) exit 1 ;; esac\nexec /bin/mv "$@"\n')
+    os.chmod(f.name, 0o755)
+    again = run({**env, "PATH": f"{fake}:{env['PATH']}"})
+    check(again.returncode != 0 and os.path.exists(exe) and installed(exe) == f"serane {NEW}",
+          "a failed reinstall leaves the installed serane working", again.stdout + again.stderr)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    failed_reinstall_keeps_the_old_one(os.path.realpath(tmp))
+
+
 def formula_needs_every_checksum(root):
     sums = os.path.join(root, "SHA256SUMS")
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../packaging/homebrew/formula.sh")
@@ -128,6 +187,33 @@ def formula_needs_every_checksum(root):
             f.writelines(f"0  {name}\n" for name in ARCHIVES if name != missing)
         run = subprocess.run(["sh", script, "1.0.0", sums], capture_output=True, text=True)
         check(run.returncode != 0 and not run.stdout, f"no Homebrew formula without {missing}", run.stdout)
+
+
+def static_archive_holds_the_notice(root):
+    """build-static-linux.sh with stand-ins for zig and cmake, packing a copy of the repository's legal files."""
+    repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../..")
+    os.makedirs(os.path.join(root, "scripts"))
+    for name in ("scripts/build-static-linux.sh", "CMakeLists.txt", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+        shutil.copy2(os.path.join(repo, name), os.path.join(root, name))
+    fake = os.path.join(root, "fake")
+    os.makedirs(fake)
+    stubs = {"zig": "", "cmake": '[ "$1" = --build ] && mkdir -p "$2" && echo binary > "$2/serane"\nexit 0\n'}
+    for name, body in stubs.items():
+        with open(os.path.join(fake, name), "w") as f:
+            f.write("#!/bin/sh\n" + body)
+        os.chmod(f.name, 0o755)
+    run = subprocess.run(["sh", os.path.join(root, "scripts/build-static-linux.sh"), "x86_64"],
+                         env={"PATH": f"{fake}:/usr/bin:/bin"}, capture_output=True, text=True)
+    packed = [n for n in os.listdir(os.path.join(root, "dist")) if n.endswith(".tar.gz")] if run.returncode == 0 else []
+    names = []
+    if packed:
+        with tarfile.open(os.path.join(root, "dist", packed[0])) as tar:
+            names = [os.path.basename(n) for n in tar.getnames()]
+    check("NOTICE" in names and "LICENSE" in names, "the static archive holds LICENSE and NOTICE", run.stderr + str(names))
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    static_archive_holds_the_notice(os.path.realpath(tmp))
 
 
 def main():

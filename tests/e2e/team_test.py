@@ -4,6 +4,7 @@ import os
 import pathlib
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +23,25 @@ def results(body):
 def first_prompt(body):
     content = body["messages"][0]["content"]
     return content if isinstance(content, str) else json.dumps(content)
+
+
+def documented_roles_name_real_providers():
+    """The team.json in docs/subagents.md can be copied: `serane team` knows every provider it names."""
+    doc = pathlib.Path(__file__).resolve().parents[2] / "docs" / "subagents.md"
+    blocks = doc.read_text().split("```json\n")[1:]
+    config = next(b.split("```")[0] for b in blocks if '"roles"' in b.split("```")[0])
+    with tempfile.TemporaryDirectory() as home:
+        state = pathlib.Path(home, ".serane")
+        (state / "roles").mkdir(parents=True)
+        (state / "roles" / "reviewer.md").write_text("Review.")
+        (state / "team.json").write_text(config)
+        run = subprocess.run([os.path.abspath(sys.argv[1]), "team"], cwd=home, env={"HOME": home, "PATH": "/usr/bin:/bin"},
+                             capture_output=True, text=True, timeout=30)
+    check("reviewer" in run.stdout and "unknown provider" not in run.stdout, "the documented team.json is valid",
+          run.stdout + run.stderr)
+
+
+documented_roles_name_real_providers()
 
 
 def tool_names(body):
