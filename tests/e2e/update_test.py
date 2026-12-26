@@ -121,12 +121,23 @@ def can_be_turned_off(root, releases):
     check(releases.checks == before, "SERANE_UPDATE_CHECK=off doesn't look")
 
 
+def formula_needs_every_checksum(root):
+    sums = os.path.join(root, "SHA256SUMS")
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../packaging/homebrew/formula.sh")
+    for missing in (name for name in ARCHIVES if name.endswith(".gz")):
+        with open(sums, "w") as f:
+            f.writelines(f"0  {name}\n" for name in ARCHIVES if name != missing)
+        run = subprocess.run(["sh", script, "1.0.0", sums], capture_output=True, text=True)
+        check(run.returncode != 0 and not run.stdout, f"no Homebrew formula without {missing}", run.stdout)
+
+
 def main():
     releases = Releases()
     with tempfile.TemporaryDirectory() as tmp:
         root = os.path.realpath(tmp)
         checks_and_installs(root, releases)
         can_be_turned_off(root, releases)
+        formula_needs_every_checksum(root)
 
 
 main()

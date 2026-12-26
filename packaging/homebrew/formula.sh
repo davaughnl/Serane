@@ -16,8 +16,11 @@ checksum() {
   [ -n "$sum" ] || { echo "$sums doesn't list $file" >&2; exit 1; }
   echo "$sum"
 }
-mac_arm=$(checksum macos-arm64) mac_intel=$(checksum macos-x86_64)
-linux_arm=$(checksum linux-arm64) linux_intel=$(checksum linux-x86_64)
+# One per line: set -e only sees the last substitution of a line.
+mac_arm=$(checksum macos-arm64)
+mac_intel=$(checksum macos-x86_64)
+linux_arm=$(checksum linux-arm64)
+linux_intel=$(checksum linux-x86_64)
 
 # The url and sha256 lines of one build: download <platform> <sha256>
 download() { printf '      url "%s/serane-%s.tar.gz"\n      sha256 "%s"' "$base" "$1" "$2"; }
