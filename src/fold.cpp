@@ -34,6 +34,41 @@ bool test_line(std::string_view line) {
 
 bool empty_line(std::string_view line) { return blank(line, " \t\r"); }
 
+// The lines of `body`, without the empty ones at its end.
+std::vector<std::string_view> lines_of(std::string_view body) {
+  std::vector<std::string_view> lines;
+  for (;;) {
+    const size_t nl = body.find('\n');
+    lines.push_back(body.substr(0, nl));
+    if (nl == std::string_view::npos) break;
+    body.remove_prefix(nl + 1);
+  }
+  while (!lines.empty() && empty_line(lines.back())) lines.pop_back();
+  return lines;
+}
+
+// Marks up to `most` non-empty lines, taking them in the order given by `index(k)` for k from 0.
+template <class Index>
+void keep_first(const std::vector<std::string_view>& lines, std::vector<bool>& keep, size_t most, Index index) {
+  for (size_t k = 0, kept = 0; k < lines.size() && kept < most; ++k) {
+    const size_t i = index(k);
+    if (empty_line(lines[i])) continue;
+    keep[i] = true;
+    ++kept;
+  }
+}
+
+// Marks lines from the middle that are worth keeping for what they say.
+void keep_pinned(const std::vector<std::string_view>& lines, std::vector<bool>& keep) {
+  for (size_t i = 0, pinned = 0; i < lines.size() && pinned < kMaxPinned; ++i) {
+    const std::string_view line = lines[i];
+    if (keep[i] || empty_line(line) || line.size() > kMaxPinnedLen) continue;
+    if (!notable_line(line) && !test_line(line)) continue;
+    keep[i] = true;
+    ++pinned;
+  }
+}
+
 }  // namespace
 
 bool notable_line(std::string_view line) {
@@ -42,37 +77,32 @@ bool notable_line(std::string_view line) {
 }
 
 std::string fold_text(const std::string& body, const std::string& header) {
-  std::vector<std::string_view> lines;
-  for (size_t pos = 0; pos <= body.size();) {
-    const size_t end = std::min(body.find('\n', pos), body.size());
-    lines.emplace_back(body.data() + pos, end - pos);
-    pos = end + 1;
-  }
-  while (!lines.empty() && empty_line(lines.back())) lines.pop_back();
+  const std::vector<std::string_view> lines = lines_of(body);
   const size_t n = lines.size();
   if (n <= 8) return "";
 
   std::vector<bool> keep(n, false);
-  for (size_t i = 0, kept = 0; i < n && kept < kHeadLines; ++i)
-    if (!empty_line(lines[i])) keep[i] = true, ++kept;
-  for (size_t i = n, kept = 0; i > 0 && kept < kTailLines; --i)
-    if (!empty_line(lines[i - 1])) keep[i - 1] = true, ++kept;
-  for (size_t i = 0, pinned = 0; i < n && pinned < kMaxPinned; ++i) {
-    if (keep[i] || empty_line(lines[i]) || lines[i].size() > kMaxPinnedLen) continue;
-    if (notable_line(lines[i]) || test_line(lines[i])) keep[i] = true, ++pinned;
-  }
+  keep_first(lines, keep, kHeadLines, [](size_t k) { return k; });
+  keep_first(lines, keep, kTailLines, [n](size_t k) { return n - 1 - k; });
+  keep_pinned(lines, keep);
 
   std::string out = header;
-  for (size_t i = 0; i < n;) {
-    out += '\n';
-    if (keep[i]) {
-      out += lines[i++];
+  size_t left_out = 0;  // lines since the last one kept
+  const auto note_gap = [&] {
+    if (!left_out) return;
+    out += "\n… " + std::to_string(left_out) + (left_out == 1 ? " line" : " lines") + " left out …";
+    left_out = 0;
+  };
+  for (size_t i = 0; i < n; ++i) {
+    if (!keep[i]) {
+      ++left_out;
       continue;
     }
-    const size_t from = i;
-    while (i < n && !keep[i]) ++i;
-    out += "… " + std::to_string(i - from) + (i - from == 1 ? " line" : " lines") + " left out …";
+    note_gap();
+    out += '\n';
+    out += lines[i];
   }
+  note_gap();
   return out.size() * 2 <= body.size() ? out : "";
 }
 

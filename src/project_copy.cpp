@@ -90,6 +90,21 @@ ProjectCopy::~ProjectCopy() {
 }
 
 bool ProjectCopy::create(const std::string& cwd, const std::atomic<bool>& cancel, std::string& error) {
+  std::string here;
+  if (!find_repository(cwd, cancel, here, error)) return false;
+  std::set<std::string> files;
+  if (!list_files(root_, files, error, &cancel)) return false;
+  if (files.size() > kMaxFiles) return fail(error, "the repository has too many files to copy");
+  if (!make_temp(error) || !clone(cancel, error) || !copy_files(files, cancel, error)) return false;
+  cwd_ = copy_ + here.substr(root_.size());
+  std::error_code ec;
+  fs::create_directories(cwd_, ec);
+  return true;
+}
+
+// Sets root_, and `here` to cwd inside it.
+bool ProjectCopy::find_repository(const std::string& cwd, const std::atomic<bool>& cancel, std::string& here,
+                                  std::string& error) {
   std::string out, ignored;
   if (!git({"rev-parse", "--show-toplevel"}, cwd, out, ignored, &cancel))
     return fail(error, "it needs a git repository: the agent works in a private copy made from one, and " + cwd +
@@ -97,27 +112,41 @@ bool ProjectCopy::create(const std::string& cwd, const std::atomic<bool>& cancel
   while (!out.empty() && out.back() == '\n') out.pop_back();
   std::error_code ec;
   root_ = fs::canonical(out, ec).string();
-  const std::string here = fs::canonical(cwd, ec).string();
+  here = fs::canonical(cwd, ec).string();
   if (ec || !text_path_inside(here, root_)) return fail(error, "can't find the repository " + cwd + " is in");
-  std::set<std::string> files;
-  if (!list_files(root_, files, error, &cancel)) return false;
-  if (files.size() > kMaxFiles) return fail(error, "the repository has too many files to copy");
+  return true;
+}
 
+bool ProjectCopy::make_temp(std::string& error) {
+  std::error_code ec;
   std::string temp = (fs::temp_directory_path(ec) / "serane-task-XXXXXX").string();
   if (ec || !mkdtemp(temp.data())) return fail(error, "can't make a temporary folder");
   temp_ = fs::canonical(temp, ec).string();
-  if (ec) return temp_ = temp, fail(error, "can't use the temporary folder");
+  if (ec) {
+    temp_ = temp;  // still to be deleted
+    return fail(error, "can't use the temporary folder");
+  }
   copy_ = temp_ + "/" + fs::path(root_).filename().string();
-  // No checkout: that could run the user's filters, and the files are copied as they are anyway.
-  // No origin: nothing can be pushed to the project.
+  return true;
+}
+
+// No checkout: that could run the user's filters, and the files are copied as they are anyway.
+// No origin: nothing can be pushed to the project.
+bool ProjectCopy::clone(const std::atomic<bool>& cancel, std::string& error) {
+  std::string out, ignored;
+  auto in_copy = [&](const std::vector<std::string>& args) { return git(args, copy_, out, error, &cancel); };
   if (!git({"clone", "--quiet", "--shared", "--no-checkout", "--template=", "--", root_, copy_}, temp_, out, error,
            &cancel) ||
-      !git({"remote", "remove", "origin"}, copy_, out, error, &cancel))
+      !in_copy({"remote", "remove", "origin"}))
     return false;
-  if (git({"rev-parse", "--verify", "--quiet", "HEAD"}, copy_, out, ignored, &cancel) &&
-      !git({"read-tree", "HEAD"}, copy_, out, error, &cancel))
-    return false;
+  // A repository without commits has no HEAD to read into the index.
+  const bool committed = git({"rev-parse", "--verify", "--quiet", "HEAD"}, copy_, out, ignored, &cancel);
+  return !committed || in_copy({"read-tree", "HEAD"});
+}
+
+bool ProjectCopy::copy_files(const std::set<std::string>& files, const std::atomic<bool>& cancel, std::string& error) {
   uintmax_t bytes = 0;
+  std::error_code ec;
   for (const std::string& rel : files) {
     if (cancel.load()) return fail(error, "cancelled");
     const fs::path from = fs::path(root_) / rel, to = fs::path(copy_) / rel;
@@ -138,8 +167,6 @@ bool ProjectCopy::create(const std::string& cwd, const std::atomic<bool>& cancel
     }
     entries_[rel] = std::move(entry);
   }
-  cwd_ = copy_ + here.substr(root_.size());
-  fs::create_directories(cwd_, ec);
   return true;
 }
 
@@ -151,6 +178,35 @@ bool ProjectCopy::same_as_copied(const std::string& rel, const fs::path& now) co
   if (!fs::is_regular_file(st)) return it->second.digest.empty() && fs::is_symlink(st);
   std::string digest;
   return digest_file(now, digest) && digest == it->second.digest;
+}
+
+bool ProjectCopy::looks_changed(const std::string& rel) const {
+  std::error_code ec;
+  const fs::path now = fs::path(copy_) / rel;
+  const fs::file_status st = fs::symlink_status(now, ec);
+  const auto entry = entries_.find(rel);
+  if (entry == entries_.end()) return fs::exists(st);
+  if (entry->second.digest.empty()) return !fs::is_symlink(st);
+  return !fs::is_regular_file(st) || fs::file_size(now, ec) != entry->second.size ||
+         fs::last_write_time(now, ec) != entry->second.time;
+}
+
+ProjectCopy::Change ProjectCopy::describe_change(const std::string& rel) const {
+  std::error_code ec;
+  const fs::path now = fs::path(copy_) / rel;
+  const fs::file_status st = fs::symlink_status(now, ec);
+  Change change;
+  change.path = root_ + "/" + rel;
+  if (!fs::exists(st)) {
+    change.deleted = true;
+  } else if (!fs::is_regular_file(st) || fs::weakly_canonical(now, ec).string() != now.string()) {
+    change.problem = "it isn't an ordinary file any more";
+  } else {
+    std::string why;
+    if (!read_all(now, change.content, why)) change.problem = why;
+    change.executable = (st.permissions() & fs::perms::owner_exec) != fs::perms::none;
+  }
+  return change;
 }
 
 bool ProjectCopy::changes(const std::vector<std::string>& files, std::vector<Change>& in,
@@ -165,32 +221,14 @@ bool ProjectCopy::changes(const std::vector<std::string>& files, std::vector<Cha
       all.insert(file.substr(root_.size() + 1));
 
   for (const std::string& rel : all) {
-    const fs::path now = fs::path(copy_) / rel;
     const std::string path = root_ + "/" + rel;
-    const fs::file_status st = fs::symlink_status(now, ec);
-    if (std::none_of(files.begin(), files.end(), [&](const std::string& f) { return text_path_inside(path, f); })) {
-      // Only listed, so size and time are enough.
-      const auto entry = entries_.find(rel);
-      const bool changed = entry == entries_.end() ? fs::exists(st)
-                           : entry->second.digest.empty() ? !fs::is_symlink(st)
-                           : !fs::is_regular_file(st) || fs::file_size(now, ec) != entry->second.size ||
-                                 fs::last_write_time(now, ec) != entry->second.time;
-      if (changed) outside.push_back(rel);
-      continue;
+    const bool named = std::any_of(files.begin(), files.end(),
+                                   [&](const std::string& f) { return text_path_inside(path, f); });
+    if (!named) {
+      if (looks_changed(rel)) outside.push_back(rel);  // only listed, so size and time are enough
+    } else if (!same_as_copied(rel, fs::path(copy_) / rel)) {
+      in.push_back(describe_change(rel));
     }
-    if (same_as_copied(rel, now)) continue;
-    Change change;
-    change.path = path;
-    if (!fs::exists(st)) {
-      change.deleted = true;
-    } else if (!fs::is_regular_file(st) || fs::weakly_canonical(now, ec).string() != now.string()) {
-      change.problem = "it isn't an ordinary file any more";
-    } else {
-      std::string why;
-      if (!read_all(now, change.content, why)) change.problem = why;
-      change.executable = (st.permissions() & fs::perms::owner_exec) != fs::perms::none;
-    }
-    in.push_back(std::move(change));
   }
   return true;
 }

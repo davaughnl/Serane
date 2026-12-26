@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
+#include <string_view>
 
 #include "agent.hpp"
 #include "defaults.hpp"
@@ -80,6 +82,25 @@ int fail(const std::string& why) {
   return 1;
 }
 
+// In a child about to run a command: the default signals again, and perhaps no input.
+void exec_child(char* const* args, bool no_input) {
+  for (const int s : {SIGINT, SIGTERM, SIGHUP, SIGPIPE}) signal(s, SIG_DFL);
+  if (no_input) {
+    if (const int null = open("/dev/null", O_RDONLY); null >= 0) dup2(null, STDIN_FILENO);
+  }
+  execv(args[0], args);
+  _exit(255);
+}
+
+int wait_status(pid_t pid) {
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return 255;
+    if (stop_signal == SIGTERM || stop_signal == SIGHUP) kill(pid, SIGTERM);  // Ctrl-C reaches it by itself
+  }
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
 // Runs a command that shares this terminal, and waits for it. Returns its exit status.
 int run_here(const std::vector<std::string>& argv, bool no_input = false) {
   std::vector<char*> args;
@@ -89,21 +110,14 @@ int run_here(const std::vector<std::string>& argv, bool no_input = false) {
   const bool terminal = tcgetattr(STDIN_FILENO, &before) == 0;
   const pid_t pid = fork();
   if (pid < 0) return 255;
-  if (pid == 0) {
-    for (const int s : {SIGINT, SIGTERM, SIGHUP, SIGPIPE}) signal(s, SIG_DFL);
-    if (no_input) {
-      if (const int null = open("/dev/null", O_RDONLY); null >= 0) dup2(null, STDIN_FILENO);
-    }
-    execv(args[0], args.data());
-    _exit(255);
-  }
-  int status = 0;
-  while (waitpid(pid, &status, 0) < 0) {
-    if (errno != EINTR) return 255;
-    if (stop_signal == SIGTERM || stop_signal == SIGHUP) kill(pid, SIGTERM);  // Ctrl-C reaches it by itself
-  }
+  if (pid == 0) exec_child(args.data(), no_input);
+  const int status = wait_status(pid);
   if (terminal) tcsetattr(STDIN_FILENO, TCSADRAIN, &before);
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  return status;
+}
+
+void add_settings(std::vector<std::string>& argv, std::initializer_list<const char*> settings) {
+  for (const char* setting : settings) argv.insert(argv.end(), {"-o", setting});
 }
 
 // One connection to the server, which every step shares, so the user signs in once.
@@ -117,23 +131,19 @@ class Connection {
   }
 
   bool open(std::string& error) {
-    if (ssh_.empty()) { error = "ssh isn't installed"; return false; }
-    // Not in $TMPDIR, whose path on macOS leaves too little room for the names of sockets.
-    char folder[] = "/tmp/serane-ssh-XXXXXX";
-    if (!mkdtemp(folder)) { error = std::string("can't make a folder in /tmp: ") + std::strerror(errno); return false; }
-    folder_ = folder;
-    std::vector<std::string> argv = {ssh_, "-M", "-S", folder_ + "/ctl", "-f", "-N", "-T"};
-    // The server gets this connection and nothing else of the user's: no agent, no other forwarding.
-    for (const char* o : {"ControlPersist=no", "ClearAllForwardings=yes", "ForwardAgent=no", "ForwardX11=no", "RemoteCommand=none",
-                          "ServerAliveInterval=15", "ServerAliveCountMax=4", "Compression=yes"})
-      argv.insert(argv.end(), {"-o", o});
-    argv.insert(argv.end(), opt_.ssh_args.begin(), opt_.ssh_args.end());
-    argv.push_back(opt_.host);
-    if (run_here(argv) != 0) {  // ssh has said why
-      error = "couldn't connect to " + opt_.host;
+    if (ssh_.empty()) {
+      error = "ssh isn't installed";
       return false;
     }
-    return open_ = true;
+    if (!make_folder(error)) return false;
+    std::vector<std::string> argv = {ssh_, "-M", "-S", control_path(), "-f", "-N", "-T"};
+    // The server gets this connection and nothing else of the user's: no agent, no other forwarding.
+    add_settings(argv, {"ControlPersist=no", "ClearAllForwardings=yes", "ForwardAgent=no", "ForwardX11=no", "RemoteCommand=none",
+                        "ServerAliveInterval=15", "ServerAliveCountMax=4", "Compression=yes"});
+    add_destination(argv);
+    open_ = run_here(argv) == 0;
+    if (!open_) error = "couldn't connect to " + opt_.host;  // ssh has said why
+    return open_;
   }
 
   // Runs a command there, with `input` as its input.
@@ -161,14 +171,28 @@ class Connection {
   std::string relay_path() const { return folder_ + "/relay"; }
 
  private:
+  // Not in $TMPDIR, whose path on macOS leaves too little room for the names of sockets.
+  bool make_folder(std::string& error) {
+    char folder[] = "/tmp/serane-ssh-XXXXXX";
+    if (!mkdtemp(folder)) {
+      error = std::string("can't make a folder in /tmp: ") + std::strerror(errno);
+      return false;
+    }
+    folder_ = folder;
+    return true;
+  }
+  std::string control_path() const { return folder_ + "/ctl"; }
+  void add_destination(std::vector<std::string>& argv) const {
+    argv.insert(argv.end(), opt_.ssh_args.begin(), opt_.ssh_args.end());
+    argv.push_back(opt_.host);
+  }
+
   std::vector<std::string> argv(const std::vector<std::string>& options, const std::string& remote) const {
-    std::vector<std::string> out = {ssh_, "-S", folder_ + "/ctl"};
+    std::vector<std::string> out = {ssh_, "-S", control_path()};
     // If the connection is lost, never ask for a password to make another one.
-    for (const char* o : {"ControlMaster=no", "BatchMode=yes", "RemoteCommand=none", "LogLevel=ERROR"})
-      out.insert(out.end(), {"-o", o});
+    add_settings(out, {"ControlMaster=no", "BatchMode=yes", "RemoteCommand=none", "LogLevel=ERROR"});
     out.insert(out.end(), options.begin(), options.end());
-    out.insert(out.end(), opt_.ssh_args.begin(), opt_.ssh_args.end());
-    out.push_back(opt_.host);
+    add_destination(out);
     if (!remote.empty()) out.push_back(remote);
     return out;
   }
@@ -215,31 +239,101 @@ bool find_binary(const RemoteHost& host, std::string& path, std::string& error) 
   return true;
 }
 
+// What the server's serane is told through its environment.
+void set_environment(RemoteRun& run, const Config& cfg, const std::string& dir) {
+  run.env = {{"SERANE_STATE_DIR", dir + "/.serane"}, {"SERANE_RELAY", dir + "/relay"},
+             {"SERANE_RELAY_PROVIDER", cfg.provider}, {"SERANE_UPDATE_CHECK", "off"}, {"SERANE_USAGE_LOG", "off"}};
+  // Settings of the user's that hold for the model, wherever it works.
+  for (const char* name : {"SERANE_CONTEXT_WINDOW", "SERANE_COMPACT_AT", "SERANE_CACHE_RETENTION", "SERANE_CACHE_WARMING",
+                           "SERANE_FOLD_RESULTS", "NO_COLOR"})
+    if (const std::string v = env_value(name); !v.empty()) run.env.emplace_back(name, v);
+}
+
+std::vector<std::string> remote_arguments(const SshOptions& opt, const Config& cfg, bool terminal) {
+  // --no-undo: it would copy the folder first, which on a server can be anything, and be deleted with the rest.
+  std::vector<std::string> args = {"-s", cfg.provider, "-m", cfg.model, "-e", cfg.effort, "--approvals", opt.approvals,
+                                   "--no-save", "--no-mcp", "--no-plugins", "--no-team", "--no-undo"};
+  if (!cfg.web) args.push_back("--no-web");
+  if (!opt.thinking) args.push_back("--no-thinking");
+  if (!opt.max_turns.empty()) args.insert(args.end(), {"--max-turns", opt.max_turns});
+  if (opt.prompt.empty()) return args;
+  if (terminal) args.push_back("--interactive");
+  args.insert(args.end(), {"--", opt.prompt});
+  return args;
+}
+
 // The files that go with the program: its settings, and the script that runs it and deletes them all.
 std::string files_script(const SshOptions& opt, const Config& cfg, const RemoteHost& host, bool terminal) {
   RemoteRun run;
   run.dir = host.dir;
   run.cwd = opt.dir;
   run.terminal = terminal;
-  run.env = {{"SERANE_STATE_DIR", host.dir + "/.serane"}, {"SERANE_RELAY", host.dir + "/relay"},
-             {"SERANE_RELAY_PROVIDER", cfg.provider}, {"SERANE_UPDATE_CHECK", "off"}, {"SERANE_USAGE_LOG", "off"}};
-  // Settings of the user's that hold for the model, wherever it works.
-  for (const char* name : {"SERANE_CONTEXT_WINDOW", "SERANE_COMPACT_AT", "SERANE_CACHE_RETENTION", "SERANE_CACHE_WARMING",
-                           "SERANE_FOLD_RESULTS", "NO_COLOR"})
-    if (const std::string v = env_value(name); !v.empty()) run.env.emplace_back(name, v);
-  run.args = {"-s", cfg.provider, "-m", cfg.model, "-e", cfg.effort, "--approvals", opt.approvals, "--no-save", "--no-mcp", "--no-plugins", "--no-team",
-              // It would copy the folder first, which on a server can be anything, and be deleted with the rest.
-              "--no-undo"};
-  if (!cfg.web) run.args.push_back("--no-web");
-  if (!opt.thinking) run.args.push_back("--no-thinking");
-  if (!opt.max_turns.empty()) run.args.insert(run.args.end(), {"--max-turns", opt.max_turns});
-  if (!opt.prompt.empty()) {
-    if (terminal) run.args.push_back("--interactive");
-    run.args.insert(run.args.end(), {"--", opt.prompt});
-  }
+  set_environment(run, cfg, host.dir);
+  run.args = remote_arguments(opt, cfg, terminal);
   if (cfg.provider != "chatgpt")
     if (const Provider* p = find_provider(cfg.provider)) run.models = describe_provider(*p).dump();
   return remote_files_script(run);
+}
+
+// Copies the program into the server's temporary folder.
+bool send_binary(const Connection& ssh, const std::string& binary, const std::string& dir, std::string& error) {
+  const int fd = open(binary.c_str(), O_RDONLY | O_CLOEXEC);
+  struct stat st {};
+  if (fd < 0 || fstat(fd, &st) != 0) {
+    if (fd >= 0) close(fd);
+    error = "can't read " + binary;
+    return false;
+  }
+  char size[32];
+  std::snprintf(size, sizeof size, "%.1f MB", static_cast<double>(st.st_size) / 1e6);
+  say("copying Serane (" + std::string(size) + ")...");
+  const ProcResult r = ssh.run(receive_command(dir), fd, kCopyTimeoutMs);
+  close(fd);
+  if (!worked(r)) error = "couldn't copy serane to the server: " + reason(r);
+  return worked(r);
+}
+
+// Puts serane and its files into the folder on the server.
+bool install(const Connection& ssh, const SshOptions& opt, const Config& cfg, const RemoteHost& host, bool terminal,
+             std::string& error) {
+  std::string binary;
+  if (!find_binary(host, binary, error) || !send_binary(ssh, binary, host.dir, error)) return false;
+  const ProcResult r = ssh.run_script(files_script(opt, cfg, host, terminal), kStepTimeoutMs);
+  if (!worked(r)) {
+    error = "couldn't start serane on the server: " + reason(r);
+    return false;
+  }
+  if (r.output.find("serane-relay:" + std::to_string(kRelayProtocol)) != std::string::npos) return true;
+  error = "the Linux release of serane " SERANE_VERSION " can't be used with serane ssh";
+  return false;
+}
+
+// Runs serane there, passing its model requests on from here. Returns the exit status.
+int relay_session(const Connection& ssh, const SshOptions& opt, const Config& cfg, const std::string& dir, bool terminal) {
+  std::string error;
+  Relay relay(cfg, opt.max_requests);
+  if (!relay.start(ssh.relay_path(), error)) return fail(error);
+  RelayTunnel tunnel;
+  if (!tunnel.start(ssh.bridge(dir), ssh.relay_path(), error))
+    return fail("couldn't connect the server to your model provider: " + error);
+  if (g_cancel.load()) return 130;
+
+  int status = ssh.session("/bin/sh " + dir + "/run", terminal);
+  if (stop_signal == SIGTERM || stop_signal == SIGHUP) status = 128 + stop_signal;
+  relay.stop();
+  tunnel.stop();
+  if (relay.reached_limit())
+    std::fprintf(stderr, "serane: the session used all of its %d requests\n", opt.max_requests);
+  return status;
+}
+
+// The session's script deletes the folder, and so does the server by itself if the connection is lost; this makes
+// sure, and covers the steps before the session.
+void remove_from_server(const Connection& ssh, const std::string& host, const std::string& dir) {
+  const ProcResult gone = ssh.run(remove_command(dir), -1, kCleanTimeoutMs, nullptr);
+  if (worked(gone)) say("removed Serane from " + visible(host));
+  else std::fprintf(stderr, "serane: lost the connection. %s deletes %s by itself once the session there has ended\n",
+                    visible(host).c_str(), dir.c_str());
 }
 
 int run_session(const SshOptions& opt, const Config& cfg) {
@@ -250,53 +344,101 @@ int run_session(const SshOptions& opt, const Config& cfg) {
   if (!ssh.open(error)) return fail(error);
 
   RemoteHost host;
-  ProcResult r = ssh.run_script(kSetupScript, kStepTimeoutMs);
-  if (!worked(r)) return fail("couldn't prepare the server: " + reason(r));
-  if (!parse_remote_host(r.output, host, error)) return fail(error);
+  const ProcResult setup = ssh.run_script(kSetupScript, kStepTimeoutMs);
+  if (!worked(setup)) return fail("couldn't prepare the server: " + reason(setup));
+  if (!parse_remote_host(setup.output, host, error)) return fail(error);
 
-  // From here on there is something to delete. The session's script does it, and so does the server by itself if the
-  // connection is lost; this makes sure, and covers the steps before the session.
-  auto finish = [&](int status) {
-    const ProcResult gone = ssh.run(remove_command(host.dir), -1, kCleanTimeoutMs, nullptr);
-    if (worked(gone)) say("removed Serane from " + visible(opt.host));
-    else std::fprintf(stderr, "serane: lost the connection. %s deletes %s by itself once the session there has ended\n",
-                      visible(opt.host).c_str(), host.dir.c_str());
-    return status;
-  };
+  // From here on there is something to delete.
+  const int status = install(ssh, opt, cfg, host, terminal, error) ? relay_session(ssh, opt, cfg, host.dir, terminal)
+                                                                   : fail(error);
+  remove_from_server(ssh, opt.host, host.dir);
+  return status;
+}
 
-  std::string binary;
-  if (!find_binary(host, binary, error)) return finish(fail(error));
-  const int fd = open(binary.c_str(), O_RDONLY | O_CLOEXEC);
-  struct stat st {};
-  if (fd < 0 || fstat(fd, &st) != 0) {
-    if (fd >= 0) close(fd);
-    return finish(fail("can't read " + binary));
-  }
-  char size[32];
-  std::snprintf(size, sizeof size, "%.1f MB", static_cast<double>(st.st_size) / 1e6);
-  say("copying Serane (" + std::string(size) + ")...");
-  r = ssh.run(receive_command(host.dir), fd, kCopyTimeoutMs);
-  close(fd);
-  if (!worked(r)) return finish(fail("couldn't copy serane to the server: " + reason(r)));
-  r = ssh.run_script(files_script(opt, cfg, host, terminal), kStepTimeoutMs);
-  if (!worked(r)) return finish(fail("couldn't start serane on the server: " + reason(r)));
-  if (r.output.find("serane-relay:" + std::to_string(kRelayProtocol)) == std::string::npos)
-    return finish(fail("the Linux release of serane " SERANE_VERSION " can't be used with serane ssh"));
+// --- The command line
 
-  Relay relay(cfg, opt.max_requests);
-  if (!relay.start(ssh.relay_path(), error)) return finish(fail(error));
-  RelayTunnel tunnel;
-  if (!tunnel.start(ssh.bridge(host.dir), ssh.relay_path(), error))
-    return finish(fail("couldn't connect the server to your model provider: " + error));
-  if (g_cancel.load()) return finish(130);
+// An option that takes a value. `set` returns why the value can't be used, or "".
+struct ValueOption {
+  std::string_view brief, name;
+  std::string (*set)(SshOptions& out, const std::string& option, const std::string& value);
+};
 
-  int status = ssh.session("/bin/sh " + host.dir + "/run", terminal);
-  if (stop_signal == SIGTERM || stop_signal == SIGHUP) status = 128 + stop_signal;
-  relay.stop();
-  tunnel.stop();
-  if (relay.reached_limit())
-    std::fprintf(stderr, "serane: the session used all of its %d requests\n", opt.max_requests);
-  return finish(status);
+std::string set_provider_option(SshOptions& out, const std::string&, const std::string& value) {
+  out.provider = value;
+  int port = 0;
+  return positive(value, port) ? "-s chooses the model provider. For ssh's port, use --port " + value : "";
+}
+
+std::string pass_to_ssh(SshOptions& out, const std::string& option, const std::string& value) {
+  out.ssh_args.insert(out.ssh_args.end(), {option, value});
+  return "";
+}
+
+const ValueOption kValueOptions[] = {
+    {"-s", "--provider", set_provider_option},
+    {"-m", "--model", [](SshOptions& o, const std::string&, const std::string& v) { return o.model = v, std::string(); }},
+    {"-e", "--effort", [](SshOptions& o, const std::string&, const std::string& v) { return o.effort = v, std::string(); }},
+    {"", "--dir", [](SshOptions& o, const std::string&, const std::string& v) { return o.dir = v, std::string(); }},
+    {"", "--approvals",
+     [](SshOptions& o, const std::string&, const std::string& v) {
+       o.approvals = v;
+       ApprovalMode mode;
+       return parse_approval_mode(v, mode) ? std::string() : "--approvals needs " + approval_mode_names();
+     }},
+    {"", "--max-requests",
+     [](SshOptions& o, const std::string&, const std::string& v) {
+       return std::string(positive(v, o.max_requests) ? "" : "--max-requests needs a positive number");
+     }},
+    {"", "--max-turns",
+     [](SshOptions& o, const std::string&, const std::string& v) {
+       o.max_turns = v;
+       int n = 0;
+       return std::string(positive(v, n) ? "" : "--max-turns needs a positive number");
+     }},
+    {"", "--port",
+     [](SshOptions& o, const std::string&, const std::string& v) { return pass_to_ssh(o, "-p", v); }},
+    {"-i", "-i", pass_to_ssh},
+    {"-J", "-J", pass_to_ssh},
+    {"-o", "-o", pass_to_ssh},
+};
+
+const ValueOption* value_option(const std::string& arg) {
+  for (const ValueOption& option : kValueOptions)
+    if ((!option.brief.empty() && arg == option.brief) || arg == option.name) return &option;
+  return nullptr;
+}
+
+// An option that takes no value. False if `arg` isn't one.
+bool set_switch(const std::string& arg, SshOptions& out) {
+  if (arg == "-y" || arg == "--sudo") out.approvals = "sudo";
+  else if (arg == "--no-web") out.web = false;
+  else if (arg == "--no-thinking") out.thinking = false;
+  else return false;
+  return true;
+}
+
+// The first word is the server, and the rest are the prompt.
+void add_word(const std::string& word, SshOptions& out) {
+  if (out.host.empty()) out.host = word;
+  else out.prompt += (out.prompt.empty() ? "" : " ") + word;
+}
+
+void install_signals() {
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGCHLD, SIG_DFL);
+  struct sigaction sa {};
+  sa.sa_handler = on_signal;
+  sigemptyset(&sa.sa_mask);
+  for (const int s : {SIGINT, SIGTERM, SIGHUP}) sigaction(s, &sa, nullptr);
+}
+
+bool make_config(const SshOptions& opt, Config& cfg, std::string& error) {
+  cfg.cwd = fs::current_path().string();
+  if (!opt.effort.empty()) cfg.effort = opt.effort;
+  if (!set_provider(cfg, opt.provider, opt.model, error)) return false;
+  apply_defaults(cfg, !opt.model.empty() || !env_value("SERANE_MODEL").empty(), !opt.effort.empty());
+  cfg.web = opt.web && env_value("SERANE_WEB") != "off";
+  return true;
 }
 
 }  // namespace
@@ -305,78 +447,65 @@ bool parse_ssh_options(const std::vector<std::string>& args, SshOptions& out, st
   bool only_prompt = false;
   for (size_t i = 0; i < args.size(); ++i) {
     const std::string& a = args[i];
-    std::string value;
-    auto takes = [&](const char* brief, const char* name) {
-      if ((!*brief || a != brief) && a != name) return false;
-      if (i + 1 < args.size()) value = args[++i];
-      else error = a + " needs a value";
-      return true;
-    };
     if (only_prompt || a.empty() || a[0] != '-') {
-      if (out.host.empty()) out.host = a;
-      else out.prompt += (out.prompt.empty() ? "" : " ") + a;
+      add_word(a, out);
     } else if (a == "--") {
       only_prompt = true;
     } else if (a == "-h" || a == "--help") {
       return out.help = true;
-    } else if (a == "-y" || a == "--sudo") {
-      out.approvals = "sudo";
-    } else if (a == "--no-web") {
-      out.web = false;
-    } else if (a == "--no-thinking") {
-      out.thinking = false;
-    } else if (takes("-s", "--provider")) {
-      out.provider = value;
-      if (int port; positive(value, port)) error = "-s chooses the model provider. For ssh's port, use --port " + value;
-    } else if (takes("-m", "--model")) {
-      out.model = value;
-    } else if (takes("-e", "--effort")) {
-      out.effort = value;
-    } else if (takes("", "--dir")) {
-      out.dir = value;
-    } else if (takes("", "--approvals")) {
-      out.approvals = value;
-      if (ApprovalMode mode; error.empty() && !parse_approval_mode(value, mode)) error = "--approvals needs " + approval_mode_names();
-    } else if (takes("", "--max-requests")) {
-      if (error.empty() && !positive(value, out.max_requests)) error = "--max-requests needs a positive number";
-    } else if (takes("", "--max-turns")) {
-      out.max_turns = value;
-      if (int n; error.empty() && !positive(value, n)) error = "--max-turns needs a positive number";
-    } else if (takes("", "--port")) {
-      out.ssh_args.insert(out.ssh_args.end(), {"-p", value});
-    } else if (takes("-i", "-i") || takes("-J", "-J") || takes("-o", "-o")) {
-      out.ssh_args.insert(out.ssh_args.end(), {a, value});
-    } else {
-      error = "unknown option " + a + " (try serane ssh --help)";
+    } else if (!set_switch(a, out)) {
+      const ValueOption* option = value_option(a);
+      if (!option) error = "unknown option " + a + " (try serane ssh --help)";
+      else if (i + 1 == args.size()) error = a + " needs a value";
+      else error = option->set(out, a, args[++i]);
+      if (!error.empty()) return false;
     }
-    if (!error.empty()) return false;
   }
   if (out.host.empty()) error = "which server? For example: serane ssh user@server \"why is nginx down?\"";
   else if (out.host[0] == '-') error = "that isn't a server's name: " + out.host;
   return error.empty();
 }
 
-bool parse_remote_host(const std::string& output, RemoteHost& out, std::string& error) {
-  const std::string mark = "serane-ssh:";
-  const size_t at = output.rfind(mark);
+namespace {
+
+// The words after the last "serane-ssh:", up to the end of its line.
+std::vector<std::string> marked_words(const std::string& output) {
+  constexpr std::string_view kMark = "serane-ssh:";
+  const size_t at = output.rfind(kMark);
+  if (at == std::string::npos) return {};
+  const std::string line = output.substr(at + kMark.size(), output.find_first_of("\r\n", at) - at - kMark.size());
   std::vector<std::string> words;
-  if (at != std::string::npos) {
-    const std::string line = output.substr(at + mark.size(), output.find_first_of("\r\n", at) - at - mark.size());
-    for (size_t from = 0; from <= line.size();) {
-      const size_t to = std::min(line.find(' ', from), line.size());
-      words.push_back(line.substr(from, to - from));
-      from = to + 1;
-    }
+  for (size_t from = 0; from <= line.size();) {
+    const size_t to = std::min(line.find(' ', from), line.size());
+    words.push_back(line.substr(from, to - from));
+    from = to + 1;
   }
-  // The folder's name goes into commands, so it is only taken in the form the script gives it.
+  return words;
+}
+
+// The folder's name goes into commands, so it is only taken in the form the script gives it.
+bool is_session_folder(const std::string& dir) {
   const auto plain = [](unsigned char c) { return std::isalnum(c) || c == '/' || c == '.' || c == '_' || c == '-'; };
-  if (words.size() != 3 || words[2].size() > 80 || words[2][0] != '/' || words[2].find("/serane-ssh.") == std::string::npos ||
-      words[2].find("..") != std::string::npos || !std::all_of(words[2].begin(), words[2].end(), plain)) {
+  return dir.size() <= 80 && dir.starts_with('/') && dir.find("/serane-ssh.") != std::string::npos &&
+         dir.find("..") == std::string::npos && std::all_of(dir.begin(), dir.end(), plain);
+}
+
+std::string release_arch(const std::string& machine) {
+  if (machine == "x86_64" || machine == "amd64") return "x86_64";
+  if (machine == "aarch64" || machine == "arm64") return "arm64";
+  return "";
+}
+
+}  // namespace
+
+bool parse_remote_host(const std::string& output, RemoteHost& out, std::string& error) {
+  const std::vector<std::string> words = marked_words(output);
+  if (words.size() != 3 || !is_session_folder(words[2])) {
     error = "couldn't make a temporary folder on the server that programs can run from";
     return false;
   }
   out.os = words[0];
-  out.arch = words[1] == "x86_64" || words[1] == "amd64" ? "x86_64" : words[1] == "aarch64" || words[1] == "arm64" ? "arm64" : "";
+  out.arch = release_arch(words[1]);
   out.dir = words[2];
   return true;
 }
@@ -393,20 +522,11 @@ int run_ssh(const std::vector<std::string>& args) {
     std::fprintf(stderr, "serane: without a terminal, serane ssh needs a prompt\n");
     return 2;
   }
-  signal(SIGPIPE, SIG_IGN);
-  signal(SIGCHLD, SIG_DFL);
-  struct sigaction sa {};
-  sa.sa_handler = on_signal;
-  sigemptyset(&sa.sa_mask);
-  for (const int s : {SIGINT, SIGTERM, SIGHUP}) sigaction(s, &sa, nullptr);
+  install_signals();
   curl_global_init(CURL_GLOBAL_DEFAULT);
 
   Config cfg;
-  cfg.cwd = fs::current_path().string();
-  if (!opt.effort.empty()) cfg.effort = opt.effort;
-  if (!set_provider(cfg, opt.provider, opt.model, error)) return fail(error);
-  apply_defaults(cfg, !opt.model.empty() || !env_value("SERANE_MODEL").empty(), !opt.effort.empty());
-  cfg.web = opt.web && env_value("SERANE_WEB") != "off";
+  if (!make_config(opt, cfg, error)) return fail(error);
   return run_session(opt, cfg);
 }
 

@@ -6,22 +6,36 @@
 
 namespace ax {
 
+namespace {
+
+constexpr long long kMaxFile = 16 << 20;  // larger ones are left to the caller
+
+// For read_file: the file to watch, if it may be read without asking and isn't too large.
+bool watchable(const json::Value& input, const ToolContext& context, std::string& path, FileStamp& stamp) {
+  path = tool_path(context, "read_file", input);
+  if (path.empty() || sensitive_path(path, context.cwd, false, "", false)) return false;
+  stamp = stamp_of(path);
+  return stamp.size >= 0 && stamp.size <= kMaxFile;
+}
+
+ToolResult read_on_worker(const std::string& name, const json::Value& input, const std::string& cwd,
+                          const std::atomic<bool>* cancel) {
+  if (cancel && cancel->load()) return ToolResult{"Read cancelled", true};
+  return run_tool(name, input, ToolContext{cwd, cancel});
+}
+
+}  // namespace
+
 bool ReadBatch::schedule(size_t index, const std::string& name, const json::Value& input, const ToolContext& context) {
   if (jobs_.size() >= width - 1 || jobs_.count(index)) return false;  // the caller runs the first read
   Job job;
   if (name == "read_file") {
-    job.path = tool_path(context, name, input);
-    if (job.path.empty() || sensitive_path(job.path, context.cwd, false, "", false)) return false;
-    job.stamp = stamp_of(job.path);
-    if (job.stamp.size < 0 || job.stamp.size > (16 << 20)) return false;
+    if (!watchable(input, context, job.path, job.stamp)) return false;
   } else if (name != "search" && !is_web_tool(name)) {
     return false;
   }
   try {
-    job.result = std::async(std::launch::async, [name, input, cwd = context.cwd, cancel = context.cancel] {
-      if (cancel && cancel->load()) return ToolResult{"Read cancelled", true};
-      return run_tool(name, input, ToolContext{cwd, cancel});
-    });
+    job.result = std::async(std::launch::async, read_on_worker, name, input, context.cwd, context.cancel);
   } catch (const std::system_error&) {
     return false;  // no thread available: read serially
   }

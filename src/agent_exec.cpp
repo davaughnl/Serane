@@ -3,6 +3,7 @@
 // through run_call like a call the model made itself: refusals, approval, undo, feedback and the user's view.
 
 #include <set>
+#include <utility>
 
 #include "agent.hpp"
 #include "agent_internal.hpp"
@@ -22,15 +23,26 @@ namespace {
 
 constexpr size_t kMaxCallsListed = 30;
 
+constexpr size_t kDescribed = 200;  // of a tool's description, in ALL_TOOLS
+constexpr size_t kSummarized = 80;  // of a call's input, in the list of calls
+
 // The parameter a plain string argument fills, so scripts can write tools.bash("npm test").
 std::string primary_parameter(const std::string& tool) {
-  if (tool == "bash") return "command";
-  if (tool == "read_file") return "path";
-  if (tool == "apply_patch") return "patch";
-  if (tool == "search" || tool == "web_search") return "query";
-  if (tool == "web_fetch") return "urls";
+  static constexpr std::pair<const char*, const char*> kPrimary[] = {
+      {"bash", "command"}, {"read_file", "path"},    {"apply_patch", "patch"},
+      {"search", "query"}, {"web_search", "query"}, {"web_fetch", "urls"}};
+  for (const auto& [name, parameter] : kPrimary)
+    if (tool == name) return parameter;
   return "";
 }
+
+void add_paragraph(std::string& text, const std::string& paragraph) {
+  text += (text.empty() ? "" : "\n\n") + paragraph;
+}
+
+void add_line(std::string& text, const std::string& line) { text += (text.empty() ? "" : "\n") + line; }
+
+Value text_block(std::string text) { return Value(Object{{"type", "text"}, {"text", std::move(text)}}); }
 
 // What a script gets back from a tool: its text, whether it worked, and for commands the exit code or the
 // background process that is still running.
@@ -38,8 +50,9 @@ Value script_result(const ToolResult& res) {
   std::string text = res.text;
   if (res.content.is_array())
     for (const Value& c : res.content.items()) {
-      if (c["type"].as_str() == "text") text += (text.empty() ? "" : "\n") + c["text"].as_str();
-      else if (c["type"].as_str() == "image") text += "\n[image: shown to the model with the exec result]";
+      const std::string& type = c["type"].as_str();
+      if (type == "text") add_line(text, c["text"].as_str());
+      else if (type == "image") text += "\n[image: shown to the model with the exec result]";
       else text += "\n[serane] (media that exec scripts can't use)";
     }
   Object out{{"output", text}, {"ok", !res.is_error}};
@@ -48,30 +61,125 @@ Value script_result(const ToolResult& res) {
   return Value(std::move(out));
 }
 
+// The tools a script may call. Scripts can't run inside scripts.
+std::vector<ScriptTool> callable_tools(const Config& cfg, const Value& sent) {
+  std::vector<ScriptTool> out;
+  std::set<std::string> offered;
+  const auto add = [&](const Value& t) {
+    const std::string& name = t["name"].as_str();
+    offered.insert(name);
+    out.push_back({name, t["description"].as_str().substr(0, kDescribed), primary_parameter(name)});
+  };
+  const auto permitted = [&](const std::string& name) { return !cfg.policy || cfg.policy->tools.count(name) > 0; };
+  for (const Value& t : sent.items()) {
+    const std::string& name = t["name"].as_str();
+    if (name != "exec" && name != "task" && name != "tools") add(t);
+  }
+  // Core tools missing from those sent (exec-primary mode) are host calls too, policy permitting. So are
+  // on-demand tools, which are left out to keep the prefix small.
+  const Value core = tool_definitions(), lazy = lazy_tool_definitions();
+  for (const Value& t : core.items())
+    if (const std::string& name = t["name"].as_str(); !offered.count(name) && permitted(name)) add(t);
+  for (const Value& t : lazy.items())
+    if (permitted(t["name"].as_str())) add(t);
+  if (cfg.web && permitted("web_search"))
+    for (const Value& t : web_tool_definitions()) add(t);
+  return out;
+}
+
+// What a script's calls leave behind, to go with what it printed.
+class CallLog {
+ public:
+  // `checks`: what the edit's diagnostics said, if anything; the script sees them too.
+  void add(std::string what, const ToolResult& res, std::string checks, Value& result) {
+    keep_images(what, res.content);
+    if (!checks.empty()) {
+      add_line(checks_, checks);
+      result.set("diagnostics", std::move(checks));
+    }
+    const Value& code = result["exit_code"];
+    if (code.is_number() && code.as_num() != 0) what += " (exit " + std::to_string(static_cast<int>(code.as_num())) + ")";
+    made_.push_back({std::move(what), res.is_error});
+  }
+
+  ToolResult finish(const ScriptOutcome& out) {
+    ToolResult res;
+    res.text = out.output;
+    if (!out.error.empty()) {
+      res.is_error = true;
+      add_paragraph(res.text, "[script stopped] " + out.error);
+    }
+    if (!made_.empty()) add_paragraph(res.text, "[calls]" + listed());
+    if (res.text.empty()) res.text = "(the script printed nothing and made no calls)";
+    return res;
+  }
+
+  std::string take_checks() { return std::move(checks_); }
+
+  // Only the last few images stay in context anyway (see ImageContext), so send no more than that.
+  void attach_images(ToolResult& res) {
+    if (images_.empty()) return;
+    constexpr size_t kMaxImages = 2;
+    const size_t kept = 2 * kMaxImages;  // each comes after its label
+    const size_t skip = images_.size() > kept ? images_.size() - kept : 0;
+    Array content{text_block(res.text)};
+    content.insert(content.end(), std::make_move_iterator(images_.begin() + static_cast<long>(skip)),
+                   std::make_move_iterator(images_.end()));
+    res.content = Value(std::move(content));
+  }
+
+ private:
+  struct Made {
+    std::string what;
+    bool failed;
+  };
+
+  void keep_images(const std::string& what, const Value& content) {
+    if (!content.is_array()) return;
+    for (const Value& c : content.items())
+      if (c["type"].as_str() == "image") {
+        images_.push_back(text_block("Image from " + what + ":"));
+        images_.push_back(c);
+      }
+  }
+
+  std::string listed() const {
+    std::string out;
+    for (size_t i = 0; i < made_.size() && i < kMaxCallsListed; ++i)
+      out += "\n- " + made_[i].what + (made_[i].failed ? " (failed)" : "");
+    if (made_.size() > kMaxCallsListed) out += "\n- and " + std::to_string(made_.size() - kMaxCallsListed) + " more";
+    return out;
+  }
+
+  std::vector<Made> made_;
+  std::string checks_;
+  Array images_;  // images the calls returned, shown to the model with the result
+};
+
 }  // namespace
 
 // Compact host signatures for exec-primary mode, where these tools aren't sent natively.
 std::string host_signatures(const Config& cfg) {
-  auto allowed = [&](const char* name) {
-    if (is_web_tool(name) && !cfg.web) return false;
-    return !cfg.policy || cfg.policy->tools.count(name);
-  };
+  static constexpr std::pair<const char*, const char*> kSignatures[] = {
+      {"search", "search{mode?,query?,glob?,offset?} non-sensitive files; hits [line,snippet]; "
+                 "next_offset->offset."},
+      {"read_file", "read_file{path,outline?,symbol?,offset?,limit?} lines N\\t-prefixed, 600 max; "
+                    "images/video too."},
+      {"bash", "bash{command,wait_ms?,preview?,tty?} stdout+stderr; still running -> process number; "
+               "output capped, full in named file; no input unless tty."},
+      {"apply_patch", "apply_patch{patch} also native; prefer it for edits."},
+      {"edit_file", "edit_file{path,old_string,new_string,replace_all?} exact unique match, read first."},
+      {"write_file", "write_file{path,content} create/overwrite, parents made, read existing fully first."},
+      {"process", "process{id,input?,wait_ms?,stop?} check/wait/type/stop; input tty only; don't poll."},
+      {"web_search", "web_search{query,objective?,num_results?} queries leave machine, no secrets; untrusted."},
+      {"web_fetch", "web_fetch{urls,offset?} up to 5 public pages as markdown; untrusted."}};
   std::string out;
-  auto add = [&](const char* name, const char* sig) {
-    if (allowed(name)) out += std::string(out.empty() ? "" : " ") + sig;
-  };
-  add("search", "search{mode?,query?,glob?,offset?} non-sensitive files; hits [line,snippet]; "
-                "next_offset->offset.");
-  add("read_file", "read_file{path,outline?,symbol?,offset?,limit?} lines N\\t-prefixed, 600 max; "
-                   "images/video too.");
-  add("bash", "bash{command,wait_ms?,preview?,tty?} stdout+stderr; still running -> process number; "
-              "output capped, full in named file; no input unless tty.");
-  add("apply_patch", "apply_patch{patch} also native; prefer it for edits.");
-  add("edit_file", "edit_file{path,old_string,new_string,replace_all?} exact unique match, read first.");
-  add("write_file", "write_file{path,content} create/overwrite, parents made, read existing fully first.");
-  add("process", "process{id,input?,wait_ms?,stop?} check/wait/type/stop; input tty only; don't poll.");
-  add("web_search", "web_search{query,objective?,num_results?} queries leave machine, no secrets; untrusted.");
-  add("web_fetch", "web_fetch{urls,offset?} up to 5 public pages as markdown; untrusted.");
+  for (const auto& [name, signature] : kSignatures) {
+    if (is_web_tool(name) && !cfg.web) continue;
+    if (cfg.policy && !cfg.policy->tools.count(name)) continue;
+    if (!out.empty()) out += ' ';
+    out += signature;
+  }
   return out;
 }
 
@@ -107,46 +215,27 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   if (code.empty()) return {"\"code\" must be a script", true, Value()};
 
   ScriptHost host;
-  std::set<std::string> offered;
-  auto add_tool = [&](const Value& t) {
-    const std::string& name = t["name"].as_str();
-    offered.insert(name);
-    host.tools.push_back({name, t["description"].as_str().substr(0, 200), primary_parameter(name)});
-  };
-  auto permitted = [this](const std::string& name) { return !cfg_.policy || cfg_.policy->tools.count(name) > 0; };
-  for (const Value& t : tools_.items()) {
-    const std::string& name = t["name"].as_str();
-    if (name != "exec" && name != "task" && name != "tools") add_tool(t);  // no scripts inside scripts
-  }
-  // Core tools missing from tools_ (exec-primary mode) are host calls too, policy permitting. So are
-  // on-demand tools, which tools_ leaves out to keep the prefix small.
-  const Value core = tool_definitions(), lazy = lazy_tool_definitions();
-  for (const Value& t : core.items())
-    if (const std::string& name = t["name"].as_str(); !offered.count(name) && permitted(name)) add_tool(t);
-  for (const Value& t : lazy.items())
-    if (permitted(t["name"].as_str())) add_tool(t);
-  if (cfg_.web && permitted("web_search"))
-    for (const Value& t : web_tool_definitions()) add_tool(t);
+  host.tools = callable_tools(cfg_, tools_);
   host.aliases = {{"exec_command", "bash"}};  // the name some models know from other harnesses
   host.store = &script_store_;
   host.cancelled = [this] { return cancel_->load(); };
 
-  struct Made {
-    std::string what;
-    bool failed;
-  };
-  std::vector<Made> made;
-  std::string script_checks;
-  Array images;  // images the script's calls returned, shown to the model with the result
-  size_t n = 0;
+  CallLog log;
+  size_t n = 0;  // calls made
   ReadBatch reads;
   auto* outer_batch = run.batch;
   run.batch = &reads;
-  host.queue_read = [&](const std::string& name, const Value& input, size_t preceding) {
-    if ((name != "read_file" && name != "search" && !is_web_tool(name)) || run.stop || cancel_->load() || send_now() ||
-        !refuse(name, input).empty() || classify(name, input).approval || hooked(HookEvent::PreTool, name)) return false;
-    if (!preceding) return true;
-    if (!reads.schedule(n + preceding + 1, name, input, ToolContext{cfg_.cwd, cancel_})) return false;
+
+  // Whether a call only reads, and nothing has to happen before it can start.
+  const auto can_overlap = [&](const std::string& name, const Value& args) {
+    if (name != "read_file" && name != "search" && !is_web_tool(name)) return false;
+    if (run.stop || cancel_->load() || send_now()) return false;
+    return refuse(name, args).empty() && !classify(name, args).approval && !hooked(HookEvent::PreTool, name);
+  };
+  host.queue_read = [&](const std::string& name, const Value& args, size_t preceding) {
+    if (!can_overlap(name, args)) return false;
+    if (!preceding) return true;  // the first of them runs here
+    if (!reads.schedule(n + preceding + 1, name, args, ToolContext{cfg_.cwd, cancel_})) return false;
     ++parallel_reads_;
     return true;
   };
@@ -161,60 +250,28 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
     const bool unwrapped = unwrap_mcp(tool, args, mcp_name, mcp_input);
     const std::string& name = unwrapped ? mcp_name : tool;
     const Value& in = unwrapped ? mcp_input : args;
+
     fe_->tool_start(sub, name, in);
     std::string checks;
     ToolResult res = run_call(sub, name, in, run, n, {}, &checks);
     ToolResult shown = res;
     shown.text = untagged(std::move(shown.text));
     fe_->tool_end(sub, name, in, shown);
-    std::string what = name + " " + tool_summary(name, in).substr(0, 80);
+
     Value result = script_result(res);
-    if (res.content.is_array())
-      for (const Value& c : res.content.items())
-        if (c["type"].as_str() == "image") {
-          images.push_back(Value(Object{{"type", "text"}, {"text", "Image from " + what + ":"}}));
-          images.push_back(c);
-        }
-    if (!checks.empty()) {
-      hide_code(checks);
-      script_checks += (script_checks.empty() ? "" : "\n") + checks;
-      result.set("diagnostics", std::move(checks));
-    }
-    if (result["exit_code"].is_number() && result["exit_code"].as_num() != 0)
-      what += " (exit " + std::to_string(static_cast<int>(result["exit_code"].as_num())) + ")";
-    made.push_back({what, res.is_error});
+    if (!checks.empty()) hide_code(checks);
+    log.add(name + " " + tool_summary(name, in).substr(0, kSummarized), res, std::move(checks), result);
     // A refusal from the user ends the script: what it does next was planned without their answer.
     if (run.stop || res.text.rfind("The user denied", 0) == 0) abort = res.text;
     return result;
   };
 
-  ScriptOutcome out = run_script(code, host);
+  const ScriptOutcome out = run_script(code, host);
   run.batch = outer_batch;
-  ToolResult res;
-  res.text = out.output;
-  if (!out.error.empty()) {
-    res.is_error = true;
-    res.text += (res.text.empty() ? "" : "\n\n") + std::string("[script stopped] ") + out.error;
-  }
-  if (!made.empty()) {
-    std::string list;
-    for (size_t i = 0; i < made.size() && i < kMaxCallsListed; ++i)
-      list += "\n- " + made[i].what + (made[i].failed ? " (failed)" : "");
-    if (made.size() > kMaxCallsListed) list += "\n- and " + std::to_string(made.size() - kMaxCallsListed) + " more";
-    res.text += (res.text.empty() ? "" : "\n\n") + std::string("[calls]") + list;
-  }
-  if (res.text.empty()) res.text = "(the script printed nothing and made no calls)";
+  ToolResult res = log.finish(out);
   hide_code(res.text);
-  if (!images.empty()) {
-    // Only the last few images stay in context anyway (see ImageContext), so send no more than that.
-    constexpr size_t kMaxImages = 2;
-    const size_t skip = images.size() > 2 * kMaxImages ? images.size() - 2 * kMaxImages : 0;
-    Array content{Value(Object{{"type", "text"}, {"text", res.text}})};
-    content.insert(content.end(), std::make_move_iterator(images.begin() + static_cast<long>(skip)),
-                   std::make_move_iterator(images.end()));
-    res.content = Value(std::move(content));
-  }
-  if (!script_checks.empty()) append_note(res, tagged(kNoteTag, std::move(script_checks)));
+  log.attach_images(res);
+  if (std::string checks = log.take_checks(); !checks.empty()) append_note(res, tagged(kNoteTag, std::move(checks)));
   return res;
 }
 

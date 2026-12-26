@@ -50,6 +50,8 @@ class InputWriter {
   void append(const json::Value& message, json::Array& out);
 
  private:
+  void append_reply(const json::Value& message, json::Array& out);
+  void append_sent(const json::Value& content, json::Array& out);
   json::Value call_item(const json::Value& item);
   std::string model_;
   bool custom_tools_;

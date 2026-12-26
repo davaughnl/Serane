@@ -21,6 +21,17 @@ ToolResult empty_copy(const ToolResult& res) {
   return notes;
 }
 
+bool only_sets_process_wake(const Value& input) {
+  const Value* id = input.find("process");
+  return id && id->is_number() && !input["list"].as_bool() && !input.find("cancel");
+}
+
+// A note goes after the output, or stands in for it when there is none.
+void attach_note(ToolResult& res, std::string note) {
+  if (res.text.empty() && !res.content.is_array()) res.text = std::move(note);
+  else append_note(res, note);
+}
+
 }  // namespace
 
 ToolResult Agent::execute(const std::string& name, const Value& input, bool back_to_back, const ToolTraits& traits,
@@ -28,31 +39,33 @@ ToolResult Agent::execute(const std::string& name, const Value& input, bool back
   if (name == "task") return run_tasks(input);
   if (name == "wake") return run_wake(input);
   if (is_builtin_tool(name)) return run_builtin(name, input, back_to_back, batch, index, call_id);
-  if (is_web_tool(name)) {
-    ToolResult res;
+  if (name == "tools") return describe_tool(input["tool"].as_str());  // calls were unwrapped to the real tool before this
+  const bool web = is_web_tool(name);
+  if (!web && name != "mcp") {
+    if (is_automation(name) || (mcp_ && mcp_->has_tool(name))) return run_external(name, input, traits);
+    return {"unknown tool: " + name, true, Value()};
+  }
+  ToolResult res;
+  if (!web) {
+    res = find_mcp(input);
+  } else {
     if (auto early = batch.take(index)) res = std::move(*early);
     else res = run_tool(name, input, ToolContext{cfg_.cwd, cancel_});
     if (!res.is_error) web_links_.learn(res.text);
-    hide_code(res.text);
-    shorten(res);
-    return res;
   }
-  if (name == "tools") return describe_tool(input["tool"].as_str());  // calls were unwrapped to the real tool before this
-  if (name == "mcp") {
-    ToolResult res = find_mcp(input);
-    hide_code(res.text);
-    return res;
-  }
-  if (is_automation(name) || (mcp_ && mcp_->has_tool(name))) return run_external(name, input, traits);
-  return {"unknown tool: " + name, true, Value()};
+  hide_code(res.text);
+  if (web) shorten(res);
+  return res;
 }
 
 ToolResult Agent::run_wake(const Value& input) {
   if (!wakes_) return {"Not run: wakes are only available in an interactive serane session.", true, Value()};
-  if (const Value* id = input.find("process"); id && id->is_number() && !input["list"].as_bool() && !input.find("cancel") &&
-                                               !processes_.running(static_cast<int>(id->as_num())))
-    return {"Not set: process " + std::to_string(static_cast<long long>(id->as_num())) +
-                " isn't running. You are told when a background process ends.", true, Value()};
+  if (only_sets_process_wake(input)) {
+    const double id = input["process"].as_num();
+    if (!processes_.running(static_cast<int>(id)))
+      return {"Not set: process " + std::to_string(static_cast<long long>(id)) +
+                  " isn't running. You are told when a background process ends.", true, Value()};
+  }
   std::string why;
   const bool files = !input["files"].as_str().empty() && feedback_.ensure_watcher(why);
   ToolResult res = wakes_->handle(input, files, why);
@@ -71,7 +84,7 @@ ToolResult Agent::run_builtin(const std::string& name, const Value& input, bool 
     if (mcp_on_demand_ && mcp_ && !mcp_->empty())
       ctx.on_call = [this](const Value& call) { return call_from_command(call); };
   }
-  auto run = [&] {
+  const auto run = [&] {
     if (auto cached = batch.take(index)) return std::move(*cached);
     return run_tool(name, input, ctx);
   };
@@ -89,11 +102,8 @@ ToolResult Agent::run_builtin(const std::string& name, const Value& input, bool 
   // Lines the model already has: send only serane's word for that, not the lines as well.
   if (feedback_.repeated()) res.text.clear();
   hide_code(res.text);
-  if (const size_t start = notes.text.find_first_not_of('\n'); start != std::string::npos) {
-    std::string note = tagged(kNoteTag, notes.text.substr(start));
-    if (res.text.empty() && !res.content.is_array()) res.text = std::move(note);
-    else append_note(res, note);
-  }
+  if (const size_t start = notes.text.find_first_not_of('\n'); start != std::string::npos)
+    attach_note(res, tagged(kNoteTag, notes.text.substr(start)));
   if (cfg_.instructions && !res.is_error)
     if (std::string text = report(instructions_.for_tool(name, input)); !text.empty()) append_note(res, text);
   return res;
@@ -141,7 +151,7 @@ std::string Agent::process_news(bool flush_checks) {
 
 std::vector<std::string> Agent::deliver(Boundary at) {
   std::vector<std::string> out;
-  auto add = [&out](std::string text) {
+  const auto add = [&out](std::string text) {
     if (!text.empty()) out.push_back(std::move(text));
   };
   if (at == Boundary::ToolResult || at == Boundary::LastToolResult) {
@@ -152,10 +162,12 @@ std::vector<std::string> Agent::deliver(Boundary at) {
     return out;
   }
   std::string news = process_news(true);
+  // Notes kept for the next turn go ahead of the news: the resume note first, then what was undone.
+  const auto lead_with = [&news](const std::string& note) { news = note + (news.empty() ? "" : "\n\n") + news; };
   if (at == Boundary::TurnStart) {
-    if (!undone_.empty()) news = undone_note() + (news.empty() ? "" : "\n\n") + news;
+    if (!undone_.empty()) lead_with(undone_note());
     undone_.clear();
-    if (!resume_note_.empty()) news = resume_note_ + (news.empty() ? "" : "\n\n") + news;
+    if (!resume_note_.empty()) lead_with(resume_note_);
     resume_note_.clear();
   }
   const std::string tools = mcp_news();

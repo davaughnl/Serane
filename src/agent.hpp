@@ -262,6 +262,10 @@ class Agent {
   void compact_if_needed();  // near the limit
   void fold_old_results();   // when that pays; see fold.hpp
   int fold_requests_ = -1000;  // requests_ at the last fold
+  void connect_wakes();                // lets processes and file changes fire wake rules
+  void restore(SavedSession& saved);   // the settings a saved conversation goes on with
+  void drop_resumed_state();
+  void clear_history();
   void forget_context();  // after the model loses sight of earlier messages
   void undo_turn(std::string undone);
   std::string undone_note() const;  // tells the model about undone_, or ""

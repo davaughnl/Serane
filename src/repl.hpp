@@ -106,6 +106,8 @@ class Repl {
   std::string pick_to_resume();
   void attach_command(const std::string& arg);
   void detach_all();
+  void approvals_command(const std::string& arg);  // /approvals
+  void effort_command(const std::string& arg);     // /effort
   bool settings_command(const std::string& input);
   bool model_command(const std::string& input);
   void login_command(const std::string& name, const std::string& arg);  // /login and /logout

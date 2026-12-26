@@ -67,6 +67,21 @@ export interface Session {
 
 type Turn = { onEvent: PromptOptions["onEvent"]; text: string; cancelled: boolean; failure?: { error: unknown } };
 
+// The event a `session/update` stands for; undefined for kinds the SDK does not report.
+function eventOf({ sessionUpdate, ...data }: any): AgentEvent | undefined {
+  if (sessionUpdate === "tool_call" || sessionUpdate === "tool_call_update") return { ...data, type: "tool" };
+  const chunk = sessionUpdate === "agent_message_chunk" ? "text"
+    : sessionUpdate === "agent_thought_chunk" ? "thought" : undefined;
+  if (chunk && data.content?.type === "text") return { type: chunk, text: data.content.text };
+  return undefined;
+}
+
+// The `serane acp` command line for these options.
+function agentArgs({ approvals = "auto", provider, model, effort }: Options): string[] {
+  const flags = [["-s", provider], ["-m", model], ["-e", effort]] as const;
+  return ["acp", "--approvals", approvals, ...flags.flatMap(([flag, value]) => value ? [flag, value] : [])];
+}
+
 class Conversation implements Session {
   private turn?: Turn;
 
@@ -97,24 +112,16 @@ class Conversation implements Session {
     this.peer.send({ method: "session/cancel", params: { sessionId: this.id } });
   }
 
-  update({ sessionUpdate, ...data }: any): void {
+  update(update: any): void {
     const turn = this.liveTurn();
     if (!turn) return;
-    let event: AgentEvent;
-    switch (sessionUpdate) {
-      case "agent_message_chunk":
-      case "agent_thought_chunk":
-        if (data.content?.type !== "text") return;
-        event = { type: sessionUpdate === "agent_message_chunk" ? "text" : "thought", text: data.content.text };
-        if (event.type === "text") turn.text += event.text;
-        break;
-      case "tool_call":
-      case "tool_call_update":
-        event = { ...data, type: "tool" };
-        break;
-      default:
-        return;
-    }
+    const event = eventOf(update);
+    if (event) this.deliver(turn, event);
+  }
+
+  // A listener that throws cancels the turn, and prompt() rethrows what it threw.
+  private deliver(turn: Turn, event: AgentEvent): void {
+    if (event.type === "text") turn.text += event.text;
     try {
       turn.onEvent?.(event);
     } catch (error) {
@@ -148,26 +155,29 @@ export class Serane {
   private readonly peer: Peer;
   private readonly sessions = new Map<string, Conversation>();
 
-  private constructor({ binary = "serane", env, approvals = "auto", provider, model, effort }: Options) {
-    const args = ["acp", "--approvals", approvals];
-    if (provider) args.push("-s", provider);
-    if (model) args.push("-m", model);
-    if (effort) args.push("-e", effort);
-    this.peer = new Peer(binary, args, { ...process.env, ...env }, message => this.receive(message));
+  private constructor(options: Options) {
+    const { binary = "serane", env } = options;
+    this.peer = new Peer(binary, agentArgs(options), { ...process.env, ...env }, message => this.receive(message));
   }
 
   static async connect(options: Options = {}): Promise<Serane> {
     const client = new Serane(options);
-    const timeout = setTimeout(() => void client.peer.close(new Error("ACP initialization timed out")), 15_000);
     try {
-      const hello = await client.peer.call<{ protocolVersion: number }>("initialize", {
-        protocolVersion: 1, clientCapabilities: {}
-      });
-      if (hello.protocolVersion !== 1) throw new Error("Expected ACP version 1");
+      await client.initialize();
       return client;
     } catch (error) {
       await client.close();
       throw error;
+    }
+  }
+
+  private async initialize(): Promise<void> {
+    const timeout = setTimeout(() => void this.peer.close(new Error("ACP initialization timed out")), 15_000);
+    try {
+      const hello = await this.peer.call<{ protocolVersion: number }>("initialize", {
+        protocolVersion: 1, clientCapabilities: {}
+      });
+      if (hello.protocolVersion !== 1) throw new Error("Expected ACP version 1");
     } finally {
       clearTimeout(timeout);
     }
@@ -189,14 +199,15 @@ export class Serane {
 
   private receive({ id, method, params }: Message): void {
     const session = this.sessions.get(params?.sessionId);
-    if (method === "session/update") {
-      session?.update(params.update);
-    } else if (id != null && method === "session/request_permission") {
-      const decision = session?.decide(params) ?? Promise.resolve("reject");
-      void decision.then(optionId =>
-        this.peer.send({ id, result: { outcome: { outcome: "selected", optionId } } }));
-    } else if (id != null) {
-      this.peer.send({ id, error: { code: -32601, message: "Method not found" } });
-    }
+    if (method === "session/update") session?.update(params.update);
+    else if (id == null) return;
+    else if (method === "session/request_permission") void this.answer(id, session, params);
+    else this.peer.send({ id, error: { code: -32601, message: "Method not found" } });
+  }
+
+  // A request for a session this client doesn't know is rejected.
+  private async answer(id: number | string, session: Conversation | undefined, request: Permission): Promise<void> {
+    const optionId = await (session?.decide(request) ?? "reject");
+    this.peer.send({ id, result: { outcome: { outcome: "selected", optionId } } });
   }
 }

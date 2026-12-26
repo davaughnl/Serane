@@ -70,6 +70,8 @@ class ChangeObserver {
   bool watch_ = true, watcher_tried_ = false;
   bool verify_ = false;  // SERANE_WATCH_VERIFY: compare every update with a full snapshot, abort on a mismatch (tests)
   Stats stats_;
+  std::string note_problem(const std::string& problem);  // returns it if it is news
+  void publish(const ChangeSet& changes);
   Snapshot cross_check(Snapshot updated, const std::atomic<bool>* cancel);
 };
 

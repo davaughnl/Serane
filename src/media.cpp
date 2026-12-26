@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <vector>
 
 #include <unistd.h>
@@ -37,12 +38,54 @@ unsigned little_endian(std::string_view d, size_t at, int n) {
   return value;
 }
 
+bool is_riff(std::string_view d, std::string_view form) {
+  return d.size() >= 12 && d.starts_with("RIFF") && d.substr(8, form.size()) == form;
+}
+
 const char* image_mime(std::string_view d) {
   if (d.starts_with("\x89PNG")) return "image/png";
   if (d.starts_with("\xFF\xD8\xFF")) return "image/jpeg";
   if (d.starts_with("GIF8")) return "image/gif";
-  if (d.size() >= 12 && d.starts_with("RIFF") && d.substr(8, 4) == "WEBP") return "image/webp";
-  return nullptr;
+  return is_riff(d, "WEBP") ? "image/webp" : nullptr;
+}
+
+// --- Dimensions, from each format's header. A size that isn't found is left as it was.
+
+void set_size(unsigned w, unsigned h, int& width, int& height) {
+  width = static_cast<int>(w);
+  height = static_cast<int>(h);
+}
+
+void webp_size(std::string_view d, int& width, int& height) {
+  const auto chunk = d.substr(12, 4);
+  if (chunk == "VP8 ") {
+    set_size(little_endian(d, 26, 2) & 0x3FFF, little_endian(d, 28, 2) & 0x3FFF, width, height);
+  } else if (chunk == "VP8L") {
+    const unsigned bits = little_endian(d, 21, 4);  // 14 bits of width - 1, then 14 of height - 1
+    set_size(1 + (bits & 0x3FFF), 1 + (bits >> 14 & 0x3FFF), width, height);
+  } else if (chunk == "VP8X") {
+    set_size(1 + little_endian(d, 24, 3), 1 + little_endian(d, 27, 3), width, height);
+  }
+}
+
+// The start-of-frame markers, which carry the size; the others in their range don't.
+bool is_frame_marker(unsigned char marker) {
+  return marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+}
+
+// Walks the segments up to the first frame.
+void jpeg_size(std::string_view d, int& width, int& height) {
+  for (size_t at = 2; at + 9 < d.size();) {
+    if (static_cast<unsigned char>(d[at]) != 0xFF) return;
+    const auto marker = static_cast<unsigned char>(d[at + 1]);
+    if (marker == 0xFF) {  // padding
+      ++at;
+    } else if (is_frame_marker(marker)) {
+      return set_size(big_endian(d, at + 7, 2), big_endian(d, at + 5, 2), width, height);
+    } else {
+      at += 2 + big_endian(d, at + 2, 2);
+    }
+  }
 }
 
 // A temporary folder, removed with this.
@@ -105,42 +148,66 @@ bool shrink(const Tools& tools, const std::string& in, const fs::path& out, int 
                                           in, "--out", out.string()}, ctx);
 }
 
-ToolResult read_image(const std::string& full, const std::string& shown, const ToolContext& ctx) {
-  std::string data, error;
-  if (!read_all(full, data, error)) return fail(error);
-  const char* mime = image_mime(data);
-  if (!mime) return fail("not a PNG, JPEG, GIF or WebP image: " + shown);
-  int w = 0, h = 0;
-  const bool sized = image_size(data, w, h);
-  const std::string size = sized ? pixels(w, h) : "unknown size";
-  const bool animated_gif = std::string_view(mime) == "image/gif" && data.find("NETSCAPE2.0") != std::string::npos;
-  if (sized && std::max(w, h) <= kMaxImageSide && data.size() <= kMaxSendBytes && !animated_gif)
-    return image_result(shown + " (" + size + ")", data, mime);
+// --- Images
 
+struct Image {
+  std::string data;
+  const char* mime = nullptr;
+  int width = 0, height = 0;
+  bool sized = false, animated_gif = false;
+
+  int longest() const { return std::max(width, height); }
+  std::string size() const { return sized ? pixels(width, height) : "unknown size"; }
+  bool fits_as_it_is() const {
+    return sized && longest() <= kMaxImageSide && data.size() <= kMaxSendBytes && !animated_gif;
+  }
+};
+
+// Sends a smaller copy of an image that can't go as it is. No result if no tool could make one.
+std::optional<ToolResult> send_scaled(const Image& image, const std::string& full, const std::string& shown,
+                                      const ToolContext& ctx) {
   const Tools tools;
-  TempDir dir;
+  const TempDir dir;
   if (dir.path.empty()) return fail("couldn't make a temporary folder to scale " + shown);
   // Photos stay JPEG; screenshots and drawings keep PNG's sharp edges unless that is still too big.
-  bool jpeg = std::string_view(mime) == "image/jpeg" || std::string_view(mime) == "image/webp";
-  for (int attempt = 0; attempt < 2; ++attempt, jpeg = true) {
+  const std::string_view mime = image.mime;
+  const bool photo = mime == "image/jpeg" || mime == "image/webp";
+  for (const bool jpeg : {photo, true}) {
     const fs::path out = dir.path / (jpeg ? "image.jpg" : "image.png");
     if (!shrink(tools, full, out, kMaxImageSide, jpeg, ctx)) break;
-    std::string small;
+    std::string small, error;
     if (!read_all(out.string(), small, error)) return fail(error);
     if (small.size() > kMaxSendBytes) {
       if (!jpeg) continue;
       return fail(shown + " is still too large to show after scaling it down");
     }
-    int sw = 0, sh = 0;
-    image_size(small, sw, sh);
-    std::string text = shown + " (" + size + ", shown at " + pixels(sw, sh) + ")";
-    if (animated_gif) text += ", first frame of an animated GIF";
+    int width = 0, height = 0;
+    image_size(small, width, height);
+    std::string text = shown + " (" + image.size() + ", shown at " + pixels(width, height) + ")";
+    if (image.animated_gif) text += ", first frame of an animated GIF";
     return image_result(text, small, jpeg ? "image/jpeg" : "image/png");
   }
-  if (data.size() <= kMaxSendBytes && !(sized && std::max(w, h) > 8000))
-    return image_result(shown + " (" + size + ", at full size: install ffmpeg to scale large images)", data, mime);
-  return fail(shown + " (" + size + ") is too large to show. Install ffmpeg to scale it down.");
+  return std::nullopt;
 }
+
+ToolResult read_image(const std::string& full, const std::string& shown, const ToolContext& ctx) {
+  Image image;
+  std::string error;
+  if (!read_all(full, image.data, error)) return fail(error);
+  image.mime = image_mime(image.data);
+  if (!image.mime) return fail("not a PNG, JPEG, GIF or WebP image: " + shown);
+  image.sized = image_size(image.data, image.width, image.height);
+  image.animated_gif = std::string_view(image.mime) == "image/gif" && image.data.find("NETSCAPE2.0") != std::string::npos;
+  if (image.fits_as_it_is()) return image_result(shown + " (" + image.size() + ")", image.data, image.mime);
+
+  if (auto scaled = send_scaled(image, full, shown, ctx)) return *std::move(scaled);
+  if (image.data.size() <= kMaxSendBytes && !(image.sized && image.longest() > 8000))
+    return image_result(shown + " (" + image.size() + ", at full size: install ffmpeg to scale large images)", image.data,
+                        image.mime);
+  return fail(shown + " (" + image.size() + ") is too large to show. Install ffmpeg to scale it down.");
+}
+
+// --- Videos
 
 struct VideoInfo {
   double duration = 0;
@@ -172,6 +239,71 @@ bool probe(const Tools& tools, const std::string& full, const ToolContext& ctx, 
   return true;
 }
 
+// The part of a video to look at, and with how many frames.
+struct Sampling {
+  double start = 0, end = 0;
+  int frames = kDefaultFrames;
+
+  // The middle of each of `frames` equal stretches, or for one frame the start.
+  double time(int k) const { return frames == 1 ? start : start + (k + 0.5) * (end - start) / frames; }
+  int columns() const { return std::min(frames, 4); }
+  int rows() const { return (frames + columns() - 1) / columns(); }
+};
+
+bool choose_sampling(const Value& in, double length, const std::string& shown, Sampling& out, std::string& error) {
+  out.start = std::max(0., in["start"].as_num(0));
+  out.end = in.find("end") ? in["end"].as_num() : length;
+  if (length > 0) out.end = std::min(out.end, length);
+  if (length > 0 && out.start >= length) {
+    error = "start " + seconds(out.start) + " s is past the end of " + shown + " (" + seconds(length) + " s)";
+    return false;
+  }
+  out.frames = std::clamp(static_cast<int>(in["frames"].as_num(kDefaultFrames)), 1, kMaxFrames);
+  if (out.frames > 1 && out.end <= out.start) {
+    error = "end must be after start";
+    return false;
+  }
+  return true;
+}
+
+std::string frame_name(size_t n) {
+  char name[32];
+  std::snprintf(name, sizeof name, "f%02zu.png", n);
+  return name;
+}
+
+// Writes the frames that can be had into `dir`, numbered without gaps, and returns their times. False if cancelled.
+bool take_frames(const Tools& tools, const std::string& full, const Sampling& sampling, const fs::path& dir,
+                 const ToolContext& ctx, std::vector<double>& at) {
+  const std::string scale = fit(kMaxImageSide / std::max(sampling.columns(), sampling.rows()));
+  for (int k = 0; k < sampling.frames; ++k) {
+    if (ctx.cancel && ctx.cancel->load()) return false;
+    const double t = sampling.time(k);
+    const fs::path frame = dir / frame_name(at.size());
+    if (run_ok({tools.ffmpeg, "-v", "error", "-nostdin", "-ss", seconds(t), "-i", full, "-frames:v", "1", "-vf", scale,
+                "-y", frame.string()}, ctx) && fs::exists(frame))
+      at.push_back(t);
+  }
+  return true;
+}
+
+// Puts `count` frames on one sheet, at most `columns` wide.
+bool tile(const Tools& tools, const fs::path& dir, int count, int columns, const fs::path& sheet, const ToolContext& ctx) {
+  const int c = std::min(count, columns), r = (count + c - 1) / c;
+  return run_ok({tools.ffmpeg, "-v", "error", "-nostdin", "-framerate", "1", "-i", (dir / "f%02d.png").string(), "-vf",
+                 "tile=" + std::to_string(c) + "x" + std::to_string(r) + ":padding=4:color=white", "-frames:v", "1",
+                 "-q:v", "3", "-y", sheet.string()}, ctx);
+}
+
+std::string caption(const std::string& shown, const VideoInfo& info, double length, const std::vector<double>& at) {
+  std::string text = shown + ": video, " + pixels(info.width, info.height) +
+                     (length > 0 ? ", " + seconds(length) + " s" : std::string()) + ". ";
+  if (at.size() == 1) return text + "Frame at " + seconds(at[0]) + " s.";
+  text += std::to_string(at.size()) + " frames, left to right then top to bottom, at";
+  for (double t : at) text += " " + seconds(t);
+  return text + " s. Use start and end to look closer, or frames: 1 for one frame at full size.";
+}
+
 ToolResult read_video(const std::string& full, const std::string& shown, const Value& in, const ToolContext& ctx) {
   for (const char* key : {"start", "end", "frames"})
     if (in.find(key) && !in[key].is_number()) return fail(std::string(key) + " must be a number");
@@ -183,65 +315,43 @@ ToolResult read_video(const std::string& full, const std::string& shown, const V
   std::string error;
   if (!probe(tools, full, ctx, info, error)) return fail(shown + ": " + error);
   const double length = std::max(0., info.duration);
-  const double start = std::max(0., in["start"].as_num(0));
-  double end = in.find("end") ? in["end"].as_num() : length;
-  if (length > 0) end = std::min(end, length);
-  if (length > 0 && start >= length)
-    return fail("start " + seconds(start) + " s is past the end of " + shown + " (" + seconds(length) + " s)");
-  const int frames = std::clamp(static_cast<int>(in["frames"].as_num(kDefaultFrames)), 1, kMaxFrames);
-  if (frames > 1 && end <= start) return fail("end must be after start");
+  Sampling sampling;
+  if (!choose_sampling(in, length, shown, sampling, error)) return fail(error);
 
-  const int cols = std::min(frames, 4), rows = (frames + cols - 1) / cols;
-  const std::string scale = fit(kMaxImageSide / std::max(cols, rows));
-  TempDir dir;
+  const TempDir dir;
   if (dir.path.empty()) return fail("couldn't make a temporary folder for the frames");
   std::vector<double> at;
-  for (int k = 0; k < frames; ++k) {
-    if (ctx.cancel && ctx.cancel->load()) return fail("Read cancelled");
-    const double t = frames == 1 ? start : start + (k + 0.5) * (end - start) / frames;
-    char name[32];
-    std::snprintf(name, sizeof name, "f%02zu.png", at.size());
-    if (!run_ok({tools.ffmpeg, "-v", "error", "-nostdin", "-ss", seconds(t), "-i", full, "-frames:v", "1", "-vf", scale,
-                 "-y", (dir.path / name).string()}, ctx) || !fs::exists(dir.path / name))
-      continue;
-    at.push_back(t);
-  }
+  if (!take_frames(tools, full, sampling, dir.path, ctx, at)) return fail("Read cancelled");
   if (at.empty()) return fail("ffmpeg couldn't take a frame from " + shown);
 
-  fs::path image = dir.path / "f00.png";
-  if (at.size() > 1) {
-    const int c = std::min<int>(static_cast<int>(at.size()), cols), r = (static_cast<int>(at.size()) + c - 1) / c;
-    image = dir.path / "sheet.jpg";
-    if (!run_ok({tools.ffmpeg, "-v", "error", "-nostdin", "-framerate", "1", "-i", (dir.path / "f%02d.png").string(),
-                 "-vf", "tile=" + std::to_string(c) + "x" + std::to_string(r) + ":padding=4:color=white",
-                 "-frames:v", "1", "-q:v", "3", "-y", image.string()}, ctx))
-      return fail("ffmpeg couldn't put the frames of " + shown + " together");
-  }
+  const bool sheet = at.size() > 1;
+  const fs::path image = dir.path / (sheet ? "sheet.jpg" : "f00.png");
+  if (sheet && !tile(tools, dir.path, static_cast<int>(at.size()), sampling.columns(), image, ctx))
+    return fail("ffmpeg couldn't put the frames of " + shown + " together");
   std::string data;
   if (!read_all(image.string(), data, error)) return fail(error);
-  std::string text = shown + ": video, " + pixels(info.width, info.height) +
-                     (length > 0 ? ", " + seconds(length) + " s" : std::string()) + ". ";
-  if (at.size() == 1) {
-    text += "Frame at " + seconds(at[0]) + " s.";
-  } else {
-    text += std::to_string(at.size()) + " frames, left to right then top to bottom, at";
-    for (double t : at) text += " " + seconds(t);
-    text += " s. Use start and end to look closer, or frames: 1 for one frame at full size.";
-  }
-  return image_result(text, data, image.extension() == ".jpg" ? "image/jpeg" : "image/png");
+  return image_result(caption(shown, info, length, at), data, sheet ? "image/jpeg" : "image/png");
 }
+
+// Containers that hold moving pictures, told by their first bytes.
+bool starts_like_video(std::string_view head) {
+  if (head.starts_with("\x1A\x45\xDF\xA3") || is_riff(head, "AVI")) return true;  // Matroska, WebM, AVI
+  return head.size() >= 12 && head.substr(4, 4) == "ftyp";
+}
+
+// HEIF and AVIF are still images in the same container as MP4.
+bool is_still_brand(std::string_view head) {
+  if (head.size() < 12 || head.substr(4, 4) != "ftyp") return false;
+  const auto brand = head.substr(8, 4);
+  return brand == "heic" || brand == "heix" || brand == "mif1" || brand == "avif" || brand == "msf1";
+}
+
 }  // namespace
 
 MediaKind media_kind(std::string_view head, const std::string& path) {
   if (image_mime(head)) return MediaKind::Image;
-  if (head.starts_with("\x1A\x45\xDF\xA3")) return MediaKind::Video;  // Matroska, WebM
-  if (head.size() >= 12 && head.starts_with("RIFF") && head.substr(8, 3) == "AVI") return MediaKind::Video;
-  if (head.size() >= 12 && head.substr(4, 4) == "ftyp") {
-    const auto brand = head.substr(8, 4);
-    // HEIF and AVIF are still images in the same container.
-    if (brand == "heic" || brand == "heix" || brand == "mif1" || brand == "avif" || brand == "msf1") return MediaKind::None;
-    return MediaKind::Video;
-  }
+  if (is_still_brand(head)) return MediaKind::None;
+  if (starts_like_video(head)) return MediaKind::Video;
   const std::string ext = lower_extension(path);
   for (const char* v : {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".mpg", ".mpeg", ".3gp"})
     if (ext == v) return MediaKind::Video;
@@ -250,41 +360,14 @@ MediaKind media_kind(std::string_view head, const std::string& path) {
 
 bool image_size(std::string_view d, int& width, int& height) {
   width = height = 0;
-  if (d.starts_with("\x89PNG") && d.size() >= 24) {
-    width = static_cast<int>(big_endian(d, 16, 4));
-    height = static_cast<int>(big_endian(d, 20, 4));
-  } else if (d.starts_with("GIF8") && d.size() >= 10) {
-    width = static_cast<int>(little_endian(d, 6, 2));
-    height = static_cast<int>(little_endian(d, 8, 2));
-  } else if (d.size() >= 30 && d.starts_with("RIFF") && d.substr(8, 4) == "WEBP") {
-    const auto chunk = d.substr(12, 4);
-    if (chunk == "VP8 ") {
-      width = static_cast<int>(little_endian(d, 26, 2) & 0x3FFF);
-      height = static_cast<int>(little_endian(d, 28, 2) & 0x3FFF);
-    } else if (chunk == "VP8L") {
-      const unsigned bits = little_endian(d, 21, 4);  // 14 bits of width - 1, then 14 of height - 1
-      width = static_cast<int>(1 + (bits & 0x3FFF));
-      height = static_cast<int>(1 + (bits >> 14 & 0x3FFF));
-    } else if (chunk == "VP8X") {
-      width = static_cast<int>(1 + little_endian(d, 24, 3));
-      height = static_cast<int>(1 + little_endian(d, 27, 3));
-    }
-  } else if (d.starts_with("\xFF\xD8")) {
-    size_t at = 2;
-    while (at + 9 < d.size()) {
-      if (static_cast<unsigned char>(d[at]) != 0xFF) return false;
-      const unsigned char marker = static_cast<unsigned char>(d[at + 1]);
-      if (marker == 0xFF) { ++at; continue; }
-      const size_t length = big_endian(d, at + 2, 2);
-      const bool frame = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
-      if (frame) {
-        height = static_cast<int>(big_endian(d, at + 5, 2));
-        width = static_cast<int>(big_endian(d, at + 7, 2));
-        break;
-      }
-      at += 2 + length;
-    }
-  }
+  if (d.starts_with("\x89PNG") && d.size() >= 24)
+    set_size(big_endian(d, 16, 4), big_endian(d, 20, 4), width, height);
+  else if (d.starts_with("GIF8") && d.size() >= 10)
+    set_size(little_endian(d, 6, 2), little_endian(d, 8, 2), width, height);
+  else if (d.size() >= 30 && is_riff(d, "WEBP"))
+    webp_size(d, width, height);
+  else if (d.starts_with("\xFF\xD8"))
+    jpeg_size(d, width, height);
   return width > 0 && height > 0;
 }
 

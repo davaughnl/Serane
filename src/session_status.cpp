@@ -23,6 +23,27 @@ std::string without_heading(const std::string& reply) {
   const size_t text = reply.find_first_not_of("# \t\r\n");
   return text == std::string::npos ? "" : reply.substr(text);
 }
+
+ProgramStatus working(std::string message) {
+  ProgramStatus s{State::Working};
+  s.message = std::move(message);
+  return s;
+}
+
+// What to report when a turn stops.
+ProgramStatus ended(const std::string& stop, const std::string& reply) {
+  ProgramStatus s;
+  if (stop == "cancelled" || stop == "denied") {  // the user's own doing
+    s.state = State::Idle;
+  } else if (stop == "end_turn") {
+    s.state = State::Done;
+    s.message = without_heading(reply);
+  } else {
+    s.state = State::Error;
+    s.message = stop == "error" ? "Stopped by an error" : "Stopped: " + stop;
+  }
+  return s;
+}
 }  // namespace
 
 void SessionStatus::report(ProgramStatus status) {
@@ -42,17 +63,11 @@ void SessionStatus::turn_started() { report_and_save({State::Working}); }
 
 void SessionStatus::turn_ended(const std::string& stop, const std::string& reply) {
   if (std::exchange(tasks_, false)) host_->clear_status(kTasks);
-  ProgramStatus s;
-  if (stop == "end_turn") s.state = State::Done, s.message = without_heading(reply);
-  else if (stop == "cancelled" || stop == "denied") s.state = State::Idle;  // the user's own doing
-  else s.state = State::Error, s.message = stop == "error" ? "Stopped by an error" : "Stopped: " + stop;
-  report_and_save(std::move(s));
+  report_and_save(ended(stop, reply));
 }
 
 void SessionStatus::tool_started(const std::string& name, const json::Value& input) {
-  ProgramStatus s{State::Working};
-  s.message = describe(name, input);
-  report_and_save(std::move(s));
+  report_and_save(working(describe(name, input)));
 }
 
 void SessionStatus::task_started(const std::string& id, const std::string& title) {

@@ -14,6 +14,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
+#include <iterator>
 
 namespace fs = std::filesystem;
 
@@ -73,6 +75,59 @@ fs::path resolve(const ToolContext& ctx, const std::string& p) {
   return (fs::path(ctx.cwd.empty() ? fs::current_path().string() : ctx.cwd) / path).lexically_normal();
 }
 
+// Images and video are told apart from text by how the file starts.
+MediaKind sniff(const std::string& path) {
+  std::FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) return MediaKind::None;
+  char head[64];
+  const size_t got = std::fread(head, 1, sizeof head, f);
+  std::fclose(f);
+  return media_kind(std::string_view(head, got), path);
+}
+
+// Lines [offset, offset + limit) of a file, numbered, as far as they fit in one result.
+class Listing {
+ public:
+  Listing(long offset, long limit, ToolResult& result) : offset_(offset), limit_(limit), result_(result) {}
+
+  void add(std::string_view line) {
+    ++total_;
+    std::string& out = result_.text;
+    if (shown_ > 0 && out.size() + std::min(line.size(), kMaxLineLen) + 32 > kMaxReadChars) full_ = true;
+    if (total_ < offset_ || shown_ >= limit_ || full_) return;
+    char number[16];
+    std::snprintf(number, sizeof number, "%6ld\t", total_);
+    out += number;
+    out.append(line.substr(0, kMaxLineLen));
+    if (line.size() > kMaxLineLen) {
+      out += " [line truncated]";
+      if (!result_.cut_line) result_.cut_line = total_;
+    }
+    out.push_back('\n');
+    ++shown_;
+  }
+
+  // Says which lines these were, or that the file ends before the first one asked for.
+  ToolResult finish(const std::string& path) {
+    if (offset_ > total_)
+      return err("offset " + std::to_string(offset_) + " is past the end of " + path + " (" + std::to_string(total_) +
+                 (total_ == 1 ? " line)" : " lines)"));
+    result_.first_line = offset_;
+    result_.last_line = offset_ + shown_ - 1;
+    result_.total_lines = total_;
+    if (total_ >= offset_ + shown_)
+      result_.text += "[" + std::to_string(total_) + " lines total; showing " + std::to_string(offset_) + "-" +
+                      std::to_string(offset_ + shown_ - 1) + ". Use offset/limit to read more.]\n";
+    return std::move(result_);
+  }
+
+ private:
+  const long offset_, limit_;
+  ToolResult& result_;
+  long total_ = 0, shown_ = 0;
+  bool full_ = false;
+};
+
 ToolResult read_file(const Value& in, const ToolContext& ctx) {
   ToolResult e;
   std::string path;
@@ -83,64 +138,30 @@ ToolResult read_file(const Value& in, const ToolContext& ctx) {
   if (limit < 1) limit = kDefaultReadLines;
 
   const std::string resolved = resolve(ctx, path);
-  if (std::FILE* f = std::fopen(resolved.c_str(), "rb")) {
-    char head[64];
-    const size_t got = std::fread(head, 1, sizeof head, f);
-    std::fclose(f);
-    if (const MediaKind kind = media_kind(std::string_view(head, got), resolved); kind != MediaKind::None)
-      return read_media(kind, resolved, path, in, ctx);
-  }
+  if (const MediaKind kind = sniff(resolved); kind != MediaKind::None)
+    return read_media(kind, resolved, path, in, ctx);
   std::string data, error;
   if (!read_all(resolved, data, error)) return err(error);
   if (std::string_view(data).substr(0, 8192).find('\0') != std::string_view::npos)
     return err("binary file, not shown: " + path);
   if (data.empty()) return {"(empty file)", false};
 
-  if (in["outline"].as_bool() || in.find("symbol")) {
+  const bool outline = in["outline"].as_bool();
+  if (outline || in.find("symbol")) {
     if (in.find("symbol") && !in.find("limit")) limit = 150;
     auto selection = select_symbol(in, data, offset, limit);
-    if (selection.is_error || in["outline"].as_bool()) return selection;
+    if (selection.is_error || outline) return selection;
   }
-  ToolResult res;
-  res.file_digest = sha256(data);
-  std::string& out = res.text;
-  long lineno = 0, shown = 0;
-  bool full = false;
-  size_t pos = 0;
-  char num[16];
-  while (pos <= data.size()) {
-    size_t nl = data.find('\n', pos);
-    size_t end = nl == std::string::npos ? data.size() : nl;
-    if (nl == std::string::npos && pos == data.size()) break;  // trailing newline
-    ++lineno;
-    std::string_view line(data.data() + pos, end - pos);
-    if (shown > 0 && out.size() + std::min(line.size(), kMaxLineLen) + 32 > kMaxReadChars) full = true;
-    if (lineno >= offset && shown < limit && !full) {
-      std::snprintf(num, sizeof num, "%6ld\t", lineno);
-      out += num;
-      if (line.size() > kMaxLineLen) {
-        out.append(line.substr(0, kMaxLineLen));
-        out += " [line truncated]";
-        if (!res.cut_line) res.cut_line = lineno;
-      } else {
-        out.append(line);
-      }
-      out.push_back('\n');
-      ++shown;
-    }
-    if (nl == std::string::npos) break;
-    pos = nl + 1;
+  ToolResult result;
+  result.file_digest = sha256(data);
+  Listing listing(offset, limit, result);
+  // A newline at the very end doesn't start another line.
+  for (std::string_view rest = data; !rest.empty();) {
+    const size_t nl = rest.find('\n');
+    listing.add(rest.substr(0, nl));
+    rest.remove_prefix(nl == rest.npos ? rest.size() : nl + 1);
   }
-  if (offset > lineno)
-    return err("offset " + std::to_string(offset) + " is past the end of " + path + " (" + std::to_string(lineno) +
-               (lineno == 1 ? " line)" : " lines)"));
-  res.first_line = offset;
-  res.last_line = offset + shown - 1;
-  res.total_lines = lineno;
-  if (lineno >= offset + shown)
-    out += "[" + std::to_string(lineno) + " lines total; showing " + std::to_string(offset) + "-" +
-           std::to_string(offset + shown - 1) + ". Use offset/limit to read more.]\n";
-  return res;
+  return listing.finish(path);
 }
 
 ToolResult write_file(const Value& in, const ToolContext& ctx) {
@@ -200,70 +221,96 @@ bool uses_crlf(const std::string& data, const Span& s) {
   return nl != std::string::npos && nl > 0 && data[nl - 1] == '\r';
 }
 
+std::string to_crlf(const std::string& lf) {
+  std::string out;
+  for (char c : lf) {
+    if (c == '\n') out.push_back('\r');
+    out.push_back(c);
+  }
+  return out;
+}
+
+// Where an edit's old text is in a file, and how the line endings of the two relate.
+struct Target {
+  std::vector<Span> spans;
+  bool fold = false;      // \n and \r\n were matched as the same
+  bool old_crlf = false;  // old_string itself had \r\n
+};
+
+// \n and \r\n match each other: models usually write \n whatever the file uses.
+Target locate(const std::string& data, std::string& old_s, std::string& new_s) {
+  Target target;
+  target.old_crlf = old_s.find("\r\n") != std::string::npos;
+  target.fold = target.old_crlf || data.find("\r\n") != std::string::npos;
+  if (!target.fold) {
+    target.spans = find_spans(data, old_s);
+    return target;
+  }
+  const std::string folded = fold_crlf(data);
+  target.spans = find_spans(folded, fold_crlf(old_s));
+  if (target.spans.empty() && old_s.back() == '\r') {
+    // Copied up to the \r of a \r\n: use the whole line ending in both strings.
+    old_s.back() = '\n';
+    if (!new_s.empty() && new_s.back() == '\r') new_s.pop_back();
+    new_s.push_back('\n');
+    target.spans = find_spans(folded, fold_crlf(old_s));
+  }
+  unfold_spans(data, target.spans);
+  return target;
+}
+
+// The line numbers of the first dozen places, as "3, 9, …".
+std::string line_list(const std::string& data, const std::vector<Span>& spans) {
+  constexpr size_t kShown = 12;
+  size_t line = 1, pos = 0;
+  std::string out;
+  for (size_t i = 0; i < std::min(spans.size(), kShown); ++i) {
+    line += std::count(data.begin() + static_cast<long>(pos), data.begin() + static_cast<long>(spans[i].begin), '\n');
+    pos = spans[i].begin;
+    out += (i ? ", " : "") + std::to_string(line);
+  }
+  if (spans.size() > kShown) out += ", …";
+  return out;
+}
+
+std::string replace_spans(const std::string& data, const Target& target, const std::string& new_s) {
+  const std::string new_lf = fold_crlf(new_s), new_crlf = to_crlf(new_lf);
+  std::string out;
+  size_t last = 0;
+  for (const Span& s : target.spans) {
+    out.append(data, last, s.begin - last);
+    // In \n text, a new \r\n is deliberate unless old_string had \r\n too.
+    out += target.fold && uses_crlf(data, s) ? new_crlf : target.old_crlf ? new_lf : new_s;
+    last = s.end;
+  }
+  out.append(data, last, std::string::npos);
+  return out;
+}
+
 ToolResult edit_file(const Value& in, const ToolContext& ctx) {
   ToolResult e;
   std::string path, old_s, new_s;
   if (!get_str(in, "path", path, e) || !get_str(in, "old_string", old_s, e) ||
       !get_str(in, "new_string", new_s, e))
     return e;
-  bool all = in["replace_all"].as_bool(false);
+  const bool all = in["replace_all"].as_bool(false);
   if (old_s.empty()) return err("old_string is empty; use write_file to create a file");
   if (old_s == new_s) return err("old_string and new_string are identical");
 
-  fs::path p = resolve(ctx, path);
+  const fs::path p = resolve(ctx, path);
   std::string data, error;
   if (!read_all(p, data, error)) return err(error);
 
-  // \n and \r\n match each other: models usually write \n whatever the file uses.
-  const bool old_crlf = old_s.find("\r\n") != std::string::npos;
-  const bool fold = old_crlf || data.find("\r\n") != std::string::npos;
-  std::vector<Span> spans;
-  if (!fold) {
-    spans = find_spans(data, old_s);
-  } else {
-    const std::string folded = fold_crlf(data);
-    spans = find_spans(folded, fold_crlf(old_s));
-    if (spans.empty() && old_s.back() == '\r') {
-      // Copied up to the \r of a \r\n: use the whole line ending in both strings.
-      old_s.back() = '\n';
-      if (!new_s.empty() && new_s.back() == '\r') new_s.pop_back();
-      new_s.push_back('\n');
-      spans = find_spans(folded, fold_crlf(old_s));
-    }
-    unfold_spans(data, spans);
-  }
-  const size_t count = spans.size();
+  const Target target = locate(data, old_s, new_s);
+  const size_t count = target.spans.size();
   if (count == 0)
     return err("old_string not found in " + path +
                ". It must match exactly, including whitespace." + edit_hint(data, old_s));
-  if (count > 1 && !all) {
-    size_t line = 1, pos = 0;
-    std::string locations;
-    for (size_t i = 0; i < std::min<size_t>(count, 12); ++i) {
-      while (pos < spans[i].begin)
-        if (data[pos++] == '\n') ++line;
-      locations += (i ? ", " : "") + std::to_string(line);
-    }
-    if (count > 12) locations += ", …";
-    return err("old_string appears " + std::to_string(count) + " times in " + path + " at lines " + locations +
-               ". Add surrounding context to make it unique, or set replace_all.");
-  }
+  if (count > 1 && !all)
+    return err("old_string appears " + std::to_string(count) + " times in " + path + " at lines " +
+               line_list(data, target.spans) + ". Add surrounding context to make it unique, or set replace_all.");
 
-  const std::string new_lf = fold_crlf(new_s);
-  std::string new_crlf;
-  for (char c : new_lf) {
-    if (c == '\n') new_crlf.push_back('\r');
-    new_crlf.push_back(c);
-  }
-  std::string out;
-  size_t last = 0;
-  for (const Span& s : spans) {
-    out.append(data, last, s.begin - last);
-    // In \n text, a new \r\n is deliberate unless old_string had \r\n too.
-    out += fold && uses_crlf(data, s) ? new_crlf : old_crlf ? new_lf : new_s;
-    last = s.end;
-  }
-  out.append(data, last, std::string::npos);
+  const std::string out = replace_spans(data, target, new_s);
   if (out == data)
     return err("no change: only the line endings differ, and edit_file keeps the file's. Use bash to convert them.");
   const auto original = sha256(data);
@@ -274,8 +321,8 @@ ToolResult edit_file(const Value& in, const ToolContext& ctx) {
     return "";
   };
   if (!write_all(p, out, error, guard)) return err(error);
-  const size_t at = count_lines(std::string_view(data).substr(0, spans[0].begin)) +
-                    (spans[0].begin == 0 || data[spans[0].begin - 1] == '\n');
+  const size_t begin = target.spans[0].begin;
+  const size_t at = count_lines(std::string_view(data).substr(0, begin)) + (begin == 0 || data[begin - 1] == '\n');
   const size_t made = all ? count : 1;
   ToolResult result{"Edited " + path + " (" + std::to_string(made) + " replacement" + (made == 1 ? " at" : "s, first at") +
                         " line " + std::to_string(at) + "; now " + lines_text(out) + ")",
@@ -486,53 +533,71 @@ std::string tool_path(const ToolContext& ctx, const std::string& name, const jso
   return p.empty() ? "" : resolve(ctx, p).string();
 }
 
+namespace {
+
+// " key value" for each of these the input has a string for.
+std::string with_fields(std::string s, const Value& in, std::initializer_list<const char*> keys) {
+  for (const char* key : keys)
+    if (!in[key].as_str().empty()) s += " " + in[key].as_str();
+  return s;
+}
+
+std::string process_summary(const Value& in) {
+  const std::string id = std::to_string(static_cast<long>(std::clamp(in["id"].as_num(), 0.0, 1e9)));
+  const std::string& text = in["input"].as_str();
+  if (in["stop"].as_bool()) return id + ": stop";
+  return text.empty() ? id : id + ": type " + visible(first_line(text));
+}
+
+std::string read_summary(const Value& in) {
+  std::string s = in["path"].as_str();
+  if (in["outline"].as_bool()) s += " (outline)";
+  if (in.find("symbol")) s += " " + in["symbol"].as_str();
+  if (in.find("offset") || in.find("limit"))
+    s += " (" + std::to_string(static_cast<long>(in["offset"].as_num(1))) + "+" +
+         std::to_string(static_cast<long>(in["limit"].as_num(kDefaultReadLines))) + ")";
+  return s;
+}
+
+std::string patch_summary(const Value& in) {
+  const auto paths = patch_paths(in);
+  if (paths.empty()) return "(patch that doesn't parse)";
+  std::string s;
+  for (size_t i = 0; i < paths.size() && i < 4; ++i) s += (i ? ", " : "") + paths[i];
+  if (paths.size() > 4) s += ", +" + std::to_string(paths.size() - 4) + " more";
+  return first_line(s, 200);
+}
+
+std::string screen_summary(const Value& in) {
+  std::string s = in["action"].as_str();
+  for (const char* key : {"app", "origin", "url", "tab", "ref", "key"})
+    if (const auto* v = in.find(key)) s += " " + std::string(key) + "=" + v->dump();
+  return first_line(s, 240);
+}
+
+std::string task_summary(const Value& in) {
+  std::string s = in["title"].as_str();
+  for (const Value& t : in["tasks"].items())
+    s += (s.empty() ? "" : " · ") + t["id"].as_str() + " (" + t["role"].as_str() + ")";
+  return first_line(visible(s), 160);
+}
+
+}  // namespace
+
 std::string tool_summary(const std::string& name, const json::Value& in) {
-  if (name == "browser" || name == "computer") {
-    std::string display = in["action"].as_str();
-    for (const char* key : {"app", "origin", "url", "tab", "ref", "key"})
-      if (const auto* v = in.find(key)) display += " " + std::string(key) + "=" + v->dump();
-    return first_line(display, 240);
-  }
-  if (name == "tools") return first_line(in["action"].as_str() + " " + in["tool"].as_str(), 160);
-  if (name == "search") return first_line(in["mode"].as_str() + " " + in["query"].as_str() + " " + in["glob"].as_str(), 160);
+  auto field = [&](const char* key) -> const std::string& { return in[key].as_str(); };
+  if (name == "browser" || name == "computer") return screen_summary(in);
+  if (name == "tools") return first_line(field("action") + " " + field("tool"), 160);
+  if (name == "search") return first_line(field("mode") + " " + field("query") + " " + field("glob"), 160);
   if (is_web_tool(name)) return first_line(visible(web_summary(name, in)), 160);
-  if (name == "bash") return first_line(in["command"].as_str(), 160);
-  if (name == "process") {
-    const std::string& text = in["input"].as_str();
-    return std::to_string(static_cast<long>(std::clamp(in["id"].as_num(), 0.0, 1e9))) +
-           (in["stop"].as_bool() ? ": stop" : text.empty() ? "" : ": type " + visible(first_line(text)));
-  }
-  if (name == "read_file") {
-    std::string s = in["path"].as_str();
-    if (in["outline"].as_bool()) s += " (outline)";
-    if (in.find("symbol")) s += " " + in["symbol"].as_str();
-    if (in.find("offset") || in.find("limit"))
-      s += " (" + std::to_string(static_cast<long>(in["offset"].as_num(1))) + "+" +
-           std::to_string(static_cast<long>(in["limit"].as_num(kDefaultReadLines))) + ")";
-    return s;
-  }
-  if (name == "write_file")
-    return in["path"].as_str() + " (" + std::to_string(in["content"].as_str().size()) + " bytes)";
-  if (name == "edit_file") return in["path"].as_str();
-  if (name == "apply_patch") {
-    const auto paths = patch_paths(in);
-    if (paths.empty()) return "(patch that doesn't parse)";
-    std::string s;
-    for (size_t i = 0; i < paths.size() && i < 4; ++i) s += (i ? ", " : "") + paths[i];
-    if (paths.size() > 4) s += ", +" + std::to_string(paths.size() - 4) + " more";
-    return first_line(s, 200);
-  }
-  if (name == "mcp") {
-    std::string s = in["action"].as_str();
-    for (const char* key : {"tool", "server", "query"})
-      if (!in[key].as_str().empty()) s += " " + in[key].as_str();
-    return first_line(s, 120);
-  }
-  if (name == "task") {
-    std::string s = in["title"].as_str();
-    for (const Value& t : in["tasks"].items()) s += (s.empty() ? "" : " · ") + t["id"].as_str() + " (" + t["role"].as_str() + ")";
-    return first_line(visible(s), 160);
-  }
+  if (name == "bash") return first_line(field("command"), 160);
+  if (name == "process") return process_summary(in);
+  if (name == "read_file") return read_summary(in);
+  if (name == "write_file") return field("path") + " (" + std::to_string(field("content").size()) + " bytes)";
+  if (name == "edit_file") return field("path");
+  if (name == "apply_patch") return patch_summary(in);
+  if (name == "mcp") return first_line(with_fields(field("action"), in, {"tool", "server", "query"}), 120);
+  if (name == "task") return task_summary(in);
   return first_line(in.dump(), 120);
 }
 
@@ -551,31 +616,55 @@ std::string clip_text(const std::string& s, size_t max) {
   return s.substr(0, max);
 }
 
+namespace {
+
+struct CodePoint {
+  unsigned value = 0;
+  size_t length = 0;  // in bytes; 0 when it isn't one of those looked at
+};
+
+// The character starting at s[i], if it is one that could be invisible: U+0080 to U+00BF, U+061C, or three bytes.
+CodePoint decode_suspect(std::string_view s, size_t i) {
+  auto at = [&](size_t k) { return i + k < s.size() ? static_cast<unsigned char>(s[i + k]) : 0u; };
+  auto continues = [&](size_t k) { return (at(k) & 0xC0) == 0x80; };
+  const unsigned c = at(0);
+  if (c == 0xC2 && continues(1)) return {at(1), 2};
+  if (c == 0xD8 && at(1) == 0x9C) return {0x61C, 2};
+  if ((c & 0xF0) == 0xE0 && continues(1) && continues(2))
+    return {(c & 0x0Fu) << 12 | (at(1) & 0x3Fu) << 6 | (at(2) & 0x3Fu), 3};
+  return {};
+}
+
+// Controls, and characters that show nothing or reorder what surrounds them.
+bool hidden(unsigned cp) {
+  struct Range {
+    unsigned first, last;
+  };
+  constexpr Range kHidden[] = {{0x80, 0x9F},     {0xAD, 0xAD},     {0x61C, 0x61C},   {0x200B, 0x200B},
+                               {0x200E, 0x200F}, {0x2028, 0x202E}, {0x2060, 0x206F}, {0xFEFF, 0xFEFF}};
+  return std::any_of(std::begin(kHidden), std::end(kHidden),
+                     [cp](const Range& r) { return cp >= r.first && cp <= r.last; });
+}
+
+void append_escape(std::string& out, const char* format, unsigned value) {
+  char escape[16];
+  std::snprintf(escape, sizeof escape, format, value);
+  out += escape;
+}
+
+}  // namespace
+
 std::string visible(std::string_view s) {
   std::string out;
   out.reserve(s.size());
-  char buf[16];
   for (size_t i = 0; i < s.size(); ++i) {
     const unsigned char c = static_cast<unsigned char>(s[i]);
-    auto at = [&](size_t k) { return i + k < s.size() ? static_cast<unsigned char>(s[i + k]) : 0u; };
-    if ((c < 0x20 && c != '\n' && c != '\t' && !(c == '\r' && at(1) == '\n')) || c == 0x7f) {
-      std::snprintf(buf, sizeof buf, "\\x%02x", c);
-      out += buf;
-      continue;
-    }
-    unsigned cp = 0;
-    size_t len = 0;
-    if (c == 0xC2 && (at(1) & 0xC0) == 0x80) cp = at(1), len = 2;
-    else if (c == 0xD8 && at(1) == 0x9C) cp = 0x61C, len = 2;
-    else if ((c & 0xF0) == 0xE0 && (at(1) & 0xC0) == 0x80 && (at(2) & 0xC0) == 0x80)
-      cp = (c & 0x0Fu) << 12 | (at(1) & 0x3Fu) << 6 | (at(2) & 0x3Fu), len = 3;
-    const bool hidden = (cp >= 0x80 && cp < 0xA0) || cp == 0xAD || cp == 0x61C ||
-                        cp == 0x200B || cp == 0x200E || cp == 0x200F || (cp >= 0x2028 && cp <= 0x202E) ||
-                        (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF;
-    if (hidden) {
-      std::snprintf(buf, sizeof buf, "\\u%04x", cp);
-      out += buf;
-      i += len - 1;
+    const bool line_end = c == '\n' || c == '\t' || (c == '\r' && i + 1 < s.size() && s[i + 1] == '\n');
+    if ((c < 0x20 && !line_end) || c == 0x7f) {
+      append_escape(out, "\\x%02x", c);
+    } else if (const CodePoint cp = decode_suspect(s, i); cp.length && hidden(cp.value)) {
+      append_escape(out, "\\u%04x", cp.value);
+      i += cp.length - 1;
     } else {
       out.push_back(s[i]);
     }

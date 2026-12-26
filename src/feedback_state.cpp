@@ -39,16 +39,52 @@ std::string snapshot_revision(const Snapshot& snapshot) {
   return hex_encode(digest.finish());
 }
 
+namespace {
+
+// An inconclusive rerun doesn't resolve an earlier failure.
+void carry_failure(const FeedbackEvidence& old, FeedbackEvidence& now) {
+  if (!failed(old) || failed(now) || now.status == CheckStatus::Passed) return;
+  now.last_failure = old.last_failure.empty() ? old.note : old.last_failure;
+  now.note += "\nPrevious unresolved finding: " + now.last_failure;
+  now.status = CheckStatus::Failed;
+  now.stale = true;
+}
+
+// What goes first when there are too many: the oldest of those that didn't fail.
+bool dropped_before(const FeedbackEvidence& a, const FeedbackEvidence& b) {
+  if (failed(a) != failed(b)) return !failed(a);
+  return a.sequence < b.sequence;
+}
+
+// What a summary shows first: failures, then the latest.
+bool shown_before(const FeedbackEvidence* a, const FeedbackEvidence* b) {
+  if (failed(*a) != failed(*b)) return failed(*a);
+  return a->sequence > b->sequence;
+}
+
+bool depends_on_workspace(const FeedbackEvidence& e) { return e.path.empty() || !e.revision.empty(); }
+
+// Marks a result stale if what it was about has changed since. `revision` is the workspace's, or "".
+void expire(FeedbackEvidence& e, const std::string& revision) {
+  const bool moved_on = revision.empty() || e.revision != revision;
+  if (e.path.empty())
+    e.stale = e.stale || moved_on;
+  else
+    e.stale = e.stale || stamp_of(e.path) != e.version || (!e.revision.empty() && moved_on);
+}
+
+std::string summary_line(const FeedbackEvidence& e, const std::string& cwd) {
+  const std::string label = e.path.empty() ? e.key.substr(std::min<size_t>(8, e.key.size()))
+                                           : std::filesystem::path(e.path).lexically_relative(cwd).string();
+  return "\n- " + visible(clip_text(label, 220)) + ": " + check_status_name(e.status) + (e.stale ? " (stale)" : "") +
+         "; " + clip_text(e.note, 700);
+}
+
+}  // namespace
+
 void FeedbackState::record(FeedbackEvidence evidence) {
   if (evidence.key.empty() || evidence.key.size() > 8192) return;
-  // An inconclusive rerun doesn't resolve an earlier failure.
-  if (const auto old = entries_.find(evidence.key);
-      old != entries_.end() && failed(old->second) && evidence.status != CheckStatus::Passed && !failed(evidence)) {
-    evidence.last_failure = old->second.last_failure.empty() ? old->second.note : old->second.last_failure;
-    evidence.note += "\nPrevious unresolved finding: " + evidence.last_failure;
-    evidence.status = CheckStatus::Failed;
-    evidence.stale = true;
-  }
+  if (const auto old = entries_.find(evidence.key); old != entries_.end()) carry_failure(old->second, evidence);
   if (failed(evidence) && evidence.last_failure.empty()) evidence.last_failure = evidence.note;
   evidence.last_failure = clip_text(evidence.last_failure, 1200);
   evidence.note = clip_text(evidence.note, kMaxNote);
@@ -56,10 +92,8 @@ void FeedbackState::record(FeedbackEvidence evidence) {
   const std::string key = evidence.key;
   entries_.insert_or_assign(key, std::move(evidence));
   if (entries_.size() <= kMaxEntries) return;
-  entries_.erase(std::min_element(entries_.begin(), entries_.end(), [](const auto& a, const auto& b) {
-    if (failed(a.second) != failed(b.second)) return !failed(a.second);
-    return a.second.sequence < b.second.sequence;
-  }));
+  entries_.erase(std::min_element(entries_.begin(), entries_.end(),
+                                  [](const auto& a, const auto& b) { return dropped_before(a.second, b.second); }));
 }
 
 void FeedbackState::invalidate(const std::string& path) {
@@ -70,30 +104,20 @@ void FeedbackState::invalidate(const std::string& path) {
 std::string FeedbackState::summary(const std::string& cwd) {
   if (entries_.empty()) return "";
   // Listing the workspace is only worth it while a result that depends on it still counts as fresh.
-  std::string revision;
-  if (std::any_of(entries_.begin(), entries_.end(), [](const auto& e) {
-        return (e.second.path.empty() || !e.second.revision.empty()) && !e.second.stale;
-      }))
-    revision = snapshot_revision(take_snapshot(cwd));
+  const bool needed = std::ranges::any_of(
+      entries_, [](const auto& e) { return depends_on_workspace(e.second) && !e.second.stale; });
+  const std::string revision = needed ? snapshot_revision(take_snapshot(cwd)) : "";
   std::vector<const FeedbackEvidence*> ordered;
   for (auto& [key, entry] : entries_) {
-    const bool moved_on = revision.empty() || entry.revision != revision;
-    if (entry.path.empty()) entry.stale = entry.stale || moved_on;
-    else entry.stale = entry.stale || stamp_of(entry.path) != entry.version || (!entry.revision.empty() && moved_on);
+    expire(entry, revision);
     ordered.push_back(&entry);
   }
-  std::sort(ordered.begin(), ordered.end(), [](const auto* a, const auto* b) {
-    return failed(*a) != failed(*b) ? failed(*a) : a->sequence > b->sequence;
-  });
+  std::sort(ordered.begin(), ordered.end(), shown_before);
   std::string note =
       "[serane feedback state] Latest recorded checks. Stale results require another check; syntax checks cover only parsing.";
   size_t shown = 0;
   for (const auto* entry : ordered) {
-    const std::string label = entry->path.empty()
-                                  ? entry->key.substr(std::min<size_t>(8, entry->key.size()))
-                                  : std::filesystem::path(entry->path).lexically_relative(cwd).string();
-    const std::string line = "\n- " + visible(clip_text(label, 220)) + ": " + check_status_name(entry->status) +
-                             (entry->stale ? " (stale)" : "") + "; " + clip_text(entry->note, 700);
+    const std::string line = summary_line(*entry, cwd);
     if (note.size() + line.size() + 80 > kSummaryBytes) break;
     note += line;
     ++shown;

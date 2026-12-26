@@ -66,32 +66,45 @@ std::string_view freeform_parameter(std::string_view tool) {
   return "";
 }
 
+namespace {
+
+// Independent calls in one response save a round trip each; ChatGPT's backend wants it asked for. Lite
+// requests take one call per response, as Codex asks for them.
+void ask_parallel_calls(const ResponsesRequest& req, bool has_tools, Object& body) {
+  if (!has_tools || req.summarize) return;
+  for (const auto& kv : req.extra)
+    if (kv.first == "parallel_tool_calls") return;  // the user's setting wins
+  body.emplace_back("parallel_tool_calls", !req.lite);
+}
+
+Object reasoning_options(const ResponsesRequest& req) {
+  Object out;
+  if (req.effort != "default") {
+    const bool renamed = req.effort == "max" && req.model.find("grok") != std::string::npos;
+    out.emplace_back("effort", renamed ? std::string("xhigh") : req.effort);
+  }
+  // Otherwise the reasoning from before the last user message is dropped, and the model works it out again.
+  if (req.lite) out.emplace_back("context", "all_turns");
+  if (req.summaries) out.emplace_back("summary", "auto");
+  return out;
+}
+
+}  // namespace
+
 Value responses_body(const ResponsesRequest& req, const std::string& instructions, const Value& tools) {
   Object body{{"model", req.model},
               {"stream", true},
               {"store", false},
               {"include", Value(Array{Value("reasoning.encrypted_content")})}};
-  if (!instructions_in_input(req.model)) body.emplace_back("instructions", instructions);
-  if (!req.lite) body.emplace_back("tools", Value(tool_defs(req, tools)));
-  if (req.summarize) body.emplace_back("tool_choice", "none");
-  const bool extra_sets = std::any_of(req.extra.begin(), req.extra.end(), [](const auto& kv) { return kv.first == "parallel_tool_calls"; });
-  if (!tools.items().empty() && !req.summarize && !extra_sets) {
-    // Independent calls in one response save a round trip each; ChatGPT's backend wants it asked for. Lite
-    // requests take one call per response, as Codex asks for them.
-    body.emplace_back("parallel_tool_calls", !req.lite);
-  }
-  if (!req.cache_key.empty()) body.emplace_back("prompt_cache_key", req.cache_key);
-  for (const auto& [k, v] : req.extra) body.emplace_back(k, v);
-  Object reasoning;
-  if (req.effort != "default") {
-    const bool grok = req.model.find("grok") != std::string::npos;
-    reasoning.emplace_back("effort", grok && req.effort == "max" ? std::string("xhigh") : req.effort);
-  }
-  // Otherwise the reasoning from before the last user message is dropped, and the model works it out again.
-  if (req.lite) reasoning.emplace_back("context", "all_turns");
-  if (req.summaries) reasoning.emplace_back("summary", "auto");
-  if (!reasoning.empty()) body.emplace_back("reasoning", Value(std::move(reasoning)));
-  if (!req.verbosity.empty()) body.emplace_back("text", Value(Object{{"verbosity", req.verbosity}}));
+  const auto add = [&body](const char* key, Value value) { body.emplace_back(key, std::move(value)); };
+  if (!instructions_in_input(req.model)) add("instructions", instructions);
+  if (!req.lite) add("tools", Value(tool_defs(req, tools)));
+  if (req.summarize) add("tool_choice", "none");
+  ask_parallel_calls(req, !tools.items().empty(), body);
+  if (!req.cache_key.empty()) add("prompt_cache_key", req.cache_key);
+  body.insert(body.end(), req.extra.begin(), req.extra.end());
+  if (Object reasoning = reasoning_options(req); !reasoning.empty()) add("reasoning", Value(std::move(reasoning)));
+  if (!req.verbosity.empty()) add("text", Value(Object{{"verbosity", req.verbosity}}));
   return Value(std::move(body));
 }
 
@@ -112,70 +125,84 @@ Value developer_item(const std::string& text) {
   return Value(Object{{"type", "message"}, {"role", "developer"}, {"content", Value(Array{text_part(text)})}});
 }
 
+namespace {
+
+// A call of a freeform tool or its result, with the input under `key`.
+Value call_of(const Value& item, const char* type, const char* key, Value input) {
+  return Value(Object{{"type", type}, {"call_id", item["call_id"]}, {"name", item["name"]}, {key, std::move(input)}});
+}
+
+// The text of a tool result. Results can't reliably hold images, so those go to `images`, to follow in a message.
+std::string result_text(const Value& result, const std::string& id, Array& images) {
+  std::string text = result["content"].as_str();
+  for (const Value& c : result["content"].items()) {
+    if (!text.empty()) text += "\n";
+    if (c["type"].as_str() != "image") {
+      text += c["text"].as_str();
+      continue;
+    }
+    text += "[image: in the message after the results]";
+    images.push_back(text_part("Image returned by tool call " + id + ":"));
+    images.push_back(image_part(c));
+  }
+  if (result["is_error"].as_bool()) return "[failed]\n" + text;  // there is no error flag
+  return text;
+}
+
+}  // namespace
+
 // A call the history has in one form, written in the form this request offers its tool in. Converted items
 // lose their id, which belongs to the other form.
 Value InputWriter::call_item(const Value& item) {
-  const std::string& type = item["type"].as_str();
   const std::string free(freeform_parameter(item["name"].as_str()));
-  if (type == "custom_tool_call" && !custom_tools_ && !free.empty()) {
-    const std::string args = Value(Object{{free, item["input"]}}).dump();
-    return Value(Object{{"type", "function_call"}, {"call_id", item["call_id"]}, {"name", item["name"]}, {"arguments", args}});
+  if (free.empty()) return item;
+  const std::string& type = item["type"].as_str();
+  if (!custom_tools_) {
+    if (type != "custom_tool_call") return item;
+    return call_of(item, "function_call", "arguments", Value(Object{{free, item["input"]}}).dump());
   }
-  if (type == "function_call" && custom_tools_ && !free.empty()) {
-    Value args;
-    if (json::try_parse(item["arguments"].as_str(), args) && args[free].is_string())
-      return Value(Object{{"type", "custom_tool_call"}, {"call_id", item["call_id"]}, {"name", item["name"]}, {"input", args[free]}});
-  }
-  return item;
+  Value args;
+  if (type != "function_call" || !json::try_parse(item["arguments"].as_str(), args) || !args[free].is_string()) return item;
+  return call_of(item, "custom_tool_call", "input", args[free]);
 }
 
 void InputWriter::append(const Value& message, Array& out) {
-  const Value& content = message["content"];
-  if (message["role"].as_str() == "assistant") {
-    if (content.at(0)["type"].as_str() == "compaction") {
-      out.push_back(user_item({text_part(content.at(0)["content"].as_str())}));
-      return;
-    }
-    const bool same_model = message["model"].as_str() == model_;
-    for (const Value& item : message["items"].items()) {
-      if (item["type"].as_str() == "reasoning") {
-        // Without its encrypted content, a reasoning item only refers to something the API didn't store.
-        if (same_model && !item["encrypted_content"].as_str().empty()) out.push_back(item);
-        continue;
-      }
-      // An item's id ties it to the reasoning before it.
-      Value written = call_item(same_model ? item : without(item, "id"));
-      if (written["type"].as_str() == "custom_tool_call") custom_calls_.insert(written["call_id"].as_str());
-      out.push_back(std::move(written));
-    }
+  if (message["role"].as_str() == "assistant") append_reply(message, out);
+  else append_sent(message["content"], out);
+}
+
+void InputWriter::append_reply(const Value& message, Array& out) {
+  const Value& first = message["content"].at(0);
+  if (first["type"].as_str() == "compaction") {
+    out.push_back(user_item({text_part(first["content"].as_str())}));
     return;
   }
+  const bool same_model = message["model"].as_str() == model_;
+  for (const Value& item : message["items"].items()) {
+    if (item["type"].as_str() == "reasoning") {
+      // Without its encrypted content, a reasoning item only refers to something the API didn't store.
+      if (same_model && !item["encrypted_content"].as_str().empty()) out.push_back(item);
+      continue;
+    }
+    // An item's id ties it to the reasoning before it.
+    Value written = call_item(same_model ? item : without(item, "id"));
+    if (written["type"].as_str() == "custom_tool_call") custom_calls_.insert(written["call_id"].as_str());
+    out.push_back(std::move(written));
+  }
+}
 
-  // Results can't reliably hold images, so those follow in a message, along with any text.
+// What went to the model: results first, then any text and images in one message.
+void InputWriter::append_sent(const Value& content, Array& out) {
   Array parts;
   for (const Value& b : content.items()) {
     const std::string& type = b["type"].as_str();
-    if (type == "text") {
-      parts.push_back(text_part(b["text"].as_str()));
-    } else if (type == "image") {
-      parts.push_back(image_part(b));
-    } else if (type == "tool_result") {
-      const std::string& id = b["tool_use_id"].as_str();
-      std::string text = b["content"].as_str();
-      for (const Value& c : b["content"].items()) {
-        if (!text.empty()) text += "\n";
-        if (c["type"].as_str() == "image") {
-          text += "[image: in the message after the results]";
-          parts.push_back(text_part("Image returned by tool call " + id + ":"));
-          parts.push_back(image_part(c));
-        } else {
-          text += c["text"].as_str();
-        }
-      }
-      if (b["is_error"].as_bool()) text = "[failed]\n" + text;  // there is no error flag
-      const char* kind = custom_calls_.count(id) ? "custom_tool_call_output" : "function_call_output";
-      out.push_back(Value(Object{{"type", kind}, {"call_id", id}, {"output", text}}));
-    }
+    if (type == "text") parts.push_back(text_part(b["text"].as_str()));
+    if (type == "image") parts.push_back(image_part(b));
+    if (type != "tool_result") continue;
+    const std::string& id = b["tool_use_id"].as_str();
+    const char* kind = custom_calls_.count(id) ? "custom_tool_call_output" : "function_call_output";
+    const std::string text = result_text(b, id, parts);
+    out.push_back(Value(Object{{"type", kind}, {"call_id", id}, {"output", text}}));
   }
   if (!parts.empty()) out.push_back(user_item(std::move(parts)));
 }

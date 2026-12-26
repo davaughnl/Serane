@@ -24,15 +24,35 @@ Value image_part(const Value& block, bool supported) {
 }
 
 Value user_content(Array parts) {
-  bool images = false;
+  const bool text_only = std::all_of(parts.begin(), parts.end(), [](const Value& p) { return p["type"].as_str() == "text"; });
+  if (!text_only) return Value(std::move(parts));
   std::string text;
   for (const auto& p : parts) {
-    images = images || p["type"].as_str() != "text";
     if (!text.empty()) text += "\n\n";  // serane's notes and instructions are separate blocks before the user's text
     text += p["text"].as_str();
   }
-  return images ? Value(std::move(parts)) : Value(text);
+  return Value(text);
 }
+
+// What an assistant message's blocks come to in this API: its text, its reasoning and its calls.
+struct Reply {
+  std::string text, reasoning;
+  Array calls;
+
+  explicit Reply(const Value& content) {
+    for (const Value& block : content.items()) {
+      const std::string& type = block["type"].as_str();
+      if (type == "text") text += block["text"].as_str();
+      else if (type == "thinking") reasoning += block["thinking"].as_str();
+      else if (type == "tool_use") add_call(block);
+    }
+  }
+
+  void add_call(const Value& block) {
+    Object function{{"name", block["name"]}, {"arguments", block["input"].dump()}};
+    calls.emplace_back(Object{{"id", block["id"]}, {"type", "function"}, {"function", Value(std::move(function))}});
+  }
+};
 
 void append_assistant(const Value& message, const CompletionsRequest& req, Array& out) {
   const Value& content = message["content"];
@@ -40,39 +60,31 @@ void append_assistant(const Value& message, const CompletionsRequest& req, Array
     out.emplace_back(Object{{"role", "user"}, {"content", content.at(0)["content"]}});
     return;
   }
-  std::string text, reasoning;
-  Array calls;
-  for (const Value& block : content.items()) {
-    const std::string& type = block["type"].as_str();
-    if (type == "text") text += block["text"].as_str();
-    else if (type == "thinking") reasoning += block["thinking"].as_str();
-    else if (type == "tool_use")
-      calls.emplace_back(Object{{"id", block["id"]}, {"type", "function"},
-          {"function", Value(Object{{"name", block["name"]}, {"arguments", block["input"].dump()}})}});
-  }
-  if (text.empty() && calls.empty()) return;
-  Value converted(Object{{"role", "assistant"}, {"content", text.empty() ? Value() : Value(text)}});
-  if (!calls.empty()) converted.set("tool_calls", Value(std::move(calls)));
-  if (req.compat.reasoning_replay && message["model"].as_str() == req.model && !reasoning.empty())
-    converted.set("reasoning_content", reasoning);
+  Reply reply(content);
+  if (reply.text.empty() && reply.calls.empty()) return;
+  Value converted(Object{{"role", "assistant"}, {"content", reply.text.empty() ? Value() : Value(reply.text)}});
+  if (!reply.calls.empty()) converted.set("tool_calls", Value(std::move(reply.calls)));
+  const bool replay = req.compat.reasoning_replay && message["model"].as_str() == req.model;
+  if (replay && !reply.reasoning.empty()) converted.set("reasoning_content", reply.reasoning);
   out.push_back(std::move(converted));
 }
 
-// The result becomes a "tool" message. Its images can only go in a user message, so they are added to `parts`.
+// A part of a tool result as text. An image is added to `parts`, since it can only go in a user message.
+std::string result_part(const Value& part, const std::string& id, const CompletionsRequest& req, Array& parts) {
+  if (part["type"].as_str() != "image") return part["text"].as_str();
+  if (!req.images) return "[Image omitted: this model accepts text only. Use a text observation instead.]";
+  parts.push_back(text_part("Image returned by tool call " + id + ":"));
+  parts.push_back(image_part(part, req.images));
+  return "[image: in the message after the results]";
+}
+
+// The result becomes a "tool" message.
 Value tool_message(const Value& block, const CompletionsRequest& req, Array& parts) {
   const std::string& id = block["tool_use_id"].as_str();
   std::string text = block["content"].as_str();
   for (const Value& part : block["content"].items()) {
     if (!text.empty()) text += '\n';
-    if (part["type"].as_str() != "image") {
-      text += part["text"].as_str();
-    } else if (!req.images) {
-      text += "[Image omitted: this model accepts text only. Use a text observation instead.]";
-    } else {
-      text += "[image: in the message after the results]";
-      parts.push_back(text_part("Image returned by tool call " + id + ":"));
-      parts.push_back(image_part(part, req.images));
-    }
+    text += result_part(part, id, req, parts);
   }
   if (block["is_error"].as_bool()) text = "[failed]\n" + text;
   return Value(Object{{"role", "tool"}, {"tool_call_id", id}, {"content", text.empty() ? "(empty)" : text}});
@@ -91,11 +103,14 @@ void append_user(const Value& message, const CompletionsRequest& req, Array& out
   if (!parts.empty()) out.emplace_back(Object{{"role", "user"}, {"content", user_content(std::move(parts))}});
 }
 
+Value function_definition(const Value& tool) {
+  Object function{{"name", tool["name"]}, {"description", tool["description"]}, {"parameters", tool["input_schema"]}};
+  return Value(Object{{"type", "function"}, {"function", Value(std::move(function))}});
+}
+
 Array function_definitions(const Value& tools) {
   Array out;
-  for (const Value& t : tools.items())
-    out.emplace_back(Object{{"type", "function"},
-        {"function", Value(Object{{"name", t["name"]}, {"description", t["description"]}, {"parameters", t["input_schema"]}})}});
+  for (const Value& t : tools.items()) out.push_back(function_definition(t));
   return out;
 }
 

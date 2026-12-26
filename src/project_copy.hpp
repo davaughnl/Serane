@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,15 @@ class ProjectCopy {
     uintmax_t size = 0;  // and as it was right after copying, to see cheaply what changed
     std::filesystem::file_time_type time;
   };
+  // The steps of create().
+  bool find_repository(const std::string& cwd, const std::atomic<bool>& cancel, std::string& here, std::string& error);
+  bool make_temp(std::string& error);
+  bool clone(const std::atomic<bool>& cancel, std::string& error);
+  bool copy_files(const std::set<std::string>& files, const std::atomic<bool>& cancel, std::string& error);
+
+  // A quick look, by size and time, at whether a file differs from its copy.
+  bool looks_changed(const std::string& rel) const;
+  Change describe_change(const std::string& rel) const;
   // Whether `now` holds what was copied for `rel`; for a file that wasn't there, that it still isn't.
   bool same_as_copied(const std::string& rel, const std::filesystem::path& now) const;
 

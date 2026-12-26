@@ -26,6 +26,13 @@ class FileIndex {
   Files files(const std::function<void()>& ready);
 
  private:
+  // These two are called with mu_ held.
+  bool stale() const;
+  void relist(const std::function<void()>& ready);
+  // These two are called on the listing thread.
+  Files list() const;
+  void publish(Files files);
+
   std::string cwd_;
   std::mutex mu_;
   Files files_;

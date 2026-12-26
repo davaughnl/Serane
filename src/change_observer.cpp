@@ -25,38 +25,42 @@ void ChangeObserver::open(bool background, const std::atomic<bool>* cancel) {
   open_ = true;
 }
 
+// Reports each problem once, until a call is tracked again.
+std::string ChangeObserver::note_problem(const std::string& problem) {
+  if (problem == reported_problem_) return "";
+  reported_problem_ = problem;
+  if (!problem.empty()) bus_->publish({EventKind::TrackingProblem, "", problem});
+  return problem;
+}
+
+void ChangeObserver::publish(const ChangeSet& changes) {
+  const auto announce = [this](EventKind kind, const std::vector<std::string>& paths) {
+    for (const auto& p : paths) bus_->publish({kind, (fs::path(cwd_) / p).lexically_normal().string()});
+  };
+  announce(EventKind::FileChanged, changes.modified);
+  announce(EventKind::FileChanged, changes.created);
+  announce(EventKind::FileDeleted, changes.deleted);
+}
+
 ChangeObserver::Observation ChangeObserver::close(const std::atomic<bool>* cancel) {
-  Observation out;
-  out.reused = reused_;
   Snapshot post;
   if (pre_.ok) post = current(cancel);
   std::string problem = pre_.ok ? post.problem : pre_.problem;
   if (problem.empty() && pre_.git != post.git) problem = "git's view of this folder changed while it ran";
-  if (problem.empty()) {
-    reported_problem_.clear();
-  } else if (problem != reported_problem_) {
-    out.problem = problem;
-    reported_problem_ = problem;
-    bus_->publish({EventKind::TrackingProblem, "", problem});
-  }
 
+  Observation out;
+  out.reused = reused_;
+  out.problem = note_problem(problem);
   if (problem.empty()) {
     out.changes = diff_snapshots(pre_, post);
-    auto& deleted = out.changes.deleted;
     // A path can also leave the list by becoming ignored; only report it if it is gone.
-    deleted.erase(std::remove_if(deleted.begin(), deleted.end(),
-                                 [&](const std::string& p) {
-                                   std::error_code ec;
-                                   return fs::symlink_status(fs::path(cwd_) / p, ec).type() != fs::file_type::not_found;
-                                 }),
-                  deleted.end());
-    auto publish = [&](EventKind kind, const std::vector<std::string>& paths) {
-      for (const auto& p : paths) bus_->publish({kind, (fs::path(cwd_) / p).lexically_normal().string()});
-    };
-    publish(EventKind::FileChanged, out.changes.modified);
-    publish(EventKind::FileChanged, out.changes.created);
-    publish(EventKind::FileDeleted, deleted);
+    std::erase_if(out.changes.deleted, [this](const std::string& p) {
+      std::error_code ec;
+      return fs::symlink_status(fs::path(cwd_) / p, ec).type() != fs::file_type::not_found;
+    });
+    publish(out.changes);
   }
+  // The end of this call is what the next one, or a later poll, is compared with.
   background_ = post;
   reusable_ = post.ok;
   if (reusable_) pre_ = std::move(post);
