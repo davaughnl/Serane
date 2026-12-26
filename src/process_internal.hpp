@@ -87,13 +87,49 @@ bool get_flag(const Value& in, const char* key, bool& out, ToolResult& e);
 int get_id(const Value& in);
 std::string short_command(const std::string& cmd);
 
-// Output since the last report: its start and end, and the lines of the dropped middle that mention errors or warnings.
+// Lines from dropped output which mention errors or warnings. Repeats are kept once; past the limits they are only counted.
+struct Notable {
+  std::string text;            // each line ends in \n
+  size_t lines = 0, more = 0;  // kept, and left out for want of room
+
+  void collect(std::string_view gone) {
+    while (!gone.empty()) {
+      const size_t end = std::min(gone.find('\n'), gone.size());
+      const std::string_view line = gone.substr(0, end);
+      gone.remove_prefix(std::min(end + 1, gone.size()));
+      if (notable_line(line)) add(line);
+    }
+  }
+  void add(std::string_view line) {
+    // Clipped, without splitting a character.
+    std::string kept(line.substr(0, kMaxNotableLine));
+    kept.resize(kept.size() - unfinished_utf8(kept));
+    if (kept.size() < line.size()) kept += "…";
+    kept += '\n';
+    if (text.find(kept) != std::string::npos) return;
+    if (lines >= kMaxNotableLines || text.size() + kept.size() > kMaxNotable) {
+      ++more;
+      return;
+    }
+    text += kept;
+    ++lines;
+  }
+  // What goes before the end of the output to show them, or "".
+  std::string section() const {
+    if (text.empty()) return "";
+    const std::string left_out = more ? ", with " + std::to_string(more) + " more left out" : "";
+    return "... [lines from them that mention errors or warnings" + left_out + ":] ...\n" + text +
+           "... [the end of the output:] ...\n";
+  }
+};
+
+// Output since the last report: its start and end, and the notable lines of the dropped middle.
 struct Window {
   std::string head, tail;
   size_t dropped = 0;
-  std::string notable;  // each line ends in \n
-  size_t notable_lines = 0, notable_more = 0;
+  Notable notable;
 
+  size_t size() const { return head.size() + tail.size(); }
   // The head fills first; once anything is in the tail, everything goes there.
   void add(std::string_view s) {
     const size_t room = tail.empty() && head.size() < kHalfResult ? kHalfResult - head.size() : 0;
@@ -102,58 +138,21 @@ struct Window {
     tail.append(s.substr(n));
     if (tail.size() > 4 * kHalfResult) trim();
   }
-  // A line as it is kept: clipped, without splitting a character.
-  static std::string clip_line(std::string_view line) {
-    std::string kept(line.substr(0, kMaxNotableLine));
-    kept.resize(kept.size() - unfinished_utf8(kept));
-    if (kept.size() < line.size()) kept += "…";
-    return kept + '\n';
-  }
-  // Repeats are kept once; past the limits they are only counted.
-  void note(std::string_view line) {
-    if (!notable_line(line)) return;
-    const std::string kept = clip_line(line);
-    if (notable.find(kept) != std::string::npos) return;
-    if (notable_lines >= kMaxNotableLines || notable.size() + kept.size() > kMaxNotable) {
-      ++notable_more;
-    } else {
-      notable += kept;
-      ++notable_lines;
-    }
-  }
-  void keep_notable(std::string_view gone) {
-    while (!gone.empty()) {
-      const size_t end = gone.find('\n');
-      note(gone.substr(0, end));
-      gone.remove_prefix(end == std::string_view::npos ? gone.size() : end + 1);
-    }
-  }
   void trim() {
     if (tail.size() <= kHalfResult) return;
     size_t cut = tail.size() - kHalfResult;
     // Drop whole lines, so the kept end starts at a line.
     const size_t nl = tail.find('\n', cut);
     if (nl != std::string::npos && nl - cut < kAlignSlack) cut = nl + 1;
-    keep_notable(std::string_view(tail).substr(0, cut));
+    notable.collect(std::string_view(tail).substr(0, cut));
     dropped += cut;
     tail.erase(0, cut);
-  }
-  // What stands between the start and the end when some output was dropped.
-  std::string gap() const {
-    if (!dropped) return "";
-    std::string out = "\n\n... [" + std::to_string(dropped) + " characters truncated] ...\n";
-    if (!notable.empty()) {
-      const std::string more = notable_more ? ", with " + std::to_string(notable_more) + " more left out" : "";
-      out += "... [lines from them that mention errors or warnings" + more + ":] ...\n" + notable +
-             "... [the end of the output:] ...\n";
-    }
-    return out + "\n";
   }
   // Unless `all`, an unfinished UTF-8 character stays for next time.
   std::string take(bool all) {
     trim();
     std::string out = fold_repeats(head);
-    out += gap();
+    if (dropped) out += "\n\n... [" + std::to_string(dropped) + " characters truncated] ...\n" + notable.section() + "\n";
     out += fold_repeats(tail);
     *this = Window{};
     if (const size_t n = all ? 0 : unfinished_utf8(out)) {
@@ -291,7 +290,7 @@ struct Processes::Proc {
     added += s.size();
     if (checks) checks->feed(s);
     // The log must start before anything is dropped from the window.
-    if (!log_started && fresh.head.size() + fresh.tail.size() + s.size() > 2 * kHalfResult) start_log();
+    if (!log_started && fresh.size() + s.size() > 2 * kHalfResult) start_log();
     fresh.add(s);
     if (log_started) write_log(s);
     track_last_line(s);
@@ -385,14 +384,18 @@ struct Processes::Proc {
             const CallServer::Handler& handler = {}) {
     auto end = Clock::now() + ms;
     std::unique_lock<std::mutex> lk(mu);
+    // Runs the call that is waiting, and gives back the time it took.
+    const auto handle_call = [&] {
+      lk.unlock();
+      const auto start = Clock::now();
+      calls->handle_next(handler, cancel);
+      end += Clock::now() - start;
+      lk.lock();
+    };
     while (!done()) {
       if (cancel && cancel->load()) return false;
       if (calls && calls->waiting()) {  // notify() needs mu, so one that comes after this isn't missed
-        lk.unlock();
-        const auto start = Clock::now();
-        calls->handle_next(handler, cancel);
-        end += Clock::now() - start;
-        lk.lock();
+        handle_call();
         continue;
       }
       const auto now = Clock::now();

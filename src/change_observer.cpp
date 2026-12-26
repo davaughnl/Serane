@@ -71,18 +71,23 @@ ChangeObserver::Observation ChangeObserver::close(const std::atomic<bool>* cance
 ChangeObserver::ChangeObserver(std::string cwd, EventBus& bus)
     : cwd_(std::move(cwd)), bus_(&bus), verify_(std::getenv("SERANE_WATCH_VERIFY") != nullptr) {}
 
+// Brings the last snapshot up to date with what the watcher saw. False if a full one is needed.
+bool ChangeObserver::update_latest(const std::atomic<bool>* cancel) {
+  if (!watcher_ || !latest_.ok) return false;
+  Snapshot updated = update_snapshot(latest_, cwd_, watcher_->drain(true), cancel);
+  if (!updated.ok) {
+    ++stats_.fallbacks;
+    return false;
+  }
+  ++stats_.incremental;
+  if (verify_) updated = cross_check(std::move(updated), cancel);
+  latest_ = std::move(updated);
+  return true;
+}
+
 Snapshot ChangeObserver::current(const std::atomic<bool>* cancel) {
   start_watcher();  // before the first full snapshot, so nothing falls between them
-  if (watcher_ && latest_.ok) {
-    Snapshot updated = update_snapshot(latest_, cwd_, watcher_->drain(true), cancel);
-    if (updated.ok) {
-      ++stats_.incremental;
-      if (verify_) updated = cross_check(std::move(updated), cancel);
-      latest_ = updated;
-      return updated;
-    }
-    ++stats_.fallbacks;
-  }
+  if (update_latest(cancel)) return latest_;
   // What the watcher has seen so far is covered by the full snapshot; what happens while it is taken
   // stays queued, and is only checked again next time.
   if (watcher_) watcher_->drain(false);

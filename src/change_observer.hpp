@@ -72,6 +72,7 @@ class ChangeObserver {
   Stats stats_;
   std::string note_problem(const std::string& problem);  // returns it if it is news
   void publish(const ChangeSet& changes);
+  bool update_latest(const std::atomic<bool>* cancel);
   Snapshot cross_check(Snapshot updated, const std::atomic<bool>* cancel);
 };
 

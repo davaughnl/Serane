@@ -45,22 +45,34 @@ std::string spread(const std::vector<std::string>& words, const char* first, con
   return out;
 }
 
-std::string runs(const McpServerConfig& s) {
-  return (s.type == "http" ? "connects to " + s.url : "runs " + s.command) + spread(s.args, " ", " ");
+std::string after_colon(const std::string& text) { return text.empty() ? "" : ": " + visible(text); }
+
+// The lines that say what a plugin would add, by kind.
+std::string line_for(const McpServerConfig& s) {
+  const std::string does = s.type == "http" ? "connects to " + s.url : "runs " + s.command;
+  return "MCP server " + visible(s.name) + " " + visible(does + spread(s.args, " ", " "));
 }
 
-std::string after_colon(const std::string& text) { return text.empty() ? "" : ": " + visible(text); }
+std::string line_for(const Hook& h) {
+  return std::string("hook ") + hook_event_name(h.event) + visible(spread(h.tools, " on ", ", "));
+}
+
+std::string line_for(const PluginCommand& c) { return "command " + visible(c.name) + after_colon(c.about); }
+
+std::string line_for(const Skill& s) { return "skill " + visible(s.name) + ": " + visible(clip_text(s.description, 200)); }
 
 // What a plugin is and everything it would add, one item per line.
 void describe(Term& term, const Plugin& p) {
   term.styled(ansi::bold, visible(p.name));
   const std::string version = p.version.empty() ? "" : " " + visible(p.version);
   term.out(version + (p.project ? " (project)" : "") + after_colon(p.description) + "\n");
-  const auto item = [&term](const std::string& line) { term.out("  " + line + "\n"); };
-  for (const McpServerConfig& s : p.servers) item("MCP server " + visible(s.name) + " " + visible(runs(s)));
-  for (const Hook& h : p.hooks) item(std::string("hook ") + hook_event_name(h.event) + visible(spread(h.tools, " on ", ", ")));
-  for (const PluginCommand& c : p.commands) item("command " + visible(c.name) + after_colon(c.about));
-  for (const Skill& s : p.skills) item("skill " + visible(s.name) + ": " + visible(clip_text(s.description, 200)));
+  const auto list = [&term](const auto& items) {
+    for (const auto& item : items) term.out("  " + line_for(item) + "\n");
+  };
+  list(p.servers);
+  list(p.hooks);
+  list(p.commands);
+  list(p.skills);
 }
 
 // Removed on scope exit unless `path` was cleared.
@@ -72,6 +84,11 @@ struct Staging {
   }
 };
 
+// ---- putting a plugin's files into a folder ----
+
+bool is_git_source(const std::string& source) { return source.find("://") != source.npos || source.starts_with("git@"); }
+
+// Clones `source`, a URL with an optional #branch or tag, into `to`, without its history or .git folder.
 bool fetch(const std::string& source, const std::string& to, Term& term, std::string& error) {
   const size_t hash = source.find('#');
   const std::string url = source.substr(0, hash);
@@ -81,9 +98,15 @@ bool fetch(const std::string& source, const std::string& to, Term& term, std::st
   term.styled(ansi::dim, "fetching " + visible(url) + "\n");
   // Fetching transports only: git also has one that runs a command.
   const ProcResult r = run_process(argv, "/", kCloneMs, &g_cancel, {{"GIT_ALLOW_PROTOCOL", "https:ssh:file"}, {"GIT_TERMINAL_PROMPT", "0"}});
-  if (r.spawn_error.empty() && r.code == 0) return true;
-  error = "git couldn't fetch it" + (r.timed_out ? " in time" : r.spawn_error.empty() ? ": " + r.output : ": " + r.spawn_error);
-  return false;
+  if (!r.spawn_error.empty() || r.code != 0) {
+    error = "git couldn't fetch it";
+    if (r.timed_out) error += " in time";
+    else error += ": " + (r.spawn_error.empty() ? r.output : r.spawn_error);
+    return false;
+  }
+  std::error_code ec;
+  fs::remove_all(to + "/.git", ec);
+  return true;
 }
 
 bool copy(const std::string& from, const std::string& to, std::string& error) {
@@ -98,64 +121,71 @@ bool copy(const std::string& from, const std::string& to, std::string& error) {
   return !ec;
 }
 
-// Reads the plugin in `dir`, and checks that all of it can be fingerprinted.
-bool read_whole(const std::string& dir, const std::string& cwd, Plugin& p, std::string& error, std::vector<std::string>& warnings) {
-  p = {};
-  warnings.clear();
-  return read_plugin(dir, cwd, p, error, warnings) && !plugin_digest(p.dir, error).empty();
-}
+// ---- installing ----
 
-// Puts the plugin at `source`, a folder or a git URL, into the empty folder `to`.
-bool stage(const std::string& source, const std::string& to, const std::string& cwd, Term& term, std::string& error) {
-  if (source.find("://") != source.npos || source.starts_with("git@")) {
-    if (!fetch(source, to, term, error)) return false;
+// A plugin being installed: fetched or copied into a folder of its own beside the others, which is removed
+// unless it takes the plugin's name.
+class Install {
+ public:
+  Install(const std::string& cwd, Term& term) : cwd_(cwd), term_(term) {}
+
+  int run(const std::string& source, bool yes) {
     std::error_code ec;
-    fs::remove_all(to + "/.git", ec);
-    return true;
+    fs::create_directories(root_, ec);
+    std::string temp = root_ + "/.new-XXXXXX";
+    if (!mkdtemp(temp.data())) return fail("can't make a folder in " + root_);
+    staging_.path = temp;
+
+    if (!stage(source) || !read_whole(temp)) return fail(error_);
+    const std::string to = root_ + "/" + plugin_.name;
+    if (fs::exists(fs::symlink_status(to, ec)))
+      return fail(plugin_.name + " is already installed; to replace it, remove it first: serane plugin remove " + plugin_.name);
+    describe(term_, plugin_);
+    warn(term_, warnings_);
+    if (!yes && !can_ask_user()) return fail("not installed: there is no terminal to ask in; add -y to install without asking");
+    if (!yes && !agreed()) return 1;
+    return move_to(to);
   }
-  // A folder is checked before it is copied: it could be a large one that isn't a plugin.
-  Plugin p;
-  std::vector<std::string> warnings;
-  return read_whole(expand_home(source), cwd, p, error, warnings) && copy(p.dir, to, error);
-}
 
-// Whether the user agrees to install what was just described. `status` is what to exit with if not.
-bool agreed(const Plugin& p, bool yes, Term& term, int& status) {
-  if (yes) return true;
-  if (!can_ask_user()) {
-    status = fail("not installed: there is no terminal to ask in; add -y to install without asking");
-    return false;
+ private:
+  // Reads the plugin in `dir`, and checks that all of it can be fingerprinted.
+  bool read_whole(const std::string& dir) {
+    plugin_ = {};
+    warnings_.clear();
+    return read_plugin(dir, cwd_, plugin_, error_, warnings_) && !plugin_digest(plugin_.dir, error_).empty();
   }
-  status = 1;
-  return confirm(term, p.servers.empty() ? "Install it?" : "Its MCP servers run on this machine as you. Install it?");
-}
 
-int add(const std::string& source, const std::string& cwd, bool yes, Term& term) {
-  const std::string root = user_plugin_dir();
-  std::error_code ec;
-  fs::create_directories(root, ec);
-  std::string temp = root + "/.new-XXXXXX", error;
-  if (!mkdtemp(temp.data())) return fail("can't make a folder in " + root);
-  Staging staging{temp};
+  // Puts the plugin at `source`, a folder or a git URL, into the empty staging folder.
+  bool stage(const std::string& source) {
+    if (is_git_source(source)) return fetch(source, staging_.path, term_, error_);
+    // A folder is checked before it is copied: it could be a large one that isn't a plugin.
+    return read_whole(expand_home(source)) && copy(plugin_.dir, staging_.path, error_);
+  }
 
-  Plugin p;
-  std::vector<std::string> warnings;
-  if (!stage(source, temp, cwd, term, error) || !read_whole(temp, cwd, p, error, warnings)) return fail(error);
-  const std::string to = root + "/" + p.name;
-  if (fs::exists(fs::symlink_status(to, ec))) return fail(p.name + " is already installed; to replace it, remove it first: serane plugin remove " + p.name);
-  describe(term, p);
-  warn(term, warnings);
-  if (int status = 0; !agreed(p, yes, term, status)) return status;
+  bool agreed() {
+    return confirm(term_, plugin_.servers.empty() ? "Install it?" : "Its MCP servers run on this machine as you. Install it?");
+  }
 
-  fs::permissions(temp, fs::perms::owner_all, ec);
-  fs::rename(temp, to, ec);
-  if (ec) return fail("can't install it: " + ec.message());
-  staging.path.clear();
-  term.out("installed " + p.name + " in " + visible(to) + "; new sessions use it\n");
-  if (!p.servers.empty() && fs::exists(to + "/package.json", ec) && !fs::exists(to + "/node_modules", ec))
-    term.styled(ansi::dim, "It has a package.json. If its server needs packages, run npm install in that folder.\n");
-  return 0;
-}
+  int move_to(const std::string& to) {
+    std::error_code ec;
+    fs::permissions(staging_.path, fs::perms::owner_all, ec);
+    fs::rename(staging_.path, to, ec);
+    if (ec) return fail("can't install it: " + ec.message());
+    staging_.path.clear();
+    term_.out("installed " + plugin_.name + " in " + visible(to) + "; new sessions use it\n");
+    if (!plugin_.servers.empty() && fs::exists(to + "/package.json", ec) && !fs::exists(to + "/node_modules", ec))
+      term_.styled(ansi::dim, "It has a package.json. If its server needs packages, run npm install in that folder.\n");
+    return 0;
+  }
+
+  const std::string& cwd_;
+  Term& term_;
+  const std::string root_ = user_plugin_dir();
+  Staging staging_;
+  Plugin plugin_;
+  std::vector<std::string> warnings_;
+  std::string error_;
+};
 
 int remove(const std::string& name, Term& term) {
   if (!valid_plugin_name(name)) return fail("that isn't a plugin's name: " + name);
@@ -194,7 +224,7 @@ std::shared_ptr<const PluginSet> load_session_plugins(const std::string& cwd, Te
 }
 
 int plugin_cli(const std::vector<std::string>& args, const std::string& cwd, bool yes, Term& term) {
-  if (args.size() == 2 && args[0] == "add") return add(args[1], cwd, yes, term);
+  if (args.size() == 2 && args[0] == "add") return Install(cwd, term).run(args[1], yes);
   if (args.size() == 2 && args[0] == "remove") return remove(args[1], term);
   if (args.size() == 1 && args[0] == "list") {
     print_plugins(term, load_session_plugins(cwd, term, false).get());
