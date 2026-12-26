@@ -181,6 +181,7 @@ if(Python3_FOUND)
   serane_e2e(hooks_integration hook TIMEOUT 120)
   serane_e2e(connect connect TIMEOUT 120)
   serane_e2e(handoff handoff TIMEOUT 120)
+  serane_e2e(team_editor team_editor TIMEOUT 120)
 endif()
 
 option(SERANE_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
