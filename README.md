@@ -429,6 +429,14 @@ Declare project build, test and lint commands once in the repository's `AGENTS.m
 when the model first reads or edits a file there (not through bash). Files that lead outside the project or to secrets are
 skipped. `--no-instructions` turns this off.
 
+### Skills
+
+A skill is a folder with a `SKILL.md`: a `name` and `description` header, then instructions. serane loads them from
+`~/.serane/skills`, `~/.agents/skills`, and the project's `.serane/skills` and `.agents/skills`; the project's only once you
+trust the folder's skills. The model is told names and descriptions, and reads a skill when a task needs it. Of two with one
+name, yours counts. `/skills` lists them.
+
+
 ### Safety
 
 **Approvals**

@@ -553,7 +553,8 @@ benchmark shows it helps.
         server. They can block or ask, never approve, and a `pre_tool` hook that fails blocks. They also cover reads
         that start early, MCP calls from bash, child agents, and messages sent during a turn
   - [ ] Stage 3: a TypeScript SDK, questions to the user, saved plugin state
-- [ ] Loose skills and commands, without a plugin: `.serane/skills`, `.claude/skills`, `.agents/skills`, `.serane/commands`
+- [x] Loose skills, without a plugin: `.serane/skills` and `.agents/skills`, under home and in a trusted project
+- [ ] Loose commands, without a plugin: `.serane/commands`, and skills in `.claude/skills`
 - [ ] Team mode (off by default; `--team`, `SERANE_TEAM`, `team.json`): an orchestrator delegates to parallel child
       agents with their own context and tool subsets. Built-in roles are `orchestrator` (also reviews) and `worker`;
       users add their own roles and assign each a provider and model. Scoped workspace access and completion

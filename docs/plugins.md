@@ -64,6 +64,8 @@ Read the commits since the last tag, then ...
 The model is told only the name and description, and reads the file when a task fits. It can use files next to it too.
 Reading them needs no approval; running them does, as usual.
 
+Skills also work without a plugin: see [Skills](../README.md#skills).
+
 ## Commands
 
 `commands/review.md` makes `/review`, which sends the file's text as your message:

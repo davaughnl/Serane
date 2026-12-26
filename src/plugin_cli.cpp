@@ -194,12 +194,27 @@ int remove(const std::string& name, Term& term) {
 }  // namespace
 
 void print_plugins(Term& term, const PluginSet* plugins) {
-  if (!plugins) return term.out("no plugins (serane plugin add <folder or git URL> installs one)\n");
+  if (!plugins || plugins->plugins().empty()) return term.out("no plugins (serane plugin add <folder or git URL> installs one)\n");
   for (const Plugin& p : plugins->plugins()) describe(term, p);
 }
 
-std::shared_ptr<const PluginSet> load_session_plugins(const std::string& cwd, Term& term, bool may_ask) {
+void print_skills(Term& term, const PluginSet* plugins) {
+  const std::vector<Skill> skills = plugins ? plugins->skills() : std::vector<Skill>{};
+  if (skills.empty()) return term.out("no skills (add <name>/SKILL.md to ~/.serane/skills or ./.serane/skills)\n");
+  for (const Skill& s : skills) term.out(line_for(s) + "\n  " + visible(s.path) + "\n");
+}
+
+std::shared_ptr<const PluginSet> load_session_plugins(const std::string& cwd, Term& term, bool may_ask, bool with_plugins,
+                                                      bool with_skills) {
   PluginOptions options;
+  options.plugins = with_plugins;
+  options.skills = with_skills;
+  if (may_ask)
+    options.trust_skills = [&term](const std::vector<Skill>& skills) {
+      term.styled(ansi::yellow, "This project has skills, which instruct the model:\n");
+      for (const Skill& s : skills) term.out("  " + line_for(s) + "\n");
+      return ask_yes(term, ansi::dim, "  Trust this folder's skills? [y/N] ");
+    };
   options.taken = [](const std::string& name) { return name == "/help" || is_command(name); };
   if (may_ask)
     options.approve = [&term](const Plugin& p) {
@@ -220,7 +235,7 @@ int plugin_cli(const std::vector<std::string>& args, const std::string& cwd, boo
   if (args.size() == 2 && args[0] == "add") return Install(cwd, term).run(args[1], yes);
   if (args.size() == 2 && args[0] == "remove") return remove(args[1], term);
   if (args.size() == 1 && args[0] == "list") {
-    print_plugins(term, load_session_plugins(cwd, term, false).get());
+    print_plugins(term, load_session_plugins(cwd, term, false, true, false).get());
     return 0;
   }
   std::fputs("serane: use: serane plugin add <folder or git URL[#branch or tag]>, serane plugin list, or serane plugin remove <name>.\n"

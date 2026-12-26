@@ -43,6 +43,7 @@ std::vector<CommandInfo>& command_list() {
       {"/stop", "stop a process: /stop <id>"},
       {"/mcp", "MCP servers and their state"},
       {"/plugins", "the plugins in use, and what they add"},
+      {"/skills", "the skills the model can use"},
       {"/wakes", "wake rules (off: cancel them all)"},
       {"/team", "set up your team of agents, and turn it on or off"},
       {"/update", "install the latest version of serane"},
@@ -502,6 +503,7 @@ bool Repl::session_command(const std::string& input) {
       {"/ps", [](Repl& r) { list_processes(r.term_, r.agent_->processes()); }},
       {"/mcp", [](Repl& r) { print_all(r.term_, r.mcp_.status_lines(), "no MCP servers configured\n"); }},
       {"/plugins", [](Repl& r) { print_plugins(r.term_, r.agent_->config().plugins.get()); }},
+      {"/skills", [](Repl& r) { print_skills(r.term_, r.agent_->config().plugins.get()); }},
       {"/usage", [](Repl& r) { print_usage(r.term_, r.agent_->totals(), r.agent_->context_tokens()); }},
   };
   for (const auto& [line, run] : kBare)

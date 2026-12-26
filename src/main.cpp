@@ -116,6 +116,8 @@ void usage() {
       "  ~/.serane/mcp.json, ./.mcp.json  MCP servers ({\"mcpServers\": {...}}; project files need trust)\n"
       "  ~/.serane/plugins/, ./.serane/plugins/\n"
       "                                   plugins; a project's need your approval whenever they change\n"
+      "  ~/.serane/skills/, ~/.agents/skills/, ./.serane/skills/, ./.agents/skills/\n"
+      "                                   skills (<name>/SKILL.md); a project's need the folder trusted\n"
       "  AGENTS.md (or CLAUDE.md)         project instructions; ~/.serane/AGENTS.md applies to all projects\n"
       "  ~/.serane/team.json, ./.serane/team.json\n"
       "                                   team-mode roles ({\"enabled\", \"roles\": {name: {provider or agent,\n"
@@ -158,7 +160,7 @@ void usage() {
       "while serane works: Enter queues a message, which the model gets after its current tool calls, or as\n"
       "the next prompt. Ctrl-S sends it now: a reply is interrupted, and a command keeps running in the\n"
       "background. Up takes queued messages back. Ctrl-C stops, and sends nothing.\n\n"
-      "interactive commands: /model [id or number]  /effort [level]  /compact  /clear  /usage  /mcp  /plugins  /ps  /stop <id>  /exit\n"
+      "interactive commands: /model [id or number]  /effort [level]  /compact  /clear  /usage  /mcp  /plugins  /skills  /ps  /stop <id>  /exit\n"
       "  /team [on|off]    list team-mode roles, or turn team mode on or off for new conversations\n"
       "  /history [all]    list saved conversations, numbered; <chat> below can be one of these numbers\n"
       "  /show [<chat>]    show this conversation, or another one, with its turns numbered\n"
@@ -445,8 +447,8 @@ int fail(const std::string& why) {
   return 1;
 }
 
-void load_plugins(ax::Config& cfg, ax::Term& term, bool may_ask) {
-  if (cfg.use_plugins) cfg.plugins = ax::load_session_plugins(cfg.cwd, term, may_ask);
+void load_plugins(ax::Config& cfg, ax::Term& term, bool may_ask, bool skills = false) {
+  cfg.plugins = ax::load_session_plugins(cfg.cwd, term, may_ask, cfg.use_plugins, skills);
 }
 
 int sessions_command(const Invocation& in, ax::Term& term) {
@@ -642,7 +644,7 @@ int run_session(Invocation& in, ax::Term& term, bool may_ask, const std::string&
   if (!ax::apply_team(cfg, team, in.team_flag, term, interactive)) return 1;
 
   ax::stop_processes_on({SIGTERM, SIGHUP});
-  load_plugins(cfg, term, may_ask);
+  load_plugins(cfg, term, may_ask, true);
   if (cfg.plugins) {
     std::string rest;
     if (!interactive && cfg.plugins->answered(prompt, rest))

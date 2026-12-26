@@ -25,10 +25,10 @@ constexpr size_t kMaxFiles = 20000;
 constexpr uintmax_t kMaxBytes = 64u << 20;  // a project's plugin is hashed at every start
 
 // A plugin file's resolved path, or "". A link may not lead out to the user's other files.
-std::string own_file(const fs::path& path, const Plugin& p) {
+std::string own_file(const fs::path& path, const std::string& dir) {
   std::error_code ec;
   const fs::path real = fs::canonical(path, ec);
-  return !ec && fs::is_regular_file(real, ec) && path_inside(real, p.dir) ? real.string() : "";
+  return !ec && fs::is_regular_file(real, ec) && path_inside(real, dir) ? real.string() : "";
 }
 
 // Sorted entries; none for a folder that can't be read.
@@ -78,26 +78,60 @@ void load_servers(const Source& from, Plugin& p) {
   }
 }
 
-void load_skills(const Source& from, Plugin& p) {
-  for (const fs::path& dir : listing(fs::path(p.dir) / "skills")) {
-    const std::string path = own_file(dir / "SKILL.md", p);
+// The skill folders in `folder`. A SKILL.md that resolves to somewhere outside `inside` is left alone.
+void read_skills(const fs::path& folder, const std::string& inside, std::vector<Skill>& out, std::vector<std::string>& warnings,
+                 const std::string& about) {
+  for (const fs::path& dir : listing(folder)) {
+    const std::string path = own_file(dir / "SKILL.md", inside);
     if (path.empty()) continue;
     std::string text, error;
     if (!read_all(path, text, error)) {
-      from.warn(p, error);
+      warnings.push_back(about + error);
       continue;
     }
     const FrontMatter head = parse_front_matter(text);
     Skill skill{head.get("name"), head.get("description"), path};
     if (skill.name.empty()) skill.name = dir.filename().string();
-    if (word_name(skill.name) && !skill.description.empty()) p.skills.push_back(std::move(skill));
-    else from.warn(p, "skipped " + path + ": it needs a description, and a name of letters, digits, - and _");
+    if (word_name(skill.name) && !skill.description.empty()) out.push_back(std::move(skill));
+    else warnings.push_back(about + "skipped " + path + ": it needs a description, and a name of letters, digits, - and _");
   }
+}
+
+void load_skills(const Source& from, Plugin& p) {
+  read_skills(fs::path(p.dir) / "skills", p.dir, p.skills, from.warnings, "plugin " + p.name + ": ");
+}
+
+// The skills in the user's folders and, once the folder is trusted, the project's. The first of a name counts.
+std::vector<Skill> folder_skills(const std::string& cwd, const PluginOptions& options, std::vector<std::string>& warnings) {
+  std::vector<Skill> user, project, out;
+  std::error_code ec;
+  const std::string real_cwd = fs::canonical(cwd, ec).string();
+  for (const char* name : {"/.serane/skills", "/.agents/skills"}) {
+    const std::string mine = expand_home("~") + name, theirs = cwd + name;
+    read_skills(mine, "/", user, warnings, "skills: ");
+    if (!real_cwd.empty() && !fs::equivalent(mine, theirs, ec) && !fs::equivalent(expand_home("~"), cwd, ec))
+      read_skills(theirs, real_cwd, project, warnings, "skills: ");
+  }
+  if (!project.empty() && !project_trusted(cwd, "skills")) {
+    if (!options.trust_skills) warnings.push_back("skipping the project's skills: folder not trusted yet");
+    if (options.trust_skills && options.trust_skills(project)) trust_project(cwd, "skills");
+    else project.clear();
+  }
+  const auto add = [&out](Skill& skill) {
+    const bool taken = std::any_of(out.begin(), out.end(), [&](const Skill& s) { return s.name == skill.name; });
+    if (!taken) out.push_back(std::move(skill));
+  };
+  for (Skill& s : user) add(s);
+  for (Skill& s : project) {
+    s.project = true;
+    add(s);
+  }
+  return out;
 }
 
 // One commands/*.md file. Returns why it is left out, or "".
 std::string add_markdown_command(const fs::path& file, Plugin& p) {
-  const std::string path = own_file(file, p), name = file.stem().string();
+  const std::string path = own_file(file, p.dir), name = file.stem().string();
   if (path.empty() || !word_name(name)) return "skipped " + file.string() + ": " + kNameRule;
   std::string text, error;
   if (!read_all(path, text, error)) return error;
@@ -321,7 +355,7 @@ bool read_plugin(const std::string& dir, const std::string& cwd, Plugin& out, st
                  std::vector<std::string>& warnings) {
   std::error_code ec;
   out.dir = fs::canonical(dir, ec).string();
-  const std::string path = ec ? "" : own_file(fs::path(out.dir) / "plugin.json", out);
+  const std::string path = ec ? "" : own_file(fs::path(out.dir) / "plugin.json", out.dir);
   if (path.empty()) {
     error = "there is no plugin.json in " + dir;
     return false;
@@ -350,20 +384,25 @@ std::shared_ptr<const PluginSet> load_plugins(const std::string& cwd, const Plug
   std::error_code ec;
   const std::string user = user_plugin_dir(), project = cwd + "/.serane/plugins";
   const bool same = fs::equivalent(user, project, ec);
-  for (const fs::path& dir : listing(user)) discovery.consider(dir, false);
-  if (!same)
-    for (const fs::path& dir : listing(project)) discovery.consider(dir, true);
+  if (options.plugins) {
+    for (const fs::path& dir : listing(user)) discovery.consider(dir, false);
+    if (!same)
+      for (const fs::path& dir : listing(project)) discovery.consider(dir, true);
+  }
   std::vector<Plugin>& found = discovery.found();
-  return found.empty() ? nullptr : std::make_shared<const PluginSet>(std::move(found));
+  std::vector<Skill> skills;
+  if (options.skills) skills = folder_skills(cwd, options, warnings);
+  if (found.empty() && skills.empty()) return nullptr;
+  return std::make_shared<const PluginSet>(std::move(found), std::move(skills));
 }
 
 bool PluginSet::in_skill(const std::string& path) const {
   std::error_code ec;
   const fs::path real = fs::canonical(path, ec);
   if (ec) return false;
-  for (const Plugin& p : plugins_)
-    for (const Skill& s : p.skills)
-      if (path_inside(real, fs::path(s.path).parent_path())) return true;
+  // A project's own skills are read like its other files.
+  for (const Skill& s : skills())
+    if (!s.project && path_inside(real, fs::path(s.path).parent_path())) return true;
   return false;
 }
 

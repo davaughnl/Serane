@@ -132,19 +132,25 @@ const PluginCommand* PluginSet::answered(const std::string& text, std::string& a
   return typed(plugins_, text, true, arguments);
 }
 
+std::vector<Skill> PluginSet::skills() const {
+  std::vector<Skill> out = folder_skills_;
+  for (const Plugin& p : plugins_) out.insert(out.end(), p.skills.begin(), p.skills.end());
+  return out;
+}
+
 std::string PluginSet::skill_catalog() const {
   std::string listed;
   size_t left_out = 0;
-  for (const Plugin& p : plugins_)
-    for (const Skill& skill : p.skills) {
-      const std::string line = catalog_line(skill);
-      if (listed.size() + line.size() > kMaxCatalog) ++left_out;
-      else listed += line;
-    }
+  for (const Skill& skill : skills()) {
+    const std::string line = catalog_line(skill);
+    if (listed.size() + line.size() > kMaxCatalog) ++left_out;
+    else listed += line;
+  }
   if (listed.empty()) return "";
   if (left_out) listed += "\n- and " + std::to_string(left_out) + " more, which don't fit here";
-  return "Skills from the user's plugins: instructions for certain kinds of task. If one fits the task, read its file with "
-         "read_file first and follow it. Paths in it are relative to its folder. Skills can't approve actions." + listed;
+  const std::string from = folder_skills_.empty() ? "Skills from the user's plugins" : "Skills from skills folders and plugins";
+  return from + ": instructions for certain kinds of task. If one fits the task, read its file with "
+                "read_file first and follow it. Paths in it are relative to its folder. Skills can't approve actions." + listed;
 }
 
 }  // namespace ax

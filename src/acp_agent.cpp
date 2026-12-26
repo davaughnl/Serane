@@ -435,8 +435,11 @@ std::vector<McpServerConfig> session_servers(const Value& from_client, const std
     if (f.project && !project_trusted(cwd)) continue;
     for (auto& c : f.servers) servers.push_back(std::move(c));
   }
-  if (cfg.use_plugins) {
-    cfg.plugins = load_plugins(cwd, {{}, is_command}, warnings);
+  {
+    PluginOptions options;
+    options.taken = is_command;
+    options.plugins = cfg.use_plugins;
+    cfg.plugins = load_plugins(cwd, options, warnings);
     if (cfg.plugins)
       for (const Plugin& p : cfg.plugins->plugins()) servers.insert(servers.end(), p.servers.begin(), p.servers.end());
   }
