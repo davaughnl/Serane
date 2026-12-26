@@ -216,6 +216,33 @@ void put_role(std::vector<Role>& roles, Role role) {
   else roles.push_back(std::move(role));
 }
 
+bool read_roles(TeamConfig& team, const Value& roles, const std::string& path, const std::string& dir, std::string& error) {
+  if (!roles.is_object()) return fail(error, path + ": roles must be an object");
+  std::set<std::string> seen;
+  for (const auto& [name, value] : roles.members()) {
+    if (!seen.insert(name).second) return fail(error, path + ": roles." + name + " is there twice");
+    if (!valid_name(name))
+      return fail(error, path + ": role name \"" + visible(name) + "\" must be 1-32 characters: a-z first, then a-z, 0-9 or -");
+    Role role;
+    if (!read_entry(name, value, path, dir, role, error)) return false;
+    put_role(team.roles, std::move(role));
+  }
+  // The built-in two stay first.
+  std::stable_sort(team.roles.begin() + 2, team.roles.end(), [](const Role& a, const Role& b) { return a.name < b.name; });
+  return true;
+}
+
+// Reads a team.json that exists into `team`.
+bool load_team_file(TeamConfig& team, const std::string& path, std::string& error) {
+  std::string text, parse_error;
+  Value file;
+  if (!try_read_text(path, text)) return fail(error, "can't read " + path);
+  if (!json::try_parse(text, file, &parse_error)) return fail(error, path + ": " + parse_error);
+  if (!merge_team_file(team, file, path, fs::path(path).parent_path().string(), error)) return false;
+  team.files.push_back(path);
+  return true;
+}
+
 std::string model_line(const Config& c) { return c.provider + "/" + c.model + " (" + c.effort + ")"; }
 
 // Where a role's tasks would run now, or why they can't.
@@ -268,15 +295,15 @@ const Role* TeamConfig::find(const std::string& name) const {
 
 TeamConfig builtin_team() {
   TeamConfig team;
-  team.roles.resize(2);
-  Role& orchestrator = team.roles[0];
-  orchestrator.name = "orchestrator";
-  orchestrator.description = "The main session: plans, delegates, reviews the results, runs builds and tests, reports to you.";
-  Role& worker = team.roles[1];
-  worker.name = "worker";
-  worker.description = "Implements one scoped task, writing only the files it is given.";
-  worker.tools = {"read_file", "write_file", "edit_file", "apply_patch", "bash", "exec"};
-  orchestrator.source = worker.source = "built-in";
+  team.roles = {
+      {.name = "orchestrator",
+       .description = "The main session: plans, delegates, reviews the results, runs builds and tests, reports to you.",
+       .source = "built-in"},
+      {.name = "worker",
+       .description = "Implements one scoped task, writing only the files it is given.",
+       .tools = {"read_file", "write_file", "edit_file", "apply_patch", "bash", "exec"},
+       .source = "built-in"},
+  };
   return team;
 }
 
@@ -287,43 +314,21 @@ bool merge_team_file(TeamConfig& team, const json::Value& file, const std::strin
     if (key != "enabled" && key != "maxParallel" && key != "roles") return fail(error, path + ": unknown field " + key);
   if (!read_settings(team, file, path, error)) return false;
   const Value* roles = file.find("roles");
-  if (!roles) return true;
-  if (!roles->is_object()) return fail(error, path + ": roles must be an object");
-  std::set<std::string> seen;
-  for (const auto& [name, value] : roles->members()) {
-    if (!seen.insert(name).second) return fail(error, path + ": roles." + name + " is there twice");
-    if (!valid_name(name))
-      return fail(error, path + ": role name \"" + visible(name) + "\" must be 1-32 characters: a-z first, then a-z, 0-9 or -");
-    Role role;
-    if (!read_entry(name, value, path, dir, role, error)) return false;
-    put_role(team.roles, std::move(role));
-  }
-  // The built-in two stay first.
-  std::stable_sort(team.roles.begin() + 2, team.roles.end(), [](const Role& a, const Role& b) { return a.name < b.name; });
-  return true;
+  return !roles || read_roles(team, *roles, path, dir, error);
 }
 
 std::string project_team_file(const std::string& cwd) { return cwd + "/.serane/team.json"; }
 
 bool load_team(const std::string& cwd, bool project_ok, TeamConfig& team, std::string& skipped, std::string& error) {
   team = builtin_team();
+  std::error_code ec;
   const std::string user = user_team_file();
   const std::string project = project_team_file(cwd);
-  std::error_code ec;
-  const bool same = fs::equivalent(user, project, ec);
-  for (const auto& [path, is_project] : {std::pair{user, false}, std::pair{project, true}}) {
-    if ((is_project && same) || !fs::exists(path, ec)) continue;
-    if (is_project && !project_ok) {
-      skipped = path;
-      continue;
-    }
-    std::string text, parse_error;
-    Value v;
-    if (!try_read_text(path, text)) return fail(error, "can't read " + path);
-    if (!json::try_parse(text, v, &parse_error)) return fail(error, path + ": " + parse_error);
-    if (!merge_team_file(team, v, path, fs::path(path).parent_path().string(), error)) return false;
-    team.files.push_back(path);
-  }
+  const bool same = fs::equivalent(user, project, ec);  // run from the home folder
+  if (fs::exists(user, ec) && !load_team_file(team, user, error)) return false;
+  if (same || !fs::exists(project, ec)) return true;
+  if (project_ok) return load_team_file(team, project, error);
+  skipped = project;
   return true;
 }
 

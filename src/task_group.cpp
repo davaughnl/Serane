@@ -222,40 +222,31 @@ class Broker {
       std::lock_guard<std::mutex> lock(mu_);
       jobs_.push_back(std::move(job));
     }
-    cv_.notify_all();
+    cv_.notify_one();
   }
+  // A child has finished. Queued behind everything it posted.
   void finished() {
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      ++finished_;
-    }
-    cv_.notify_all();
+    post([this] { ++finished_; });
   }
   // Runs jobs until `total` children have finished. `tick` runs at least every 100 ms.
   void serve(size_t total, const std::function<void()>& tick) {
-    for (;;) {
-      auto [jobs, done] = take(total);
-      for (auto& job : jobs) job();
+    while (finished_ < total) {
+      for (auto& job : take()) job();
       tick();
-      if (done && jobs.empty() && idle()) return;
     }
   }
 
  private:
-  std::pair<std::deque<std::function<void()>>, bool> take(size_t total) {
+  std::deque<std::function<void()>> take() {
     std::unique_lock<std::mutex> lock(mu_);
-    cv_.wait_for(lock, std::chrono::milliseconds(100), [&] { return !jobs_.empty() || finished_ >= total; });
-    return {std::exchange(jobs_, {}), finished_ >= total};
-  }
-  bool idle() {
-    std::lock_guard<std::mutex> lock(mu_);
-    return jobs_.empty();
+    cv_.wait_for(lock, std::chrono::milliseconds(100), [&] { return !jobs_.empty(); });
+    return std::exchange(jobs_, {});
   }
 
   std::mutex mu_;
   std::condition_variable cv_;
   std::deque<std::function<void()>> jobs_;
-  size_t finished_ = 0;
+  size_t finished_ = 0;  // only the serving thread's
 };
 
 // A child's frontend: shows nothing itself, and passes approvals and progress to the group's thread.
@@ -448,6 +439,43 @@ std::string section(const Child& c, size_t& budget) {
   return out + "\n" + report + "\n";
 }
 
+// --- The brief
+
+// What the work is for, and what every task of it follows.
+std::string background(const TaskRequest& request, const Role& role) {
+  std::string out;
+  if (!role.instructions.empty()) out += "\nInstructions for your role:\n" + role.instructions + "\n";
+  if (!request.title.empty()) out += "\nThe work as a whole: " + request.title + "\n";
+  if (!request.contract.empty()) out += "\nContract that every task follows:\n" + request.contract + "\n";
+  return out;
+}
+
+std::string file_rule(const TaskSpec& task, bool external) {
+  if (task.files.empty()) return "You may not change any files.\n";
+  std::string out = external ? "Create or change only these (changes to anything else are thrown away):"
+                             : "You may create or change only these (other writes are refused):";
+  for (const std::string& f : task.shown) out += "\n- " + f;
+  return out + "\n";
+}
+
+constexpr const char* kPrivateCopy =
+    "You are in a private copy of the project, made for this task, so you can build and test here. Stay inside it: use "
+    "paths relative to the current folder. Files git ignores, such as installed dependencies and .env, aren't in the "
+    "copy. Leave your changes in the files: don't commit, push or open pull requests. Other tasks are being done at "
+    "the same time in other copies, so you won't see their changes.\n\n";
+constexpr const char* kSharedFolder =
+    "Shell commands may only read: no builds, tests that write files, installs or redirects. Other tasks are running "
+    "at the same time in other files, so files outside yours may change while you work.\n\n";
+
+// Whether there are paths, and every one is among the task's files.
+bool all_within(const std::vector<std::string>& paths, const std::vector<std::string>& files, const std::string& cwd) {
+  const auto allowed = [&](const std::string& given) {
+    const std::string path = canonical(given, cwd);
+    return !path.empty() && std::any_of(files.begin(), files.end(), [&](const std::string& f) { return text_path_inside(path, f); });
+  };
+  return !paths.empty() && std::all_of(paths.begin(), paths.end(), allowed);
+}
+
 }  // namespace
 
 std::string ToolPolicy::refuse(const std::string& name, const json::Value& input, const std::string& cwd) const {
@@ -456,17 +484,12 @@ std::string ToolPolicy::refuse(const std::string& name, const json::Value& input
   if (name == "bash" && !is_read_only_command(input["command"].as_str()))
     return "Not run: in a task, shell commands may only read (no builds, installs, redirects or file changes). Say in your "
            "report what should be run; the orchestrator runs builds and tests after the group.";
-  if (is_file_write_tool(name)) {
-    std::vector<std::string> paths = name == "apply_patch" ? patch_paths(input) : std::vector<std::string>{input["path"].as_str()};
-    auto allowed = [&](const std::string& given) {
-      const std::string path = canonical(given, cwd);
-      return !path.empty() && std::any_of(files.begin(), files.end(), [&](const std::string& f) { return text_path_inside(path, f); });
-    };
-    if (!paths.empty() && std::all_of(paths.begin(), paths.end(), allowed)) return "";
-    return "Not run: task " + task + " may only change the files it was given. If another file must change, say so in your "
-           "report.";
-  }
-  return "";
+  if (!is_file_write_tool(name)) return "";
+  const std::vector<std::string> paths =
+      name == "apply_patch" ? patch_paths(input) : std::vector<std::string>{input["path"].as_str()};
+  if (all_within(paths, files, cwd)) return "";
+  return "Not run: task " + task + " may only change the files it was given. If another file must change, say so in your "
+         "report.";
 }
 
 json::Value task_tool_definition(const TeamConfig& team) {
@@ -519,31 +542,12 @@ bool parse_task_request(const json::Value& input, const TeamConfig& team, const 
 std::string task_agent(const TaskSpec& task, const Role& role) { return task.agent.empty() ? role.agent : task.agent; }
 
 std::string task_brief(const TaskRequest& request, const TaskSpec& task, const Role& role, bool external) {
-  std::string b = "You are a " + role.name + " agent. An orchestrating agent gave you one task; it will review your work. "
-                  "Nobody else will read your messages, so don't ask questions: do the task, then reply with a short report.\n";
-  if (!role.instructions.empty()) b += "\nInstructions for your role:\n" + role.instructions + "\n";
-  if (!request.title.empty()) b += "\nThe work as a whole: " + request.title + "\n";
-  if (!request.contract.empty()) b += "\nContract that every task follows:\n" + request.contract + "\n";
-  b += "\nYour task (" + task.id + (task.title.empty() ? "" : ": " + task.title) + "):\n" + task.prompt + "\n\n";
-  if (task.files.empty()) {
-    b += "You may not change any files.\n";
-  } else {
-    b += external ? "Create or change only these (changes to anything else are thrown away):"
-                  : "You may create or change only these (other writes are refused):";
-    for (const std::string& f : task.shown) b += "\n- " + f;
-    b += "\n";
-  }
-  if (external)
-    b += "You are in a private copy of the project, made for this task, so you can build and test here. Stay inside it: use "
-         "paths relative to the current folder. Files git ignores, such as installed dependencies and .env, aren't in the "
-         "copy. Leave your changes in the files: don't commit, push or open pull requests. Other tasks are being done at "
-         "the same time in other copies, so you won't see their changes.\n\n";
-  else
-    b += "Shell commands may only read: no builds, tests that write files, installs or redirects. Other tasks are running "
-         "at the same time in other files, so files outside yours may change while you work.\n\n";
-  b += "Your final message is your report. Say what you did, what you checked and how, and anything unfinished, uncertain "
-       "or needed from outside your files. Keep it short.";
-  return b;
+  return "You are a " + role.name + " agent. An orchestrating agent gave you one task; it will review your work. "
+         "Nobody else will read your messages, so don't ask questions: do the task, then reply with a short report.\n" +
+         background(request, role) + "\nYour task (" + task.id + (task.title.empty() ? "" : ": " + task.title) + "):\n" +
+         task.prompt + "\n\n" + file_rule(task, external) + (external ? kPrivateCopy : kSharedFolder) +
+         "Your final message is your report. Say what you did, what you checked and how, and anything unfinished, "
+         "uncertain or needed from outside your files. Keep it short.";
 }
 
 ToolResult run_task_group(const TaskRequest& request, const TeamConfig& team, const Config& orchestrator, Frontend& fe,

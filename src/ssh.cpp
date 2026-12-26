@@ -120,14 +120,53 @@ void add_settings(std::vector<std::string>& argv, std::initializer_list<const ch
   for (const char* setting : settings) argv.insert(argv.end(), {"-o", setting});
 }
 
+// A file open for reading, to be a command's input.
+class Input {
+ public:
+  explicit Input(const std::string& path) : fd_(open(path.c_str(), O_RDONLY | O_CLOEXEC)) {}
+  Input(const Input&) = delete;
+  Input& operator=(const Input&) = delete;
+  ~Input() {
+    if (fd_ >= 0) close(fd_);
+  }
+  int fd() const { return fd_; }
+
+ private:
+  const int fd_;
+};
+
+// This computer's folder for the connection's sockets and scripts.
+class SessionFolder {
+ public:
+  SessionFolder() = default;
+  SessionFolder(const SessionFolder&) = delete;
+  SessionFolder& operator=(const SessionFolder&) = delete;
+  ~SessionFolder() {
+    std::error_code ec;
+    if (!path_.empty()) fs::remove_all(path_, ec);
+  }
+  // Not in $TMPDIR, whose path on macOS leaves too little room for the names of sockets.
+  bool make(std::string& error) {
+    char folder[] = "/tmp/serane-ssh-XXXXXX";
+    if (!mkdtemp(folder)) {
+      error = std::string("can't make a folder in /tmp: ") + std::strerror(errno);
+      return false;
+    }
+    path_ = folder;
+    return true;
+  }
+  std::string file(const char* name) const { return path_ + "/" + name; }
+
+ private:
+  std::string path_;
+};
+
 // One connection to the server, which every step shares, so the user signs in once.
 class Connection {
  public:
   explicit Connection(const SshOptions& opt) : opt_(opt), ssh_(which("ssh")) {}
   ~Connection() {
     if (open_) command({"-O", "exit"}, "", kCleanTimeoutMs, nullptr);
-    std::error_code ec;
-    if (!folder_.empty()) fs::remove_all(folder_, ec);
   }
 
   bool open(std::string& error) {
@@ -135,7 +174,7 @@ class Connection {
       error = "ssh isn't installed";
       return false;
     }
-    if (!make_folder(error)) return false;
+    if (!folder_.make(error)) return false;
     std::vector<std::string> argv = {ssh_, "-M", "-S", control_path(), "-f", "-N", "-T"};
     // The server gets this connection and nothing else of the user's: no agent, no other forwarding.
     add_settings(argv, {"ControlPersist=no", "ClearAllForwardings=yes", "ForwardAgent=no", "ForwardX11=no", "RemoteCommand=none",
@@ -152,13 +191,11 @@ class Connection {
   }
   ProcResult run_script(const std::string& script, long timeout_ms) const {
     ProcResult failed;
-    const std::string path = folder_ + "/script";
+    const std::string path = folder_.file("script");
     if (!write_all(path, script, failed.spawn_error)) return failed;
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) { failed.spawn_error = "can't read " + path; return failed; }
-    ProcResult r = run("/bin/sh -s", fd, timeout_ms);
-    close(fd);
-    return r;
+    const Input input(path);
+    if (input.fd() < 0) { failed.spawn_error = "can't read " + path; return failed; }
+    return run("/bin/sh -s", input.fd(), timeout_ms);
   }
   // What starts the server's end of the tunnel.
   std::vector<std::string> bridge(const std::string& dir) const {
@@ -168,20 +205,10 @@ class Connection {
   int session(const std::string& remote, bool terminal) const {
     return run_here(argv({terminal ? "-t" : "-T"}, remote), !terminal);
   }
-  std::string relay_path() const { return folder_ + "/relay"; }
+  std::string relay_path() const { return folder_.file("relay"); }
 
  private:
-  // Not in $TMPDIR, whose path on macOS leaves too little room for the names of sockets.
-  bool make_folder(std::string& error) {
-    char folder[] = "/tmp/serane-ssh-XXXXXX";
-    if (!mkdtemp(folder)) {
-      error = std::string("can't make a folder in /tmp: ") + std::strerror(errno);
-      return false;
-    }
-    folder_ = folder;
-    return true;
-  }
-  std::string control_path() const { return folder_ + "/ctl"; }
+  std::string control_path() const { return folder_.file("ctl"); }
   void add_destination(std::vector<std::string>& argv) const {
     argv.insert(argv.end(), opt_.ssh_args.begin(), opt_.ssh_args.end());
     argv.push_back(opt_.host);
@@ -202,7 +229,8 @@ class Connection {
   }
 
   const SshOptions& opt_;
-  std::string ssh_, folder_;
+  const std::string ssh_;
+  SessionFolder folder_;
   bool open_ = false;
 };
 
@@ -277,18 +305,16 @@ std::string files_script(const SshOptions& opt, const Config& cfg, const RemoteH
 
 // Copies the program into the server's temporary folder.
 bool send_binary(const Connection& ssh, const std::string& binary, const std::string& dir, std::string& error) {
-  const int fd = open(binary.c_str(), O_RDONLY | O_CLOEXEC);
+  const Input input(binary);
   struct stat st {};
-  if (fd < 0 || fstat(fd, &st) != 0) {
-    if (fd >= 0) close(fd);
+  if (input.fd() < 0 || fstat(input.fd(), &st) != 0) {
     error = "can't read " + binary;
     return false;
   }
   char size[32];
   std::snprintf(size, sizeof size, "%.1f MB", static_cast<double>(st.st_size) / 1e6);
   say("copying Serane (" + std::string(size) + ")...");
-  const ProcResult r = ssh.run(receive_command(dir), fd, kCopyTimeoutMs);
-  close(fd);
+  const ProcResult r = ssh.run(receive_command(dir), input.fd(), kCopyTimeoutMs);
   if (!worked(r)) error = "couldn't copy serane to the server: " + reason(r);
   return worked(r);
 }
@@ -357,55 +383,60 @@ int run_session(const SshOptions& opt, const Config& cfg) {
 
 // --- The command line
 
-// An option that takes a value. `set` returns why the value can't be used, or "".
+// An option that takes a value, and where the value goes: a text of SshOptions, a positive number of it, or ssh.
 struct ValueOption {
   std::string_view brief, name;
-  std::string (*set)(SshOptions& out, const std::string& option, const std::string& value);
+  std::string SshOptions::*text = nullptr;
+  int SshOptions::*number = nullptr;
+  const char* ssh_flag = nullptr;
+  std::string (*problem)(const std::string& value) = nullptr;  // why a text can't be used, or ""
 };
 
-std::string set_provider_option(SshOptions& out, const std::string&, const std::string& value) {
-  out.provider = value;
+std::string provider_problem(const std::string& value) {
   int port = 0;
   return positive(value, port) ? "-s chooses the model provider. For ssh's port, use --port " + value : "";
 }
 
-std::string pass_to_ssh(SshOptions& out, const std::string& option, const std::string& value) {
-  out.ssh_args.insert(out.ssh_args.end(), {option, value});
-  return "";
+std::string approvals_problem(const std::string& value) {
+  ApprovalMode mode;
+  return parse_approval_mode(value, mode) ? "" : "--approvals needs " + approval_mode_names();
+}
+
+std::string max_turns_problem(const std::string& value) {
+  int turns = 0;
+  return positive(value, turns) ? "" : "--max-turns needs a positive number";
 }
 
 const ValueOption kValueOptions[] = {
-    {"-s", "--provider", set_provider_option},
-    {"-m", "--model", [](SshOptions& o, const std::string&, const std::string& v) { return o.model = v, std::string(); }},
-    {"-e", "--effort", [](SshOptions& o, const std::string&, const std::string& v) { return o.effort = v, std::string(); }},
-    {"", "--dir", [](SshOptions& o, const std::string&, const std::string& v) { return o.dir = v, std::string(); }},
-    {"", "--approvals",
-     [](SshOptions& o, const std::string&, const std::string& v) {
-       o.approvals = v;
-       ApprovalMode mode;
-       return parse_approval_mode(v, mode) ? std::string() : "--approvals needs " + approval_mode_names();
-     }},
-    {"", "--max-requests",
-     [](SshOptions& o, const std::string&, const std::string& v) {
-       return std::string(positive(v, o.max_requests) ? "" : "--max-requests needs a positive number");
-     }},
-    {"", "--max-turns",
-     [](SshOptions& o, const std::string&, const std::string& v) {
-       o.max_turns = v;
-       int n = 0;
-       return std::string(positive(v, n) ? "" : "--max-turns needs a positive number");
-     }},
-    {"", "--port",
-     [](SshOptions& o, const std::string&, const std::string& v) { return pass_to_ssh(o, "-p", v); }},
-    {"-i", "-i", pass_to_ssh},
-    {"-J", "-J", pass_to_ssh},
-    {"-o", "-o", pass_to_ssh},
+    {.brief = "-s", .name = "--provider", .text = &SshOptions::provider, .problem = provider_problem},
+    {.brief = "-m", .name = "--model", .text = &SshOptions::model},
+    {.brief = "-e", .name = "--effort", .text = &SshOptions::effort},
+    {.brief = "", .name = "--dir", .text = &SshOptions::dir},
+    {.brief = "", .name = "--approvals", .text = &SshOptions::approvals, .problem = approvals_problem},
+    {.brief = "", .name = "--max-requests", .number = &SshOptions::max_requests},
+    {.brief = "", .name = "--max-turns", .text = &SshOptions::max_turns, .problem = max_turns_problem},
+    {.brief = "", .name = "--port", .ssh_flag = "-p"},
+    {.brief = "-i", .name = "-i", .ssh_flag = "-i"},
+    {.brief = "-J", .name = "-J", .ssh_flag = "-J"},
+    {.brief = "-o", .name = "-o", .ssh_flag = "-o"},
 };
 
 const ValueOption* value_option(const std::string& arg) {
   for (const ValueOption& option : kValueOptions)
     if ((!option.brief.empty() && arg == option.brief) || arg == option.name) return &option;
   return nullptr;
+}
+
+// Puts an option's value where it goes. Returns why it can't be used, or "".
+std::string take_value(const ValueOption& option, const std::string& value, SshOptions& out) {
+  if (option.number)
+    return positive(value, out.*option.number) ? "" : std::string(option.name) + " needs a positive number";
+  if (option.ssh_flag) {
+    out.ssh_args.insert(out.ssh_args.end(), {option.ssh_flag, value});
+    return "";
+  }
+  out.*option.text = value;
+  return option.problem ? option.problem(value) : "";
 }
 
 // An option that takes no value. False if `arg` isn't one.
@@ -457,7 +488,7 @@ bool parse_ssh_options(const std::vector<std::string>& args, SshOptions& out, st
       const ValueOption* option = value_option(a);
       if (!option) error = "unknown option " + a + " (try serane ssh --help)";
       else if (i + 1 == args.size()) error = a + " needs a value";
-      else error = option->set(out, a, args[++i]);
+      else error = take_value(*option, args[++i], out);
       if (!error.empty()) return false;
     }
   }
