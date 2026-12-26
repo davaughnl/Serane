@@ -20,6 +20,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <set>
+#include <string_view>
 #include <thread>
 
 #include "provider.hpp"
@@ -28,6 +30,43 @@
 extern char** environ;
 
 namespace ax {
+namespace {
+
+// Calls visit for each non-empty piece of `text` between any of the separators.
+template <class Visit>
+void for_each_piece(std::string_view text, std::string_view separators, Visit visit) {
+  for (size_t pos = 0; (pos = text.find_first_not_of(separators, pos)) != text.npos;) {
+    const size_t end = std::min(text.find_first_of(separators, pos), text.size());
+    visit(text.substr(pos, end - pos));
+    pos = end;
+  }
+}
+
+// Puts together the lines of a stream that arrives in pieces.
+class Lines {
+ public:
+  // Reads `fd` to its end, calling line() for every line, the last one even without a newline.
+  template <class Line>
+  void drain(int fd, Line line) {
+    char chunk[65536];
+    for (;;) {
+      const ssize_t n = read(fd, chunk, sizeof chunk);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+      pending_.append(chunk, static_cast<size_t>(n));
+      size_t start = 0;
+      for (size_t end; (end = pending_.find('\n', start)) != std::string::npos; start = end + 1)
+        line(std::string_view(pending_).substr(start, end - start));
+      pending_.erase(0, start);
+    }
+    if (!pending_.empty()) line(std::string_view(pending_));
+  }
+
+ private:
+  std::string pending_;
+};
+
+}  // namespace
 
 void block_sigint() {
   sigset_t set;
@@ -56,16 +95,15 @@ std::string which(const std::string& raw) {
   if (cmd.empty()) return "";
   if (cmd.find('/') != std::string::npos) return access(cmd.c_str(), X_OK) == 0 ? cmd : "";
   const char* path = std::getenv("PATH");
-  const std::string p = path ? path : "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
-  for (size_t start = 0, end = 0; start <= p.size(); start = end + 1) {
-    end = std::min(p.find(':', start), p.size());
-    if (const std::string dir = p.substr(start, end - start); !dir.empty()) {
-      std::string full = dir + "/" + cmd;
-      struct stat sb {};
-      if (stat(full.c_str(), &sb) == 0 && S_ISREG(sb.st_mode) && access(full.c_str(), X_OK) == 0) return full;
-    }
-  }
-  return "";
+  const std::string_view folders = path ? path : "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+  std::string found;
+  for_each_piece(folders, ":", [&](std::string_view folder) {
+    if (!found.empty()) return;
+    const std::string full = std::string(folder) + "/" + cmd;
+    struct stat sb {};
+    if (stat(full.c_str(), &sb) == 0 && S_ISREG(sb.st_mode) && access(full.c_str(), X_OK) == 0) found = full;
+  });
+  return found;
 }
 
 int open_exit_fd(pid_t pid) {
@@ -103,29 +141,28 @@ bool make_pipe(int fds[2]) {
 std::vector<std::string> withheld_keys() {
   std::vector<std::string> keys = provider_keys();
   keys.push_back(web_backend().key_env());
-  const char* allowed = std::getenv("SERANE_PASS_KEYS");
-  const std::string list = allowed ? allowed : "";
-  for (size_t pos = 0; (pos = list.find_first_not_of(", \t", pos)) != std::string::npos;) {
-    const size_t end = std::min(list.find_first_of(", \t", pos), list.size());
-    keys.erase(std::remove(keys.begin(), keys.end(), list.substr(pos, end - pos)), keys.end());
-    pos = end;
-  }
+  auto withhold = [&keys](std::string_view name) {
+    keys.erase(std::remove(keys.begin(), keys.end(), name), keys.end());
+  };
+  if (const char* allowed = std::getenv("SERANE_PASS_KEYS")) for_each_piece(allowed, ", \t", withhold);
   keys.push_back("SERANE_RELAY");
   return keys;
 }
 
+// Ours, without what the child mustn't see or `extra` sets anew, followed by `extra`.
 std::vector<std::string> build_env(const EnvList& extra, bool keep_keys) {
   const std::vector<std::string> withheld = keep_keys ? std::vector<std::string>() : withheld_keys();
-  std::vector<std::string> envs;
-  for (char** e = environ; e && *e; ++e) {
-    std::string kv = *e;
-    if (kv.rfind("SERANE_CALLS=", 0) == 0) continue;  // it was for this process; see calls.hpp
-    if (std::find(withheld.begin(), withheld.end(), kv.substr(0, kv.find('='))) != withheld.end()) continue;
-    if (std::none_of(extra.begin(), extra.end(), [&](const auto& set) { return kv.starts_with(set.first + "="); }))
-      envs.push_back(kv);
-  }
-  for (const auto& [k, v] : extra) envs.push_back(k + "=" + v);
-  return envs;
+  auto inherited = [&](const std::string& entry) {
+    if (entry.starts_with("SERANE_CALLS=")) return false;  // it was for this process; see calls.hpp
+    if (std::find(withheld.begin(), withheld.end(), entry.substr(0, entry.find('='))) != withheld.end()) return false;
+    return std::none_of(extra.begin(), extra.end(),
+                        [&](const auto& set) { return entry.starts_with(set.first + "="); });
+  };
+  std::vector<std::string> result;
+  for (char** e = environ; e && *e; ++e)
+    if (inherited(*e)) result.emplace_back(*e);
+  for (const auto& [name, value] : extra) result.push_back(name + "=" + value);
+  return result;
 }
 
 std::string own_path() {
@@ -139,31 +176,35 @@ std::string own_path() {
 #endif
 }
 
-pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
-  if (spec.argv.empty()) {
-    error = "empty command";
-    return -1;
+namespace {
+
+// What exec takes: the program, and argument and environment arrays that point into strings held here.
+class Command {
+ public:
+  Command(std::string exe, const SpawnSpec& spec) : exe(std::move(exe)), env_(build_env(spec.env, spec.keep_keys)) {
+    for (const auto& a : spec.argv) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    for (auto& e : env_) envp.push_back(e.data());
+    envp.push_back(nullptr);
   }
-  std::string exe = which(spec.argv[0]);
-  if (exe.empty()) {
-    error = "command not found: " + spec.argv[0];
-    return -1;
-  }
-  std::vector<std::string> envs = build_env(spec.env, spec.keep_keys);
-  std::vector<char*> cargv, cenv;
-  for (const auto& a : spec.argv) cargv.push_back(const_cast<char*>(a.c_str()));
-  cargv.push_back(nullptr);
-  for (auto& e : envs) cenv.push_back(e.data());
-  cenv.push_back(nullptr);
-  const int std_fds[3] = {spec.stdin_fd, spec.stdout_fd, spec.stderr_fd};
+  Command(const Command&) = delete;
+
+  const std::string exe;
+  std::vector<char*> argv, envp;
+
+ private:
+  std::vector<std::string> env_;
+};
 
 #if defined(__APPLE__)
-  // posix_spawn with CLOEXEC_DEFAULT: the child gets exactly fds 0-2, no
-  // matter what other threads have open, and it is faster than fork().
+// posix_spawn with CLOEXEC_DEFAULT: the child gets exactly fds 0-2, no
+// matter what other threads have open, and it is faster than fork().
+pid_t start_child(const Command& command, const SpawnSpec& spec, std::string& error) {
   posix_spawn_file_actions_t fa;
   posix_spawnattr_t attr;
   posix_spawn_file_actions_init(&fa);
   posix_spawnattr_init(&attr);
+  const int std_fds[3] = {spec.stdin_fd, spec.stdout_fd, spec.stderr_fd};
   for (int i = 0; i < 3; ++i) {
     // A session leader gets its controlling terminal by opening one.
     if (i == 0 && spec.new_session && !spec.tty.empty())
@@ -190,7 +231,7 @@ pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
   sigemptyset(&none);
   posix_spawnattr_setsigmask(&attr, &none);  // helper threads block SIGINT; children must not
   pid_t pid = -1;
-  int rc = posix_spawn(&pid, exe.c_str(), &fa, &attr, cargv.data(), cenv.data());
+  const int rc = posix_spawn(&pid, command.exe.c_str(), &fa, &attr, command.argv.data(), command.envp.data());
   posix_spawn_file_actions_destroy(&fa);
   posix_spawnattr_destroy(&attr);
   if (rc != 0) {
@@ -198,32 +239,63 @@ pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
     return -1;
   }
   return pid;
+}
 #else
+// Between fork and exec: only what is safe there.
+[[noreturn]] void exec_in_child(const Command& command, const SpawnSpec& spec, long max_fd) {
+  if (spec.new_session) setsid();
+  else if (spec.new_process_group) setpgid(0, 0);
+  for (const int sig : {SIGINT, SIGPIPE, SIGTERM}) signal(sig, SIG_DFL);
+  sigset_t none;
+  sigemptyset(&none);
+  sigprocmask(SIG_SETMASK, &none, nullptr);
+  const int std_fds[3] = {spec.stdin_fd, spec.stdout_fd, spec.stderr_fd};
+  for (int i = 0; i < 3; ++i)
+    if (std_fds[i] >= 0) dup2(std_fds[i], i);
+  if (spec.new_session && !spec.tty.empty()) ioctl(0, TIOCSCTTY, 0);
+  for (long fd = 3; fd < max_fd; ++fd) close(static_cast<int>(fd));
+  if (!spec.cwd.empty() && chdir(spec.cwd.c_str()) != 0) _exit(126);
+  execve(command.exe.c_str(), command.argv.data(), command.envp.data());
+  _exit(127);
+}
+
+pid_t start_child(const Command& command, const SpawnSpec& spec, std::string& error) {
   long max_fd = sysconf(_SC_OPEN_MAX);
   if (max_fd < 0 || max_fd > 65536) max_fd = 65536;
-  pid_t pid = fork();
+  const pid_t pid = fork();
   if (pid < 0) {
     error = std::string("fork: ") + std::strerror(errno);
     return -1;
   }
-  if (pid == 0) {
-    if (spec.new_session) setsid();
-    else if (spec.new_process_group) setpgid(0, 0);
-    for (const int sig : {SIGINT, SIGPIPE, SIGTERM}) signal(sig, SIG_DFL);
-    sigset_t none;
-    sigemptyset(&none);
-    sigprocmask(SIG_SETMASK, &none, nullptr);
-    for (int i = 0; i < 3; ++i)
-      if (std_fds[i] >= 0) dup2(std_fds[i], i);
-    if (spec.new_session && !spec.tty.empty()) ioctl(0, TIOCSCTTY, 0);
-    for (long fd = 3; fd < max_fd; ++fd) close(static_cast<int>(fd));
-    if (!spec.cwd.empty() && chdir(spec.cwd.c_str()) != 0) _exit(126);
-    execve(exe.c_str(), cargv.data(), cenv.data());
-    _exit(127);
-  }
+  if (pid == 0) exec_in_child(command, spec, max_fd);
   if (spec.new_process_group && !spec.new_session) setpgid(pid, pid);
   return pid;
+}
 #endif
+
+// Reaps `pid` if it ends within about ms.
+bool exited_within(pid_t pid, int ms) {
+  for (int waited = 0; waited < ms; waited += 20) {
+    int status;
+    if (waitpid(pid, &status, WNOHANG) == pid) return true;
+    usleep(20000);
+  }
+  return false;
+}
+
+}  // namespace
+
+pid_t spawn_child(const SpawnSpec& spec, std::string& error) {
+  if (spec.argv.empty()) {
+    error = "empty command";
+    return -1;
+  }
+  std::string exe = which(spec.argv[0]);
+  if (exe.empty()) {
+    error = "command not found: " + spec.argv[0];
+    return -1;
+  }
+  return start_child(Command(std::move(exe), spec), spec, error);
 }
 
 bool spawn_process(const std::vector<std::string>& argv, const EnvList& env, const std::string& cwd,
@@ -255,66 +327,46 @@ bool spawn_process(const std::vector<std::string>& argv, const EnvList& env, con
 void terminate_process(Process& p, int grace_ms) {
   if (p.in >= 0) close(p.in);
   p.in = -1;
-  if (p.pid > 0) {
-    auto reaped = [&] {
-      int st;
-      return waitpid(p.pid, &st, WNOHANG) == p.pid;
-    };
-    bool done = false;
-    for (int waited = 0; waited < grace_ms && !(done = reaped()); waited += 20) usleep(20000);
-    if (!done) {
-      kill(-p.pid, SIGTERM);
-      for (int waited = 0; waited < 1000 && !(done = reaped()); waited += 20) usleep(20000);
-    }
-    if (!done) {
-      kill(-p.pid, SIGKILL);
-      int st;
-      waitpid(p.pid, &st, 0);
-    }
-    p.pid = -1;
-  }
   // stdout/stderr are left to their reader threads, which close them at EOF.
+  if (p.pid <= 0) return;
+  bool done = exited_within(p.pid, grace_ms);
+  if (!done) {
+    kill(-p.pid, SIGTERM);
+    done = exited_within(p.pid, 1000);
+  }
+  if (!done) {
+    kill(-p.pid, SIGKILL);
+    int status;
+    waitpid(p.pid, &status, 0);
+  }
+  p.pid = -1;
 }
 
 std::shared_ptr<StderrTail> StderrTail::start(int fd, size_t max_lines) {
-  auto t = std::make_shared<StderrTail>();
-  t->max_ = max_lines;
-  std::thread([t, fd] {
+  auto tail = std::make_shared<StderrTail>();
+  tail->max_ = max_lines;
+  std::thread([tail, fd] {
     block_sigint();
-    std::string buf;
-    char chunk[4096];
-    const auto keep = [&t](std::string line) {  // with t->mu_ held
-      t->lines_.push_back(std::move(line));
-      if (t->lines_.size() > t->max_) t->lines_.pop_front();
-    };
-    for (;;) {
-      ssize_t r = read(fd, chunk, sizeof chunk);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) break;
-      buf.append(chunk, static_cast<size_t>(r));
-      size_t nl;
-      while ((nl = buf.find('\n')) != std::string::npos) {
-        std::lock_guard<std::mutex> g(t->mu_);
-        keep(buf.substr(0, nl));
-        buf.erase(0, nl + 1);
-      }
-    }
+    Lines().drain(fd, [&](std::string_view line) {
+      std::lock_guard<std::mutex> g(tail->mu_);
+      tail->lines_.emplace_back(line);
+      if (tail->lines_.size() > tail->max_) tail->lines_.pop_front();
+    });
     close(fd);
     {
-      std::lock_guard<std::mutex> g(t->mu_);
-      if (!buf.empty()) keep(buf);  // the last line needn't end in a newline
-      t->ended_ = true;
+      std::lock_guard<std::mutex> g(tail->mu_);
+      tail->ended_ = true;
     }
-    t->cv_.notify_all();
+    tail->cv_.notify_all();
   }).detach();
-  return t;
+  return tail;
 }
 
 std::string StderrTail::text(size_t last_n, bool gone) const {
   std::unique_lock<std::mutex> g(mu_);
   if (gone) cv_.wait_for(g, std::chrono::milliseconds(500), [&] { return ended_; });
   std::string out;
-  size_t start = lines_.size() > last_n ? lines_.size() - last_n : 0;
+  const size_t start = lines_.size() > last_n ? lines_.size() - last_n : 0;
   for (size_t i = start; i < lines_.size(); ++i) {
     if (!out.empty()) out += "\n";
     out += lines_[i];
@@ -325,14 +377,51 @@ std::string StderrTail::text(size_t last_n, bool gone) const {
 struct RpcPeer::State {
   int rfd, wfd;
   std::mutex write_mu;
-  std::mutex mu;
+  std::mutex mu;  // for the rest, up to the handlers
   std::condition_variable cv;
-  std::map<int64_t, std::shared_ptr<Reply>> done;  // replies not yet collected
-  std::map<int64_t, bool> waiting;                 // ids we still expect
+  std::map<int64_t, Reply> done;  // replies not yet collected
+  std::set<int64_t> waiting;      // ids we still expect
   int64_t next_id = 1;
   bool closed = false;
   Handler handler;
   std::function<void()> on_close;
+
+  // One line from the peer: a reply to one of our requests, or something for the handler.
+  void receive(std::string_view line) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+    if (line.empty()) return;
+    json::Value msg;
+    if (!json::try_parse(line, msg) || !msg.is_object()) return;  // ignore non-JSON noise
+    const json::Value* id = msg.find("id");
+    const bool reply = id && !msg.find("method") && (msg.find("result") || msg.find("error"));
+    if (!reply) {
+      if (handler) handler(msg);
+    } else if (id->is_number()) {
+      settle(static_cast<int64_t>(id->as_num()), to_reply(msg));
+    }
+  }
+
+  static Reply to_reply(const json::Value& msg) {
+    Reply reply;
+    if (const json::Value* result = msg.find("result")) {
+      reply.ok = true;
+      reply.result = *result;
+    } else {
+      const json::Value& error = msg["error"];
+      reply.code = static_cast<int>(error["code"].as_num());
+      reply.message = error["message"].as_str();
+      reply.data = error["data"];
+    }
+    return reply;
+  }
+
+  // Replies nobody waits for any more are dropped.
+  void settle(int64_t id, Reply reply) {
+    std::lock_guard<std::mutex> g(mu);
+    if (!waiting.erase(id)) return;
+    done[id] = std::move(reply);
+    cv.notify_all();
+  }
 };
 
 RpcPeer::RpcPeer(int read_fd, int write_fd) : st_(std::make_shared<State>()) {
@@ -350,50 +439,7 @@ void RpcPeer::start(Handler handler, std::function<void()> on_close) {
 
 void RpcPeer::reader(std::shared_ptr<State> st) {
   block_sigint();
-  std::string buf;
-  char chunk[65536];
-  auto dispatch = [&](std::string_view line) {
-    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
-    if (line.empty()) return;
-    json::Value msg;
-    if (!json::try_parse(line, msg) || !msg.is_object()) return;  // ignore non-JSON noise
-    const json::Value* id = msg.find("id");
-    bool is_response = id && !msg.find("method") && (msg.find("result") || msg.find("error"));
-    if (is_response) {
-      if (!id->is_number()) return;
-      auto rid = static_cast<int64_t>(id->as_num());
-      auto r = std::make_shared<Reply>();
-      if (const json::Value* res = msg.find("result")) {
-        r->ok = true;
-        r->result = *res;
-      } else {
-        const json::Value& e = msg["error"];
-        r->code = static_cast<int>(e["code"].as_num());
-        r->message = e["message"].as_str();
-        r->data = e["data"];
-      }
-      std::lock_guard<std::mutex> g(st->mu);
-      if (st->waiting.erase(rid)) {
-        st->done[rid] = std::move(r);
-        st->cv.notify_all();
-      }
-      return;
-    }
-    if (st->handler) st->handler(msg);
-  };
-  for (;;) {
-    ssize_t r = read(st->rfd, chunk, sizeof chunk);
-    if (r < 0 && errno == EINTR) continue;
-    if (r <= 0) break;
-    buf.append(chunk, static_cast<size_t>(r));
-    size_t start = 0, nl;
-    while ((nl = buf.find('\n', start)) != std::string::npos) {
-      dispatch(std::string_view(buf).substr(start, nl - start));
-      start = nl + 1;
-    }
-    buf.erase(0, start);
-  }
-  if (!buf.empty()) dispatch(buf);
+  Lines().drain(st->rfd, [&](std::string_view line) { st->receive(line); });
   if (st->rfd > STDERR_FILENO) close(st->rfd);
   {
     std::lock_guard<std::mutex> g(st->mu);
@@ -423,7 +469,7 @@ int64_t RpcPeer::begin(const std::string& method, json::Value params) {
   {
     std::lock_guard<std::mutex> g(st_->mu);
     id = st_->next_id++;
-    st_->waiting[id] = true;
+    st_->waiting.insert(id);
   }
   json::Object m{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}};
   if (!params.is_null()) m.emplace_back("params", std::move(params));
@@ -438,7 +484,7 @@ bool RpcPeer::wait(int64_t id, int ms, Reply& out) {
   else if (!st_->cv.wait_for(lk, std::chrono::milliseconds(ms), ready)) return false;
   auto it = st_->done.find(id);
   if (it != st_->done.end()) {
-    out = std::move(*it->second);
+    out = std::move(it->second);
     st_->done.erase(it);
   } else {
     out = Reply{};

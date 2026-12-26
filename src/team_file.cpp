@@ -36,39 +36,81 @@ Value without(const Value& object, const std::string& name) {
 
 Value object_or_empty(const Value& v) { return v.is_object() ? v : Value(json::Object{}); }
 
-bool edit(const std::string& path, const std::function<void(Value&)>& change, std::string& error) {
-  Value root{json::Object{}};
+// The file's object, or an empty one if there is no file yet.
+bool load(const std::string& path, Value& root, std::string& error) {
+  root = Value(json::Object{});
   std::error_code ec;
-  if (std::filesystem::exists(path, ec)) {
-    std::string text;
-    if (!read_all(path, text, error)) return false;
-    if (!json::try_parse(text, root, &error)) {
-      error = path + ": " + error;
-      return false;
-    }
-    if (!root.is_object()) {
-      error = path + " must hold a JSON object";
-      return false;
-    }
+  if (!std::filesystem::exists(path, ec)) return true;
+  std::string text;
+  if (!read_all(path, text, error)) return false;
+  if (!json::try_parse(text, root, &error)) {
+    error = path + ": " + error;
+    return false;
   }
-  change(root);
+  if (root.is_object()) return true;
+  error = path + " must hold a JSON object";
+  return false;
+}
+
+// Whether serane would accept `root` as the team file at `path`.
+bool valid(const std::string& path, const Value& root, std::string& error) {
   TeamConfig check = builtin_team();
-  if (!merge_team_file(check, root, path, std::filesystem::path(path).parent_path().string(), error)) return false;
+  return merge_team_file(check, root, path, std::filesystem::path(path).parent_path().string(), error);
+}
+
+bool edit(const std::string& path, const std::function<void(Value&)>& change, std::string& error) {
+  Value root;
+  if (!load(path, root, error)) return false;
+  change(root);
+  if (!valid(path, root, error)) return false;
   std::string text;
   pretty(root, "", text);
   return write_all(path, text + "\n", error);
 }
 
+// `role` with the fields changed.
+Value changed(Value role, const Fields& fields) {
+  for (const auto& [key, value] : fields) {
+    if (value.is_null()) role = without(role, key);
+    else role.set(key, value);
+  }
+  return role;
+}
+
 // The tools of a role on a provider's model. Without the writing tools, bash may only read (see ToolPolicy).
 // Null leaves the role its default.
 Value tools_for(const Role& role, bool edits) {
-  if (edits && role.name == "worker") return Value();
-  const std::vector<std::string> tools =
-      edits ? builtin_team().find("worker")->tools : std::vector<std::string>{"read_file", "bash"};
+  std::vector<std::string> tools{"read_file", "bash"};
+  if (edits) {
+    if (role.name == "worker") return Value();
+    tools = builtin_team().find("worker")->tools;
+  }
   return Value(json::Array(tools.begin(), tools.end()));
 }
 
 Value or_null(const std::string& s) { return s.empty() ? Value() : Value(s); }
+
+// What was typed in lower case, with each run of anything but letters and digits as one dash. It starts with a
+// letter, is at most 28 characters, and doesn't end with a dash.
+std::string slug(const std::string& typed) {
+  constexpr size_t kMaxName = 28;
+  std::string name;
+  bool gap = false;  // something was skipped since the last character kept
+  for (char c : typed) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    const bool letter = c >= 'a' && c <= 'z', digit = c >= '0' && c <= '9';
+    if (letter || (digit && !name.empty())) {
+      if (gap) name += '-';
+      name += c;
+      gap = false;
+    } else {
+      gap = !name.empty();
+    }
+  }
+  if (name.size() > kMaxName) name.resize(kMaxName);
+  while (name.ends_with('-')) name.pop_back();
+  return name;
+}
 
 }  // namespace
 
@@ -84,12 +126,7 @@ std::string role_file(const Role& role) {
 bool set_role(const std::string& path, const std::string& name, const Fields& fields, std::string& error) {
   return edit(path, [&](Value& root) {
     Value roles = object_or_empty(root["roles"]);
-    Value role = object_or_empty(roles[name]);
-    for (const auto& [key, value] : fields) {
-      if (value.is_null()) role = without(role, key);
-      else role.set(key, value);
-    }
-    roles.set(name, std::move(role));
+    roles.set(name, changed(object_or_empty(roles[name]), fields));
     root.set("roles", std::move(roles));
   }, error);
 }
@@ -122,15 +159,7 @@ Fields edits_fields(const Role& role, bool edits) {
 }
 
 std::string role_name(const std::string& typed, const TeamConfig& team) {
-  std::string name;
-  for (char c : typed) {
-    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    const bool digit = c >= '0' && c <= '9';
-    if ((c >= 'a' && c <= 'z') || (digit && !name.empty())) name += c;
-    else if (!name.empty() && name.back() != '-') name += '-';
-  }
-  if (name.size() > 28) name.resize(28);
-  while (!name.empty() && name.back() == '-') name.pop_back();
+  const std::string name = slug(typed);
   if (name.empty()) return name;
   std::string free = name;
   for (int n = 2; team.find(free); ++n) free = name + "-" + std::to_string(n);

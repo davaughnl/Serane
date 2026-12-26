@@ -1,27 +1,43 @@
 #include "update_cli.hpp"
 
 #include <cstdlib>
+#include <string>
 
 #include "rpc.hpp"
 
 namespace ax {
 
-bool update_command(const std::string& input, Term& term) {
-  if (input != "/update") return false;
+namespace {
+
+// How a line about an update in progress is shown.
+const char* style_of(UpdateState::Phase phase) {
+  switch (phase) {
+    case UpdateState::Phase::Installed: return ansi::green;
+    case UpdateState::Phase::Failed: return ansi::yellow;
+    default: return ansi::dim;
+  }
+}
+
+// Downloads and installs, saying how it goes.
+void update_now(Term& term) {
   const char* path = std::getenv("PATH");
+  const auto show = [&](const UpdateState& s) { term.styled(style_of(s.phase), visible(describe(s)) + "\n"); };
   g_cancel.store(false);
-  run_update(find_installation(own_path(), path ? path : ""), g_cancel, [&](const UpdateState& s) {
-    const char* style = s.phase == UpdateState::Phase::Installed ? ansi::green
-                        : s.phase == UpdateState::Phase::Failed  ? ansi::yellow
-                                                                 : ansi::dim;
-    term.styled(style, visible(describe(s)) + "\n");
-  });
+  run_update(find_installation(own_path(), path ? path : ""), g_cancel, show);
   g_cancel.store(false);
-  return true;
+}
+
+}  // namespace
+
+bool update_command(const std::string& input, Term& term) {
+  const bool asked = input == "/update";
+  if (asked) update_now(term);
+  return asked;
 }
 
 void print_update_notice(const UpdateState& state, std::string& told, Term& term) {
-  if (state.phase != UpdateState::Phase::Available || state.version == told) return;
+  const bool news = state.phase == UpdateState::Phase::Available && state.version != told;
+  if (!news) return;
   told = state.version;
   term.styled(ansi::yellow, describe(state));
   term.styled(ansi::dim, " · /update installs it\n");

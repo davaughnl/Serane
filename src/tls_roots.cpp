@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <string>
+#include <system_error>
 
 namespace ax::embedded {
 extern const unsigned char kCaBundle[];
@@ -18,20 +20,26 @@ struct Roots {
   std::string file, dir;  // both empty: the embedded bundle
 };
 
-Roots find_roots() {
+// The first of `paths` that is a file, or "". A null one (an unset variable) is passed over.
+std::string first_file(std::initializer_list<const char*> paths) {
   std::error_code ec;
-  const auto is_file = [&](const char* p) { return p && std::filesystem::is_regular_file(p, ec); };
-  // The variables OpenSSL and curl honour, then each distribution's bundle.
-  for (const char* var : {"SSL_CERT_FILE", "CURL_CA_BUNDLE"})
-    if (const char* v = std::getenv(var); is_file(v)) return {v, ""};
-  if (const char* v = std::getenv("SSL_CERT_DIR"); v && std::filesystem::is_directory(v, ec)) return {"", v};
-  for (const char* p : {"/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Alpine, Arch, Gentoo
-                        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // Fedora, RHEL, Amazon Linux
-                        "/etc/pki/tls/certs/ca-bundle.crt",                   // older RHEL, CentOS
-                        "/etc/ssl/ca-bundle.pem",                             // openSUSE
-                        "/etc/ssl/cert.pem"})                                 // Alpine, Void
-    if (is_file(p)) return {p, ""};
-  return {};
+  for (const char* p : paths)
+    if (p && std::filesystem::is_regular_file(p, ec)) return p;
+  return "";
+}
+
+Roots find_roots() {
+  // The variables OpenSSL and curl honour come before each distribution's bundle.
+  if (std::string file = first_file({std::getenv("SSL_CERT_FILE"), std::getenv("CURL_CA_BUNDLE")}); !file.empty())
+    return {file, ""};
+  std::error_code ec;
+  if (const char* dir = std::getenv("SSL_CERT_DIR"); dir && std::filesystem::is_directory(dir, ec)) return {"", dir};
+  return {first_file({"/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Alpine, Arch, Gentoo
+                      "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // Fedora, RHEL, Amazon Linux
+                      "/etc/pki/tls/certs/ca-bundle.crt",                   // older RHEL, CentOS
+                      "/etc/ssl/ca-bundle.pem",                             // openSUSE
+                      "/etc/ssl/cert.pem"}),                                // Alpine, Void
+          ""};
 }
 
 }  // namespace

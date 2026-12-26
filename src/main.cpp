@@ -236,179 +236,179 @@ std::vector<ax::McpServerConfig> mcp_servers(const std::string& cwd, ax::Term& t
   return out;
 }
 
-}  // namespace
+// ---------------------------------------------------------------- the command line
 
-int main(int argc, char** argv) {
-  // Run by commands, so it's kept apart from everything else serane does.
-  if (argc > 2 && std::string(argv[1]) == "mcp" && std::string(argv[2]) == "call") return ax::run_mcp_call(argc - 3, argv + 3);
-
-  const std::string resume_token = ax::take_resume_token();
-  if (argc > 1 && std::string(argv[1]) == "--relay-protocol") return std::printf("%d\n", ax::kRelayProtocol), 0;
-  if (argc == 3 && std::string(argv[1]) == "--relay-bridge") return ax::run_relay_bridge(argv[2]);
-  if (argc > 1 && std::string(argv[1]) == "ssh") return ax::run_ssh({argv + 2, argv + argc});
-  // Early, before the usage log or curl: doctor is read-only and offline unless --online.
-  if (argc > 1 && std::string(argv[1]) == "doctor") return ax::run_doctor({argv + 2, argv + argc});
-
+// What the command line asked for.
+struct Invocation {
   ax::Config cfg;
-  cfg.color = isatty(STDOUT_FILENO) && !env("NO_COLOR");
   std::string prompt, agent_id, command, provider, model;
   ax::Open what;
   std::vector<std::string> attach_args, plugin_args;
-  bool use_mcp = true, effort_set = false, all = false, at_set = false, compact_at_set = false, resume_last = false, resume_pick = false, resume_id = false, no_save = false;
+  bool use_mcp = true, effort_set = false, all = false, at_set = false, compact_at_set = false;
+  bool resume_last = false, resume_pick = false, resume_id = false, no_save = false;
   bool stay = false, no_wake = false, no_web = false;
-  std::optional<bool> team_flag;
-  std::optional<bool> websocket_flag;
-  std::optional<bool> exec_tools_flag;
+  std::optional<bool> team_flag, websocket_flag, exec_tools_flag;
 
-  const std::vector<std::string> commands = {"acp",  "agents", "mcp",     "login",        "logout", "models",  "undo",
-                                             "redo", "restore", "undo-cleanup", "team", "plugin", "sessions"};
+  bool resuming() const { return resume_last || resume_pick || resume_id; }
+  void add_to_prompt(const std::string& word) { prompt += (prompt.empty() ? "" : " ") + word; }
+};
+
+// An option on its own.
+struct Switch {
+  const char *brief, *name;  // brief: "" if there is no short form
+  void (*set)(Invocation&);
+};
+const Switch kSwitches[] = {
+    {"-c", "--continue", [](Invocation& in) { in.resume_last = true; }},
+    {"-r", "--resume", [](Invocation& in) { in.resume_pick = true; }},
+    {"", "--fork", [](Invocation& in) { in.what.fork = true; }},
+    {"", "--all", [](Invocation& in) { in.all = true; }},
+    {"", "--no-save", [](Invocation& in) { in.no_save = true; }},
+    {"", "--no-undo", [](Invocation& in) { in.cfg.undo = false; }},
+    {"-y", "--sudo", [](Invocation& in) { in.cfg.approvals = ax::ApprovalMode::Sudo; }},
+    {"", "--no-web", [](Invocation& in) { in.no_web = true; }},
+    {"", "--browser", [](Invocation& in) { in.cfg.browser = true; }},
+    {"", "--computer-use", [](Invocation& in) { in.cfg.computer_use = true; }},
+    {"", "--no-wake", [](Invocation& in) { in.no_wake = true; }},
+    {"-i", "--interactive", [](Invocation& in) { in.stay = true; }},
+    {"", "--team", [](Invocation& in) { in.team_flag = true; }},
+    {"", "--no-team", [](Invocation& in) { in.team_flag = false; }},
+    {"", "--websocket", [](Invocation& in) { in.websocket_flag = true; }},
+    {"", "--no-websocket", [](Invocation& in) { in.websocket_flag = false; }},
+    {"", "--no-thinking", [](Invocation& in) { in.cfg.show_thinking = false; }},
+    {"", "--no-fallback", [](Invocation& in) { in.cfg.fallbacks = false; }},
+    {"", "--no-mcp", [](Invocation& in) { in.use_mcp = false; }},
+    {"", "--no-plugins", [](Invocation& in) { in.cfg.use_plugins = false; }},
+    {"", "--no-compact", [](Invocation& in) { in.cfg.auto_compact = false; }},
+    {"", "--no-feedback", [](Invocation& in) { in.cfg.feedback = false; }},
+    {"", "--no-watch", [](Invocation& in) { in.cfg.watch = false; }},
+    {"", "--no-instructions", [](Invocation& in) { in.cfg.instructions = false; }},
+    {"", "--no-color", [](Invocation& in) { in.cfg.color = false; }},
+};
+
+// An option followed by its value. False, having said why, if the value won't do.
+struct Setting {
+  const char *brief, *name;
+  bool (*set)(Invocation&, const std::string&);
+};
+const Setting kSettings[] = {
+    {"-a", "--agent", [](Invocation& in, const std::string& v) { in.agent_id = v; return true; }},
+    {"-s", "--provider", [](Invocation& in, const std::string& v) { in.provider = v; return true; }},
+    {"-m", "--model", [](Invocation& in, const std::string& v) { in.model = v; return true; }},
+    {"-e", "--effort", [](Invocation& in, const std::string& v) {
+       in.cfg.effort = v;
+       return in.effort_set = true;
+     }},
+    {"", "--session", [](Invocation& in, const std::string& v) {
+       in.what.id = v;
+       return in.resume_id = true;
+     }},
+    {"", "--at", [](Invocation& in, const std::string& v) { return in.at_set = positive("--at", v, in.what.turns); }},
+    {"", "--attach", [](Invocation& in, const std::string& v) { in.attach_args.push_back(v); return true; }},
+    {"", "--approvals", [](Invocation& in, const std::string& v) {
+       if (ax::parse_approval_mode(v, in.cfg.approvals)) return true;
+       std::fprintf(stderr, "serane: --approvals needs %s\n", ax::approval_mode_names().c_str());
+       return false;
+     }},
+    {"", "--tools", [](Invocation& in, const std::string& v) {
+       if (v != "core" && v != "exec") {
+         std::fprintf(stderr, "serane: --tools needs core or exec\n");
+         return false;
+       }
+       in.exec_tools_flag = v == "exec";
+       return true;
+     }},
+    {"", "--max-wakes", [](Invocation& in, const std::string& v) { return positive("--max-wakes", v, in.cfg.max_wakes); }},
+    {"", "--max-turns", [](Invocation& in, const std::string& v) { return positive("--max-turns", v, in.cfg.max_turns); }},
+    {"", "--compact-at", [](Invocation& in, const std::string& v) {
+       if (in.cfg.compact_at.parse(v)) return in.compact_at_set = true;
+       std::fprintf(stderr, "serane: --compact-at needs a share such as 60%% (1-95%%) or a number of tokens such as 200000\n");
+       return false;
+     }},
+};
+
+template <class Option, size_t N>
+const Option* find_option(const Option (&options)[N], const std::string& arg) {
+  for (const Option& o : options)
+    if (arg == o.name || (*o.brief && arg == o.brief)) return &o;
+  return nullptr;
+}
+
+// Fills `in` from the arguments. Returns the status to exit with, if there is nothing more to do.
+std::optional<int> parse_arguments(int argc, char** argv, Invocation& in) {
+  static const std::vector<std::string> commands = {"acp",  "agents", "mcp",     "login",        "logout", "models", "undo",
+                                                    "redo", "restore", "undo-cleanup", "team", "plugin", "sessions"};
   for (int i = 1; i < argc; ++i) {
-    std::string a = argv[i];
-    auto next = [&](const char* flag) -> std::string {
+    const std::string a = argv[i];
+    if (a == "-h" || a == "--help") {
+      usage();
+      return 0;
+    }
+    if (a == "-v" || a == "--version") {
+      std::puts("serane " SERANE_VERSION);
+      return 0;
+    }
+    if (const Switch* option = find_option(kSwitches, a)) {
+      option->set(in);
+    } else if (const Setting* setting = find_option(kSettings, a)) {
       if (i + 1 >= argc) {
-        std::fprintf(stderr, "serane: %s needs a value\n", flag);
-        std::exit(2);
-      }
-      return argv[++i];
-    };
-    if (a == "-h" || a == "--help") { usage(); return 0; }
-    if (a == "-v" || a == "--version") { std::puts("serane " SERANE_VERSION); return 0; }
-    if (a == "-a" || a == "--agent") agent_id = next("--agent");
-    else if (a == "-s" || a == "--provider") provider = next("--provider");
-    else if (a == "-m" || a == "--model") model = next("--model");
-    else if (a == "-e" || a == "--effort") {
-      cfg.effort = next("--effort");
-      effort_set = true;
-    }
-    else if (a == "-c" || a == "--continue") resume_last = true;
-    else if (a == "-r" || a == "--resume") resume_pick = true;
-    else if (a == "--session") {
-      what.id = next("--session");
-      resume_id = true;
-    }
-    else if (a == "--fork") what.fork = true;
-    else if (a == "--at") {
-      if (!positive("--at", next("--at"), what.turns)) return 2;
-      at_set = true;
-    }
-    else if (a == "--attach") attach_args.push_back(next("--attach"));
-    else if (a == "--all") all = true;
-    else if (a == "--no-save") no_save = true;
-    else if (a == "--no-undo") cfg.undo = false;
-    else if (a == "-y" || a == "--sudo") cfg.approvals = ax::ApprovalMode::Sudo;
-    else if (a == "--approvals") {
-      const std::string v = next("--approvals");
-      if (!ax::parse_approval_mode(v, cfg.approvals)) {
-        std::fprintf(stderr, "serane: --approvals needs %s\n", ax::approval_mode_names().c_str());
+        std::fprintf(stderr, "serane: %s needs a value\n", setting->name);
         return 2;
       }
-    }
-    else if (a == "--no-web") no_web = true;
-    else if (a == "--browser") cfg.browser = true;
-    else if (a == "--computer-use") cfg.computer_use = true;
-    else if (a == "--no-wake") no_wake = true;
-    else if (a == "-i" || a == "--interactive") stay = true;
-    else if (a == "--team" || a == "--no-team") team_flag = a == "--team";
-    else if (a == "--websocket" || a == "--no-websocket") websocket_flag = a == "--websocket";
-    else if (a == "--tools" || a.rfind("--tools=", 0) == 0) {
-      const std::string v = a == "--tools" ? next("--tools") : a.substr(8);
-      if (v != "core" && v != "exec") {
-        std::fprintf(stderr, "serane: --tools needs core or exec\n");
-        return 2;
-      }
-      exec_tools_flag = v == "exec";
-    }
-    else if (a == "--max-wakes") {
-      if (!positive("--max-wakes", next("--max-wakes"), cfg.max_wakes)) return 2;
-    }
-    else if (a == "--max-turns") {
-      if (!positive("--max-turns", next("--max-turns"), cfg.max_turns)) return 2;
-    }
-    else if (a == "--no-thinking") cfg.show_thinking = false;
-    else if (a == "--no-fallback") cfg.fallbacks = false;
-    else if (a == "--no-mcp") use_mcp = false;
-    else if (a == "--no-plugins") cfg.use_plugins = false;
-    else if (a == "--no-compact") cfg.auto_compact = false;
-    else if (a == "--compact-at") {
-      if (!cfg.compact_at.parse(next("--compact-at"))) {
-        std::fprintf(stderr, "serane: --compact-at needs a share such as 60%% (1-95%%) or a number of tokens such as 200000\n");
-        return 2;
-      }
-      compact_at_set = true;
-    }
-    else if (a == "--no-feedback") cfg.feedback = false;
-    else if (a == "--no-watch") cfg.watch = false;
-    else if (a == "--no-instructions") cfg.instructions = false;
-    else if (a == "--no-color") cfg.color = false;
-    else if (a == "--") {
-      for (++i; i < argc; ++i) prompt += (prompt.empty() ? "" : " ") + std::string(argv[i]);
+      if (!setting->set(in, argv[++i])) return 2;
+    } else if (a.starts_with("--tools=")) {
+      if (!find_option(kSettings, "--tools")->set(in, a.substr(8))) return 2;
+    } else if (a == "--") {
+      for (++i; i < argc; ++i) in.add_to_prompt(argv[i]);
     } else if (!a.empty() && a[0] == '-') {
       std::fprintf(stderr, "serane: unknown option %s (try --help)\n", a.c_str());
       return 2;
-    } else if (prompt.empty() && command.empty() && std::find(commands.begin(), commands.end(), a) != commands.end()) {
-      command = a;
-    } else if (command == "plugin") {
-      plugin_args.push_back(a);
+    } else if (in.prompt.empty() && in.command.empty() &&
+               std::find(commands.begin(), commands.end(), a) != commands.end()) {
+      in.command = a;
+    } else if (in.command == "plugin") {
+      in.plugin_args.push_back(a);
     } else {
-      prompt += (prompt.empty() ? "" : " ") + a;
+      in.add_to_prompt(a);
     }
   }
+  return std::nullopt;
+}
 
-  if (!agent_id.empty() && cfg.max_turns > 0) {
-    std::fprintf(stderr, "serane: --max-turns can't be used with --agent\n");
-    return 2;
+// Options that decide what the environment would otherwise. False for a variable that can't be read.
+bool read_switches(Invocation& in) {
+  ax::Config& cfg = in.cfg;
+  if (in.websocket_flag) cfg.websocket_wanted = *in.websocket_flag;
+  else if (!env_choice("SERANE_WEBSOCKET", "on", "off", cfg.websocket_wanted)) return false;
+  if (!env_choice("SERANE_WEB", "on", "off", cfg.web)) return false;
+  if (in.no_web) cfg.web = false;
+  if (in.exec_tools_flag) {
+    cfg.exec_tools = *in.exec_tools_flag;
+    return true;
   }
-  std::string first;  // the prompt that a session starts with
-  if (stay && agent_id.empty() && command.empty() && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) first.swap(prompt);
-  if (websocket_flag) cfg.websocket_wanted = *websocket_flag;
-  else if (!env_choice("SERANE_WEBSOCKET", "on", "off", cfg.websocket_wanted)) return 2;
-  if (!env_choice("SERANE_WEB", "on", "off", cfg.web)) return 2;
-  if (no_web) cfg.web = false;
-  if (exec_tools_flag) {
-    cfg.exec_tools = *exec_tools_flag;
-  } else {
-    bool core = !cfg.exec_tools;
-    if (!env_choice("SERANE_TOOLS", "core", "exec", core)) return 2;
-    cfg.exec_tools = !core;
-  }
+  bool core = !cfg.exec_tools;
+  if (!env_choice("SERANE_TOOLS", "core", "exec", core)) return false;
+  cfg.exec_tools = !core;
+  return true;
+}
 
-  const bool resuming = resume_last || resume_pick || resume_id;
-  if (resume_last + resume_pick + resume_id + no_save > 1) {
-    std::fprintf(stderr, "serane: use only one of --continue, --resume, --session and --no-save\n");
-    return 2;
-  }
-  if (what.fork && !resuming) {
-    std::fprintf(stderr, "serane: --fork needs one of --continue, --resume and --session\n");
-    return 2;
-  }
-  if (at_set && !what.fork) {
-    std::fprintf(stderr, "serane: --at needs --fork\n");
-    return 2;
-  }
-  if (all && command != "sessions") {
-    std::fprintf(stderr, "serane: --all is only for serane sessions\n");
-    return 2;
-  }
-  if ((resuming || !attach_args.empty()) && (!agent_id.empty() || !command.empty())) {
-    std::fprintf(stderr, "serane: --continue, --resume, --session and --attach can't be used with %s\n",
-                 agent_id.empty() ? command.c_str() : "--agent");
-    return 2;
-  }
+// Why these options can't be used together, or "".
+std::string conflict(const Invocation& in) {
+  if (in.resume_last + in.resume_pick + in.resume_id + in.no_save > 1)
+    return "use only one of --continue, --resume, --session and --no-save";
+  if (in.what.fork && !in.resuming()) return "--fork needs one of --continue, --resume and --session";
+  if (in.at_set && !in.what.fork) return "--at needs --fork";
+  if (in.all && in.command != "sessions") return "--all is only for serane sessions";
+  if ((in.resuming() || !in.attach_args.empty()) && (!in.agent_id.empty() || !in.command.empty()))
+    return "--continue, --resume, --session and --attach can't be used with " +
+           (in.agent_id.empty() ? in.command : std::string("--agent"));
+  return "";
+}
 
-  if (command == "acp" && prompt == "login") {  // how ACP clients start the sign-in that `serane acp` offers
-    command = "login";
-    prompt.clear();
-  }
-
-  // Before reading any settings, and before any thread starts.
-  if (command == "acp") {
-    if (!ax::load_login_env())
-      std::fputs("serane: couldn't load your login shell's environment, so some commands may not be found\n", stderr);
-    ax::reload_providers();
-  }
-
+// The settings only the environment has. False, having said why, if one of them can't be read.
+bool read_environment(ax::Config& cfg, bool compact_at_set) {
   cfg.cwd = std::filesystem::current_path().string();
-  if (!env_choice("SERANE_TOOL_PREVIEWS", "on", "off", cfg.tool_previews)) return 2;
+  if (!env_choice("SERANE_TOOL_PREVIEWS", "on", "off", cfg.tool_previews)) return false;
   // Token counts of every request, for working out where usage went. SERANE_USAGE_LOG=off turns it off.
   if (const char* v = env("SERANE_USAGE_LOG")) {
     if (std::string(v) != "off") cfg.usage_log = v;
@@ -419,7 +419,7 @@ int main(int argc, char** argv) {
   // The flag wins over the variable.
   if (const char* v = env("SERANE_COMPACT_AT"); v && !compact_at_set && !cfg.compact_at.parse(v)) {
     std::fprintf(stderr, "serane: SERANE_COMPACT_AT must be a share such as 60%% (1-95%%) or a number of tokens such as 200000\n");
-    return 2;
+    return false;
   }
   // The model's context window, for providers that don't say.
   if (const char* v = env("SERANE_CONTEXT_WINDOW")) {
@@ -427,7 +427,7 @@ int main(int argc, char** argv) {
     const long long n = std::strtoll(v, &end, 10);
     if (*end || n < 1000) {
       std::fprintf(stderr, "serane: SERANE_CONTEXT_WINDOW must be a number of tokens, such as 200000\n");
-      return 2;
+      return false;
     }
     cfg.context_window = n;
   }
@@ -435,203 +435,236 @@ int main(int argc, char** argv) {
     cfg.cache_retention = v;
     if (cfg.cache_retention != "short" && cfg.cache_retention != "long" && cfg.cache_retention != "none") {
       std::fprintf(stderr, "serane: SERANE_CACHE_RETENTION must be short, long or none\n");
-      return 2;
+      return false;
     }
   }
-  if (!env_choice("SERANE_CACHE_WARMING", "idle", "off", cfg.cache_warming)) return 2;
-  if (!env_choice("SERANE_FOLD_RESULTS", "auto", "off", cfg.fold_results)) return 2;
-  signal(SIGPIPE, SIG_IGN);
-  signal(SIGCHLD, SIG_DFL);  // if our parent ignored it, we would never see exit codes
-  curl_global_init(CURL_GLOBAL_DEFAULT);
+  return env_choice("SERANE_CACHE_WARMING", "idle", "off", cfg.cache_warming) &&
+         env_choice("SERANE_FOLD_RESULTS", "auto", "off", cfg.fold_results);
+}
 
-  if (command == "acp") {
-    ax::stop_processes_on({SIGTERM, SIGHUP, SIGINT});
-    return ax::run_acp_agent(cfg, provider, model);  // stdout is the protocol from here on
-  }
+// ---------------------------------------------------------------- commands
 
-  // No SA_RESTART: a Ctrl-C must interrupt a blocking read at the prompt.
-  struct sigaction sa {};
-  sa.sa_handler = on_sigint;
-  sigemptyset(&sa.sa_mask);
-  sigaction(SIGINT, &sa, nullptr);
+int fail(const std::string& why) {
+  std::fflush(stdout);
+  std::fprintf(stderr, "serane: %s\n", ax::visible(why).c_str());
+  return 1;
+}
 
-  ax::Term term(cfg.color);
-  bool tty_in = isatty(STDIN_FILENO);
+void load_plugins(ax::Config& cfg, ax::Term& term, bool may_ask) {
+  if (cfg.use_plugins) cfg.plugins = ax::load_session_plugins(cfg.cwd, term, may_ask);
+}
 
-  auto fail = [&](const std::string& why) {
-    std::fflush(stdout);
-    std::fprintf(stderr, "serane: %s\n", ax::visible(why).c_str());
-    return 1;
-  };
-  if (command == "sessions") {
-    std::string error;
-    if (!prompt.empty()) {
-      ax::ChatRef ref;
-      if (all || prompt.find(' ') != std::string::npos) {
-        std::fprintf(stderr, "serane: use: serane sessions [--all], or serane sessions <chat>. To send a prompt that starts with it, "
-                             "use: serane -- sessions ...\n");
-        return 2;
-      }
-      if (!ax::parse_chat_ref(prompt, ax::list_sessions(cfg.cwd), ref, error) || !ax::print_chat(term, ref, error))
-        return fail(error);
-      return 0;
-    }
-    const auto sessions = ax::list_sessions(all ? "" : cfg.cwd);
-    if (sessions.empty()) term.out(all ? "no saved conversations\n" : "no saved conversations from this folder (try --all)\n");
-    ax::print_sessions(term, sessions, 0, all);
+int sessions_command(const Invocation& in, ax::Term& term) {
+  if (in.prompt.empty()) {
+    const auto sessions = ax::list_sessions(in.all ? "" : in.cfg.cwd);
+    if (sessions.empty())
+      term.out(in.all ? "no saved conversations\n" : "no saved conversations from this folder (try --all)\n");
+    ax::print_sessions(term, sessions, 0, in.all);
     return 0;
   }
+  if (in.all || in.prompt.find(' ') != std::string::npos) {
+    std::fprintf(stderr, "serane: use: serane sessions [--all], or serane sessions <chat>. To send a prompt that starts with it, "
+                         "use: serane -- sessions ...\n");
+    return 2;
+  }
+  ax::ChatRef ref;
+  std::string error;
+  if (!ax::parse_chat_ref(in.prompt, ax::list_sessions(in.cfg.cwd), ref, error) || !ax::print_chat(term, ref, error))
+    return fail(error);
+  return 0;
+}
 
-  if (command == "plugin") return ax::plugin_cli(plugin_args, cfg.cwd, cfg.approvals == ax::ApprovalMode::Sudo, term);
-  if (command == "undo-cleanup") {  // started by Undo::tidy()
-    std::string error;
-    if (ax::Undo(cfg.cwd).clean_up(error)) return 0;
+// Started by Undo::tidy().
+int undo_cleanup_command(const Invocation& in) {
+  std::string error;
+  if (ax::Undo(in.cfg.cwd).clean_up(error)) return 0;
+  std::fprintf(stderr, "serane: %s\n", ax::visible(error).c_str());
+  return 1;
+}
+
+int history_command(const Invocation& in, ax::Term& term) {
+  if (in.prompt.find(' ') != std::string::npos || (in.command != "restore" && !in.prompt.empty()))
+    return refuse_prompt(in.command, "that");
+  ax::Undo undo(in.cfg.cwd);
+  std::string note;
+  const bool ask = in.cfg.approvals != ax::ApprovalMode::Sudo;
+  return ax::undo_command(term, undo, in.command, in.prompt, ask, note) ? 0 : 1;
+}
+
+int models_command(Invocation& in, ax::Term& term) {
+  std::string error;
+  std::vector<std::string> models;
+  if (!ax::set_provider(in.cfg, in.provider, in.model, error, false) || !ax::list_models(in.cfg, models, error)) {
     std::fprintf(stderr, "serane: %s\n", ax::visible(error).c_str());
     return 1;
   }
+  for (const auto& name : models) term.out(ax::visible(name) + "\n");
+  return 0;
+}
 
-  if (command == "undo" || command == "redo" || command == "restore") {
-    if (prompt.find(' ') != std::string::npos || (command != "restore" && !prompt.empty())) return refuse_prompt(command, "that");
-    ax::Undo undo(cfg.cwd);
-    std::string note;
-    return ax::undo_command(term, undo, command, prompt, cfg.approvals != ax::ApprovalMode::Sudo, note) ? 0 : 1;
+int agents_command(ax::Term& term) {
+  for (const auto& a : ax::acp_agents()) {
+    const auto* launch = ax::acp_launch(a);
+    const std::string found = launch ? ax::which((*launch)[0]) : "";
+    term.out(a.id + "  ");
+    term.styled(ax::ansi::dim, a.label + "  ");
+    if (found.empty()) term.styled(ax::ansi::yellow, "not found — " + a.install_hint + "\n");
+    else term.styled(ax::ansi::green, found + "\n");
   }
+  return 0;
+}
 
-  if (command == "login" || command == "logout" || command == "models") {
-    if (!prompt.empty()) return refuse_prompt(command, "anything else");
-    if (command != "models") return command == "login" ? ax::chatgpt_login() : ax::chatgpt_logout();
-  }
-
-  if (command == "models") {
-    std::string error;
-    std::vector<std::string> models;
-    if (!ax::set_provider(cfg, provider, model, error, false) || !ax::list_models(cfg, models, error)) {
-      std::fprintf(stderr, "serane: %s\n", ax::visible(error).c_str());
-      return 1;
-    }
-    for (const auto& name : models) term.out(ax::visible(name) + "\n");
+int mcp_command(ax::Config& cfg, ax::Term& term, bool may_ask) {
+  load_plugins(cfg, term, may_ask);
+  auto servers = mcp_servers(cfg.cwd, term, may_ask, cfg.plugins.get());
+  if (servers.empty()) {
+    term.out("no MCP servers configured (~/.serane/mcp.json or ./.mcp.json)\n");
     return 0;
   }
-
-  if (command == "agents") {
-    for (const auto& a : ax::acp_agents()) {
-      const auto* launch = ax::acp_launch(a);
-      const std::string found = launch ? ax::which((*launch)[0]) : "";
-      term.out(a.id + "  ");
-      term.styled(ax::ansi::dim, a.label + "  ");
-      if (found.empty()) term.styled(ax::ansi::yellow, "not found — " + a.install_hint + "\n");
-      else term.styled(ax::ansi::green, found + "\n");
-    }
-    return 0;
-  }
-
-  auto load_plugins = [&] {
-    if (cfg.use_plugins) cfg.plugins = ax::load_session_plugins(cfg.cwd, term, tty_in);
-  };
-  if (command == "mcp") {
-    load_plugins();
-    auto servers = mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get());
-    if (servers.empty()) {
-      term.out("no MCP servers configured (~/.serane/mcp.json or ./.mcp.json)\n");
-      return 0;
-    }
-    ax::McpManager mcp;
-    mcp.start(std::move(servers), cfg.cwd);
-    if (!mcp.wait_ready(&ax::g_cancel)) {
-      std::fflush(stdout);
-      std::_Exit(130);
-    }
-    for (const auto& l : mcp.status_lines()) term.out(l + "\n");
-    for (const auto& d : mcp.tool_definitions()) term.styled(ax::ansi::dim, "  " + d["name"].as_str() + "\n");
+  ax::McpManager mcp;
+  mcp.start(std::move(servers), cfg.cwd);
+  if (!mcp.wait_ready(&ax::g_cancel)) {
     std::fflush(stdout);
-    std::_Exit(0);  // skip orderly MCP shutdown; children see EOF
+    std::_Exit(130);
   }
+  for (const auto& l : mcp.status_lines()) term.out(l + "\n");
+  for (const auto& d : mcp.tool_definitions()) term.styled(ax::ansi::dim, "  " + d["name"].as_str() + "\n");
+  std::fflush(stdout);
+  std::_Exit(0);  // skip orderly MCP shutdown; children see EOF
+}
 
-  if (!agent_id.empty()) {
-    ax::stop_processes_on({SIGTERM, SIGHUP});  // and put the terminal back
-    load_plugins();  // that agent can use their MCP servers, but nothing else of them
-    if (!ax::hook_servers(cfg.plugins.get()).empty())
-      term.styled(ax::ansi::yellow, "warning: plugins' hooks don't check what other agents do\n");
-    auto servers = use_mcp ? mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get()) : std::vector<ax::McpServerConfig>{};
-    int rc = ax::run_acp_client(agent_id, cfg, prompt, servers);
-    std::fflush(stdout);
-    std::_Exit(rc);
-  }
+// Every command but team, which needs what a session needs.
+int run_command(Invocation& in, ax::Term& term, bool may_ask) {
+  const std::string& command = in.command;
+  if (command == "sessions") return sessions_command(in, term);
+  if (command == "plugin")
+    return ax::plugin_cli(in.plugin_args, in.cfg.cwd, in.cfg.approvals == ax::ApprovalMode::Sudo, term);
+  if (command == "undo-cleanup") return undo_cleanup_command(in);
+  if (command == "undo" || command == "redo" || command == "restore") return history_command(in, term);
+  if (command == "agents") return agents_command(term);
+  if (command == "mcp") return mcp_command(in.cfg, term, may_ask);
+  if (!in.prompt.empty()) return refuse_prompt(command, "anything else");  // login, logout and models
+  if (command == "models") return models_command(in, term);
+  return command == "login" ? ax::chatgpt_login() : ax::chatgpt_logout();
+}
 
-  std::vector<ax::Reference> references;
-  for (const auto& arg : attach_args) {
+[[noreturn]] void drive_agent(Invocation& in, ax::Term& term, bool may_ask) {
+  ax::stop_processes_on({SIGTERM, SIGHUP});  // and put the terminal back
+  load_plugins(in.cfg, term, may_ask);  // that agent can use their MCP servers, but nothing else of them
+  if (!ax::hook_servers(in.cfg.plugins.get()).empty())
+    term.styled(ax::ansi::yellow, "warning: plugins' hooks don't check what other agents do\n");
+  auto servers = in.use_mcp ? mcp_servers(in.cfg.cwd, term, may_ask, in.cfg.plugins.get())
+                            : std::vector<ax::McpServerConfig>{};
+  const int rc = ax::run_acp_client(in.agent_id, in.cfg, in.prompt, servers);
+  std::fflush(stdout);
+  std::_Exit(rc);
+}
+
+// ---------------------------------------------------------------- sessions
+
+// The past conversations given with --attach. False, with why, if one can't be read or they are too much.
+bool read_references(const std::vector<std::string>& args, std::vector<ax::Reference>& references, std::string& error) {
+  for (const auto& arg : args) {
     ax::ChatRef ref;
-    std::string error;
     references.emplace_back();
-    if (!ax::parse_chat_ref(arg, {}, ref, error) || !ax::make_reference(ref, references.back(), error)) return fail(error);
+    if (!ax::parse_chat_ref(arg, {}, ref, error) || !ax::make_reference(ref, references.back(), error)) return false;
   }
   size_t total = 0;
   for (const auto& ref : references) total += ref.text.size();
-  if (total > ax::kMaxReferences)
-    return fail("that's too much to attach to one message; choose fewer turns, such as <id>:2-5");
+  if (total <= ax::kMaxReferences) return true;
+  error = "that's too much to attach to one message; choose fewer turns, such as <id>:2-5";
+  return false;
+}
+
+// Picks the conversation to continue and opens it. Returns the status to exit with if that can't be done.
+std::optional<int> resume(Invocation& in, ax::Term& term, std::unique_ptr<ax::SessionLog>& log, ax::SavedSession& saved) {
+  if (!in.resume_id) {
+    const auto sessions = ax::list_sessions(in.cfg.cwd);
+    if (sessions.empty()) return fail("there are no saved conversations from this folder");
+    in.what.id = in.resume_last ? sessions[0].id : ax::choose_session(sessions, term);
+    if (in.what.id.empty()) return 1;
+  }
+  in.what.provider = in.provider;
+  in.what.model = in.model;
+  if (in.effort_set) in.what.effort = in.cfg.effort;
+  std::string error;
+  if (!ax::open_session(in.what, in.cfg, log, saved, error)) return fail(error);
+  return std::nullopt;
+}
+
+// A session can start without a provider: the user connects one, or chooses between several, in it.
+std::optional<int> choose_provider(Invocation& in, ax::Term& term, bool interactive) {
+  std::string error;
+  if (ax::set_provider(in.cfg, in.provider, in.model, error)) return std::nullopt;
+  const char* named = env("SERANE_PROVIDER");
+  const std::string wanted = !in.provider.empty() ? in.provider : named ? named : "";
+  const ax::Provider* p = ax::find_provider(wanted);
+  if (!interactive || !ax::provider_config_error().empty() ||
+      (!wanted.empty() && (!p || ax::connection(*p) != ax::Connection::None)))
+    return fail(error);
+  if (!wanted.empty()) term.styled(ax::ansi::yellow, ax::visible(p->label) + " isn't connected yet\n");
+  in.cfg.provider.clear();
+  in.cfg.model.clear();
+  return std::nullopt;
+}
+
+int run_session(Invocation& in, ax::Term& term, bool may_ask, const std::string& resume_token, const char* program) {
+  ax::Config& cfg = in.cfg;
+  std::string error;
+  std::vector<ax::Reference> references;
+  if (!read_references(in.attach_args, references, error)) return fail(error);
 
   // Team mode: the files are only read when the flag or SERANE_TEAM hasn't turned it off.
   ax::TeamConfig team = ax::builtin_team();
   const char* team_env = env("SERANE_TEAM");
-  const bool team_off = team_flag ? !*team_flag : team_env && std::string(team_env) == "off";
-  if ((!team_off || command == "team") && !ax::load_team_files(cfg.cwd, term, tty_in, team)) return 1;
+  const bool team_off = in.team_flag ? !*in.team_flag : team_env && std::string(team_env) == "off";
+  const bool team_command = in.command == "team";
+  if ((!team_off || team_command) && !ax::load_team_files(cfg.cwd, term, may_ask, team)) return 1;
   bool team_on = false;
-  if (std::string why; !ax::team_enabled(team_flag, team, team_on, why)) return fail(why);
-  if (team_on && !resuming) ax::orchestrator_choice(team, provider, model, cfg.effort, effort_set);
-  if (command == "team") {
-    if (!prompt.empty()) return fail("serane team doesn't take anything else");
-    if (std::string why; !ax::set_provider(cfg, provider, model, why, false)) term.styled(ax::ansi::yellow, ax::visible(why) + "\n");
+  if (std::string why; !ax::team_enabled(in.team_flag, team, team_on, why)) return fail(why);
+  if (team_on && !in.resuming())
+    ax::orchestrator_choice(team, in.provider, in.model, cfg.effort, in.effort_set);
+  if (team_command) {
+    if (!in.prompt.empty()) return fail("serane team doesn't take anything else");
+    if (std::string why; !ax::set_provider(cfg, in.provider, in.model, why, false))
+      term.styled(ax::ansi::yellow, ax::visible(why) + "\n");
     ax::print_team(term, team, cfg, team_on);
     return 0;
   }
 
-  const bool interactive = prompt.empty() && tty_in && isatty(STDOUT_FILENO);
+  std::string prompt = in.prompt, first;  // first: the prompt that an interactive session starts with
+  if (in.stay && may_ask && isatty(STDOUT_FILENO)) first.swap(prompt);
+  const bool interactive = prompt.empty() && may_ask && isatty(STDOUT_FILENO);
   std::unique_ptr<ax::SessionLog> log;
   ax::SavedSession saved;
-  std::string error;
-  cfg.save = !no_save;
-  if (resuming) {
-    if (!resume_id) {
-      const auto sessions = ax::list_sessions(cfg.cwd);
-      if (sessions.empty()) return fail("there are no saved conversations from this folder");
-      what.id = resume_last ? sessions[0].id : ax::choose_session(sessions, term);
-      if (what.id.empty()) return 1;
-    }
-    what.provider = provider;
-    what.model = model;
-    if (effort_set) what.effort = cfg.effort;
-    if (!ax::open_session(what, cfg, log, saved, error)) return fail(error);
-  } else if (!ax::set_provider(cfg, provider, model, error)) {
-    // A session can start without a provider: the user connects one, or chooses between several, in it.
-    const char* named = env("SERANE_PROVIDER");
-    const std::string wanted = !provider.empty() ? provider : named ? named : "";
-    const ax::Provider* p = ax::find_provider(wanted);
-    if (!interactive || !ax::provider_config_error().empty() || (!wanted.empty() && (!p || ax::connection(*p) != ax::Connection::None)))
-      return fail(error);
-    if (!wanted.empty()) term.styled(ax::ansi::yellow, ax::visible(p->label) + " isn't connected yet\n");
-    cfg.provider.clear();
-    cfg.model.clear();
+  cfg.save = !in.no_save;
+  if (in.resuming()) {
+    if (const auto status = resume(in, term, log, saved)) return *status;
+  } else {
+    if (const auto status = choose_provider(in, term, interactive)) return *status;
+    ax::apply_defaults(cfg, !in.model.empty() || env("SERANE_MODEL"), in.effort_set);
   }
-  if (!resuming) ax::apply_defaults(cfg, !model.empty() || env("SERANE_MODEL"), effort_set);
-  if (!ax::apply_team(cfg, team, team_flag, term, interactive)) return 1;
+  if (!ax::apply_team(cfg, team, in.team_flag, term, interactive)) return 1;
 
   ax::stop_processes_on({SIGTERM, SIGHUP});
-  load_plugins();
+  load_plugins(cfg, term, may_ask);
   if (cfg.plugins) {
     std::string rest;
-    if (!interactive && cfg.plugins->answered(prompt, rest)) return fail("a command that a plugin answers needs an interactive session");
+    if (!interactive && cfg.plugins->answered(prompt, rest))
+      return fail("a command that a plugin answers needs an interactive session");
     if (std::string text = cfg.plugins->expand(prompt); !text.empty()) prompt = std::move(text);
   }
   ax::McpManager mcp;
-  mcp.start(use_mcp ? mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get()) : ax::hook_servers(cfg.plugins.get()), cfg.cwd);  // connects while you type
+  mcp.start(in.use_mcp ? mcp_servers(cfg.cwd, term, may_ask, cfg.plugins.get()) : ax::hook_servers(cfg.plugins.get()),
+            cfg.cwd);  // connects while you type
   cfg.hooks = ax::connect_hooks(cfg.plugins.get(), mcp);
   ax::TerminalFrontend fe(term, cfg.show_thinking);
-  cfg.wakes = prompt.empty() && !no_wake;  // interactive sessions only: someone sees and approves woken turns
+  cfg.wakes = prompt.empty() && !in.no_wake;  // interactive sessions only: someone sees and approves woken turns
   cfg.leave_running = !prompt.empty();
   cfg.reasoning_summaries = prompt.empty() || isatty(STDOUT_FILENO);  // a script has no use for them
   auto agent = std::make_unique<ax::Agent>(cfg, &fe, &mcp, &ax::g_cancel);
   const std::string title = saved.title;
-  if (resuming) agent->resume(std::move(log), std::move(saved), what.fork);
+  if (in.resuming()) agent->resume(std::move(log), std::move(saved), in.what.fork);
   ax::Repl repl(term, mcp, fe, std::move(agent));
   if (isatty(STDOUT_FILENO))
     repl.status().set_host(ax::make_terminal_host(env, resume_token, [&](const std::string& s) { term.report(s); }));
@@ -651,13 +684,10 @@ int main(int argc, char** argv) {
       for (const auto& line : processes.leave_running()) term.styled(ax::ansi::yellow, "left running: " + ax::visible(line) + "\n");
     if (!processes.list().empty()) term.styled(ax::ansi::yellow, "stopping these processes, because serane is exiting\n");
   } else {
-    repl.allow_resume(ax::program_to_resume(argv[0], cfg.cwd));
-    auto start = [&](bool banner) {
-      if (banner) repl.print_start();
-      if (resuming) repl.print_continuing(title, what.fork ? what.id : "");
-      attach_all();
-    };
-    start(true);
+    repl.allow_resume(ax::program_to_resume(program, cfg.cwd));
+    repl.print_start();
+    if (in.resuming()) repl.print_continuing(title, in.what.fork ? in.what.id : "");
+    attach_all();
     term.styled(ax::ansi::dim, "Ctrl-C interrupts · /history lists saved chats · /mcp lists MCP servers · /exit or Ctrl-D quits\n\n");
     ax::run_text(repl, fe);
   }
@@ -665,4 +695,63 @@ int main(int argc, char** argv) {
   ax::stop_all_processes();
   std::fflush(stdout);
   std::_Exit(rc);  // MCP children get EOF on stdin and exit
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  // Run by commands, so it's kept apart from everything else serane does.
+  if (argc > 2 && std::string(argv[1]) == "mcp" && std::string(argv[2]) == "call") return ax::run_mcp_call(argc - 3, argv + 3);
+
+  const std::string resume_token = ax::take_resume_token();
+  if (argc > 1 && std::string(argv[1]) == "--relay-protocol") return std::printf("%d\n", ax::kRelayProtocol), 0;
+  if (argc == 3 && std::string(argv[1]) == "--relay-bridge") return ax::run_relay_bridge(argv[2]);
+  if (argc > 1 && std::string(argv[1]) == "ssh") return ax::run_ssh({argv + 2, argv + argc});
+  // Early, before the usage log or curl: doctor is read-only and offline unless --online.
+  if (argc > 1 && std::string(argv[1]) == "doctor") return ax::run_doctor({argv + 2, argv + argc});
+
+  Invocation in;
+  ax::Config& cfg = in.cfg;
+  cfg.color = isatty(STDOUT_FILENO) && !env("NO_COLOR");
+  if (const auto status = parse_arguments(argc, argv, in)) return *status;
+  if (!in.agent_id.empty() && cfg.max_turns > 0) {
+    std::fprintf(stderr, "serane: --max-turns can't be used with --agent\n");
+    return 2;
+  }
+  if (!read_switches(in)) return 2;
+  if (const std::string why = conflict(in); !why.empty()) {
+    std::fprintf(stderr, "serane: %s\n", why.c_str());
+    return 2;
+  }
+  if (in.command == "acp" && in.prompt == "login") {  // how ACP clients start the sign-in that `serane acp` offers
+    in.command = "login";
+    in.prompt.clear();
+  }
+  // Before reading any settings, and before any thread starts.
+  if (in.command == "acp") {
+    if (!ax::load_login_env())
+      std::fputs("serane: couldn't load your login shell's environment, so some commands may not be found\n", stderr);
+    ax::reload_providers();
+  }
+  if (!read_environment(cfg, in.compact_at_set)) return 2;
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGCHLD, SIG_DFL);  // if our parent ignored it, we would never see exit codes
+  curl_global_init(CURL_GLOBAL_DEFAULT);
+
+  if (in.command == "acp") {
+    ax::stop_processes_on({SIGTERM, SIGHUP, SIGINT});
+    return ax::run_acp_agent(cfg, in.provider, in.model);  // stdout is the protocol from here on
+  }
+
+  // No SA_RESTART: a Ctrl-C must interrupt a blocking read at the prompt.
+  struct sigaction sa {};
+  sa.sa_handler = on_sigint;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGINT, &sa, nullptr);
+
+  ax::Term term(cfg.color);
+  const bool may_ask = isatty(STDIN_FILENO);
+  if (!in.command.empty() && in.command != "team") return run_command(in, term, may_ask);
+  if (!in.agent_id.empty()) drive_agent(in, term, may_ask);
+  return run_session(in, term, may_ask, resume_token, argv[0]);
 }

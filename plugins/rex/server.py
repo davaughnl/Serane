@@ -26,30 +26,37 @@ class Connection:
     def send(self, message):
         print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
 
-    def read(self):
-        while True:
-            line = sys.stdin.readline()
-            if not line: return None
-            try: message = json.loads(line)
-            except ValueError: continue
-            if isinstance(message, dict): return message
+    def messages(self):
+        """The objects read from stdin, until it ends. Other lines are ignored."""
+        for line in iter(sys.stdin.readline, ""):
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict):
+                yield message
 
     def requests(self):
+        incoming = self.messages()
         while True:
-            message = self.waiting.pop(0) if self.waiting else self.read()
-            if message is None: return
-            if "method" in message and "id" in message: yield message
+            message = self.waiting.pop(0) if self.waiting else next(incoming, None)
+            if message is None:
+                return
+            if "method" in message and "id" in message:
+                yield message
 
     def ask(self, method):
         self.asked += 1
-        id = f"rex-{self.asked}"
-        self.send({"id": id, "method": method, "params": {}})
-        while True:
-            message = self.read()
-            if message is None: raise Problem("serane is gone")
-            if message.get("id") != id or "method" in message: self.waiting.append(message)
-            elif "result" in message: return message["result"]
-            else: raise Problem("this needs an interactive session of a serane that lets plugins see processes")
+        wanted = f"rex-{self.asked}"
+        self.send({"id": wanted, "method": method, "params": {}})
+        for message in self.messages():
+            if message.get("id") != wanted or "method" in message:
+                self.waiting.append(message)
+            elif "result" in message:
+                return message["result"]
+            else:
+                raise Problem("this needs an interactive session of a serane that lets plugins see processes")
+        raise Problem("serane is gone")
 
 
 class Rex:
@@ -68,16 +75,24 @@ class Rex:
             raise Problem(f"couldn't run {self.program}: {e}")
 
     def split(self, argv, label, cwd, below=False, percent=50, focus=False, beside=None):
-        label = label if len(label) <= 40 else label[:39] + "…"
-        r = self.run("split", f"--block={beside or self.own}", "--split=" + ("below" if below else "right"), f"--ratio={percent}",
-                     "--focus=" + ("true" if focus else "false"), "--shell=none", f"--label={label}", f"--cwd={cwd}", "--json", "--", *argv)
-        try: return json.loads(r.stdout)["block_ids"][0]
+        """Opens a pane running `argv` next to block `beside`, ours if none, and returns its id."""
+        options = {"block": beside or self.own, "split": "below" if below else "right", "ratio": percent,
+                   "focus": "true" if focus else "false", "shell": "none",
+                   "label": label if len(label) <= 40 else label[:39] + "…", "cwd": cwd}
+        r = self.run("split", *(f"--{name}={value}" for name, value in options.items()), "--json", "--", *argv)
+        try:
+            return json.loads(r.stdout)["block_ids"][0]
         except (ValueError, KeyError, IndexError, TypeError):
             raise Problem("Rex couldn't open a pane: " + printable((r.stderr or r.stdout).strip()[:300]))
 
-    def has(self, id): return bool(id) and self.run("block", "inspect", id, "--json").returncode == 0
-    def focus(self, id): self.run("block", "focus", id)
-    def close(self, id): self.run("block", "close", id)
+    def has(self, block):
+        return bool(block) and self.run("block", "inspect", block, "--json").returncode == 0
+
+    def focus(self, block):
+        self.run("block", "focus", block)
+
+    def close(self, block):
+        self.run("block", "close", block)
 
 
 def git(cwd, *args, ok=(0,)):
@@ -90,23 +105,37 @@ def git(cwd, *args, ok=(0,)):
     return r.stdout.decode(errors="replace")
 
 
+def base_commit(top):
+    """HEAD, or the empty tree before the first commit."""
+    head = git(top, "rev-parse", "--verify", "--quiet", "HEAD", ok=(0, 1)).strip()
+    return head or git(top, "hash-object", "-t", "tree", os.devnull).strip()
+
+
+def colored(lines):
+    """The diff's lines as they are shown: headers bold, added green, removed red, positions cyan."""
+    header = False
+    for line in lines:
+        header = line.startswith("diff --git ") or (header and not line.startswith("@@"))
+        color = "1" if header else {"+": "32", "-": "31", "@": "36"}.get(line[:1])
+        yield f"\x1b[{color}m{printable(line)}\x1b[0m" if color else printable(line)
+
+
 def diff_text(cwd):
     """All that changed since the last commit, new files included, with colors. "" if nothing did."""
     top = git(cwd, "rev-parse", "--show-toplevel").rstrip("\n")
-    base = git(top, "rev-parse", "--verify", "--quiet", "HEAD", ok=(0, 1)).strip() or git(top, "hash-object", "-t", "tree", os.devnull).strip()
     plain = ("--no-color", "--no-ext-diff", "--no-textconv")
-    text = git(top, "diff", *plain, "-M", base)
+    text = git(top, "diff", *plain, "-M", base_commit(top))
     new = [f for f in git(top, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if f]
-    for f in new[:MAX_FILES]:
-        if len(text) > MAX_TEXT: break
-        text += git(top, "diff", *plain, "--no-index", "--", os.devnull, f, ok=(0, 1))
-    out, header = [], False
-    for line in text[:MAX_TEXT].split("\n"):
-        header = line.startswith("diff --git ") or (header and not line.startswith("@@"))
-        color = "1" if header else {"+": "32", "-": "31", "@": "36"}.get(line[:1])
-        out.append(f"\x1b[{color}m{printable(line)}\x1b[0m" if color else printable(line))
-    if len(new) > MAX_FILES or len(text) > MAX_TEXT: out.append("… there is more than is shown here")
-    return "\n".join(out) if text else ""
+    for path in new[:MAX_FILES]:
+        if len(text) > MAX_TEXT:
+            break
+        text += git(top, "diff", *plain, "--no-index", "--", os.devnull, path, ok=(0, 1))
+    if not text:
+        return ""
+    out = list(colored(text[:MAX_TEXT].split("\n")))
+    if len(new) > MAX_FILES or len(text) > MAX_TEXT:
+        out.append("… there is more than is shown here")
+    return "\n".join(out)
 
 
 class Panes:
@@ -115,62 +144,88 @@ class Panes:
         self.logs = {}  # log file: pane
         self.diff, self.folder = None, None
 
-    def process(self, id):
-        """Process `id`, or the newest one."""
-        found = [p for p in self.serane.ask("serane/processes")["processes"] if id is None or p["id"] == id]
-        if not found: raise Problem("there is no process to show" if id is None else f"there is no process {id}")
-        p = found[-1]
-        if not p["log"]: raise Problem(f"the output of process {p['id']} isn't kept")
-        return p
+    def process(self, number):
+        """Process `number`, or the newest one."""
+        found = [p for p in self.serane.ask("serane/processes")["processes"] if number is None or p["id"] == number]
+        if not found:
+            raise Problem("there is no process to show" if number is None else f"there is no process {number}")
+        process = found[-1]
+        if not process["log"]:
+            raise Problem(f"the output of process {process['id']} isn't kept")
+        return process
 
     def need_rex(self):
-        if not self.rex.usable: raise Problem("panes need the Rex terminal, outside tmux and screen")
+        if not self.rex.usable:
+            raise Problem("panes need the Rex terminal, outside tmux and screen")
 
-    def show_process(self, id, cwd, by_user):
-        p = self.process(id)
-        pane = self.logs.get(p["log"])
-        if self.rex.has(pane):
-            if by_user: self.rex.focus(pane)
-            return f"process {p['id']} already has a pane"
-        title = f"{p['id']}: {printable(p['command'])}"
-        follow = [sys.executable, os.path.join(HERE, "follow.py"), p["log"], str(os.getpid()), title]
-        # Logs share one row under serane, so another one doesn't make the conversation smaller.
-        beside = next((q for q in reversed(list(self.logs.values())) if self.rex.has(q)), None)
-        self.logs.pop(p["log"], None)
-        self.logs[p["log"]] = self.rex.split(follow, title, cwd, below=not beside, percent=50 if beside else 30, beside=beside)
-        return f"process {p['id']} is in a pane below"
+    def has_pane(self, log):
+        return self.rex.has(self.logs.get(log))
 
-    def close_process(self, id):
-        wanted = list(self.logs) if id is None else [self.process(id)["log"]]
-        open = [log for log in wanted if self.rex.has(self.logs.get(log))]
-        for log in open: self.rex.close(self.logs[log])
-        for log in wanted: self.logs.pop(log, None)
-        if not open: raise Problem("no process has a pane" if id is None else f"process {id} has no pane")
-        return "closed; the process goes on" if len(open) == 1 else f"closed {len(open)} panes; the processes go on"
+    def show_process(self, number, cwd, by_user):
+        process = self.process(number)
+        log = process["log"]
+        if self.has_pane(log):
+            if by_user:
+                self.rex.focus(self.logs[log])
+            return f"process {process['id']} already has a pane"
+        self.logs[log] = self.follow(log, f"{process['id']}: {printable(process['command'])}", cwd)
+        return f"process {process['id']} is in a pane below"
+
+    def follow(self, log, title, cwd):
+        """A new pane following `log`. Logs share one row under serane, so another one doesn't make the
+        conversation smaller."""
+        argv = [sys.executable, os.path.join(HERE, "follow.py"), log, str(os.getpid()), title]
+        beside = next((pane for pane in reversed(list(self.logs.values())) if self.rex.has(pane)), None)
+        self.logs.pop(log, None)  # to the end, as the latest one
+        return self.rex.split(argv, title, cwd, below=not beside, percent=50 if beside else 30, beside=beside)
+
+    def close_process(self, number):
+        wanted = list(self.logs) if number is None else [self.process(number)["log"]]
+        shown = [log for log in wanted if self.has_pane(log)]
+        for log in shown:
+            self.rex.close(self.logs[log])
+        for log in wanted:
+            self.logs.pop(log, None)
+        if not shown:
+            raise Problem("no process has a pane" if number is None else f"process {number} has no pane")
+        return "closed; the process goes on" if len(shown) == 1 else f"closed {len(shown)} panes; the processes go on"
+
+    def write_diff(self, text):
+        """Saves the diff to a file only the user can read, closing the pane that shows the old one."""
+        self.folder = self.folder or tempfile.mkdtemp(prefix="serane-rex-")
+        path = os.path.join(self.folder, "diff")
+        with open(path + ".new", "w", encoding="utf-8", errors="replace") as f:
+            f.write(text)
+        if self.diff:
+            self.rex.close(self.diff)
+        os.replace(path + ".new", path)
+        return path
 
     def show_diff(self, cwd, by_user):
         text = diff_text(cwd)
-        if not text: return "nothing has changed since the last commit"
-        self.folder = self.folder or tempfile.mkdtemp(prefix="serane-rex-")  # only the user can read it
-        path = os.path.join(self.folder, "diff")
-        with open(path + ".new", "w", encoding="utf-8", errors="replace") as f: f.write(text)
-        if self.diff: self.rex.close(self.diff)
-        os.replace(path + ".new", path)
+        if not text:
+            return "nothing has changed since the last commit"
+        path = self.write_diff(text)
         # Whatever $LESS says, it stays open when the text fits (-+F) and at its end (-+E), and shows the file as it is (-L).
-        self.diff = self.rex.split(["less", "-R", "-L", "-+F", "-+E", "-Pq closes this", "--", path], "diff", cwd, focus=by_user)
+        less = ["less", "-R", "-L", "-+F", "-+E", "-Pq closes this", "--", path]
+        self.diff = self.rex.split(less, "diff", cwd, focus=by_user)
         return "the diff is in a pane on the right"
 
     def close_diff(self):
-        if not self.rex.has(self.diff): raise Problem("no diff is open")
+        if not self.rex.has(self.diff):
+            raise Problem("no diff is open")
         self.rex.close(self.diff)
         self.diff = None
         return "closed"
 
     def close_all(self):
         for pane in [*self.logs.values(), *([self.diff] if self.diff else [])]:
-            try: self.rex.close(pane)
-            except Problem: pass
-        if self.folder: shutil.rmtree(self.folder, ignore_errors=True)
+            try:
+                self.rex.close(pane)
+            except Problem:
+                pass
+        if self.folder:
+            shutil.rmtree(self.folder, ignore_errors=True)
 
 
 WHAT = {"show": {"type": "string", "enum": ["process", "diff"], "description": "A background process's live output, or the uncommitted changes"},
@@ -185,29 +240,80 @@ TOOLS = [
 
 
 def number(text):
-    if not text: return None
-    if not text.isdecimal(): raise Problem("use /pane, /pane <process id> or /pane close [<process id>]")
+    if not text:
+        return None
+    if not text.isdecimal():
+        raise Problem("use /pane, /pane <process id> or /pane close [<process id>]")
     return int(text)
 
 
 def command(panes, params):
+    """/pane and /diff."""
     cwd, words = params["cwd"], params.get("arguments", "").split()
     diff, close = params["command"] == "diff", words[:1] == ["close"]
-    id = None if diff else number(" ".join(words[close:]))
+    wanted = None if diff else number(" ".join(words[close:]))
     panes.need_rex()
-    if diff: return panes.show_diff(cwd, by_user=True)
-    return panes.close_process(id) if close else panes.show_process(id, cwd, by_user=True)
+    if diff:
+        return panes.show_diff(cwd, by_user=True)
+    if close:
+        return panes.close_process(wanted)
+    return panes.show_process(wanted, cwd, by_user=True)
 
 
 def tool(panes, params):
+    """open_pane and close_pane."""
     args, name = params.get("arguments") or {}, params["name"]
-    show, id = args.get("show"), args.get("id")
-    if name not in ("open_pane", "close_pane") or show not in ("process", "diff"): raise Problem("no such tool, or nothing to show")
-    if id is not None and type(id) is not int: raise Problem("id must be a process's number")
+    show, wanted = args.get("show"), args.get("id")
+    if name not in ("open_pane", "close_pane") or show not in ("process", "diff"):
+        raise Problem("no such tool, or nothing to show")
+    if wanted is not None and type(wanted) is not int:
+        raise Problem("id must be a process's number")
     panes.need_rex()
     cwd = os.environ.get("SERANE_PROJECT_DIR") or os.getcwd()
-    if name == "open_pane": return panes.show_diff(cwd, by_user=False) if show == "diff" else panes.show_process(id, cwd, by_user=False)
-    return panes.close_diff() if show == "diff" else panes.close_process(id)
+    if name == "close_pane":
+        return panes.close_diff() if show == "diff" else panes.close_process(wanted)
+    if show == "diff":
+        return panes.show_diff(cwd, by_user=False)
+    return panes.show_process(wanted, cwd, by_user=False)
+
+
+def initialize(panes, params):
+    return {"protocolVersion": params.get("protocolVersion"), "capabilities": {"tools": {}},
+            "serverInfo": {"name": "rex", "version": "1.0.0"}}
+
+
+def list_tools(panes, params):
+    return {"tools": TOOLS if panes.rex.usable else []}
+
+
+def ping(panes, params):
+    return {}
+
+
+def run_command(panes, params):
+    try:
+        return {"text": command(panes, params)}
+    except Problem as e:
+        return {"error": str(e)}
+
+
+def call_tool(panes, params):
+    try:
+        text, failed = tool(panes, params), False
+    except Problem as e:
+        text, failed = str(e), True
+    return {"content": [{"type": "text", "text": text}], "isError": failed}
+
+
+METHODS = {"initialize": initialize, "tools/list": list_tools, "ping": ping, "serane/command": run_command,
+           "tools/call": call_tool}
+
+
+def answer(panes, request):
+    handler = METHODS.get(request["method"])
+    if not handler:
+        return {"id": request["id"], "error": {"code": -32601, "message": "unknown method"}}
+    return {"id": request["id"], "result": handler(panes, request.get("params") or {})}
 
 
 def main():
@@ -216,25 +322,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())
     try:
         for request in connection.requests():
-            method, params = request["method"], request.get("params") or {}
-            answer = {"id": request["id"]}
-            if method == "initialize":
-                answer["result"] = {"protocolVersion": params.get("protocolVersion"), "capabilities": {"tools": {}},
-                                    "serverInfo": {"name": "rex", "version": "1.0.0"}}
-            elif method == "tools/list":
-                answer["result"] = {"tools": TOOLS if panes.rex.usable else []}
-            elif method == "ping":
-                answer["result"] = {}
-            elif method == "serane/command":
-                try: answer["result"] = {"text": command(panes, params)}
-                except Problem as e: answer["result"] = {"error": str(e)}
-            elif method == "tools/call":
-                try: text, failed = tool(panes, params), False
-                except Problem as e: text, failed = str(e), True
-                answer["result"] = {"content": [{"type": "text", "text": text}], "isError": failed}
-            else:
-                answer["error"] = {"code": -32601, "message": "unknown method"}
-            connection.send(answer)
+            connection.send(answer(panes, request))
     except BrokenPipeError:
         pass
     finally:

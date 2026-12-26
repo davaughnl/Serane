@@ -32,16 +32,45 @@ bool ask_trust(const std::string& project, Term& term) {
   term.mark_line_start();
   return read == ReadResult::Line && (answer == "y" || answer == "Y" || answer == "yes");
 }
+
+// Whether the folder's own team.json counts. Asks, if it has one, isn't trusted yet and `may_ask`.
+bool settle_trust(const std::string& cwd, Term& term, bool may_ask) {
+  if (project_trusted(cwd)) return true;
+  std::error_code ec;
+  const std::string project = project_team_file(cwd);
+  if (!may_ask || !std::filesystem::exists(project, ec) || !ask_trust(project, term)) return false;
+  trust_project(cwd);
+  return true;
+}
+
+// Plain /team: the editor where there are dialogs, else the roles.
+void show_team(Repl& repl) {
+  const Config& cfg = repl.agent().config();
+  if (repl.dialog) edit_team(repl);
+  else if (cfg.team) print_team(repl.term(), *cfg.team, cfg, true);
+  else repl.term().out("team mode is off; /team on turns it on\n");
+}
+
+// /team on and /team off. A failure to turn it on has already been explained.
+void switch_team(Repl& repl, bool on) {
+  Agent& agent = repl.agent();
+  Term& term = repl.term();
+  Config& cfg = agent.config();
+  if (on) {
+    TeamConfig team;
+    if (!load_team_files(cfg.cwd, term, can_ask_user(), team) ||
+        !apply_team(cfg, std::move(team), true, term, repl.dialog != nullptr))
+      return;
+  } else {
+    cfg.team = nullptr;
+  }
+  term.out(std::string("team mode ") + (on ? "on" : "off") +
+           (agent.started() ? ": it applies from the next conversation (/clear starts one)\n" : "\n"));
+}
 }  // namespace
 
 bool load_team_files(const std::string& cwd, Term& term, bool may_ask, TeamConfig& team) {
-  std::error_code ec;
-  const std::string project = project_team_file(cwd);
-  bool trusted = project_trusted(cwd);
-  if (!trusted && may_ask && std::filesystem::exists(project, ec) && ask_trust(project, term)) {
-    trust_project(cwd);
-    trusted = true;
-  }
+  const bool trusted = settle_trust(cwd, term, may_ask);
   std::string skipped, error;
   if (!load_team(cwd, trusted, team, skipped, error)) return fail(term, error);
   if (!skipped.empty()) term.styled(ansi::yellow, "skipping " + skipped + ": folder not trusted yet\n");
@@ -70,27 +99,10 @@ void print_team(Term& term, const TeamConfig& team, const Config& cfg, bool on) 
 }
 
 bool team_command(const std::string& input, Repl& repl) {
-  if (input != "/team" && input != "/team on" && input != "/team off") return false;
-  Agent& agent = repl.agent();
-  Term& term = repl.term();
-  Config& cfg = agent.config();
-  if (input == "/team") {
-    if (repl.dialog) edit_team(repl);
-    else if (cfg.team) print_team(term, *cfg.team, cfg, true);
-    else term.out("team mode is off; /team on turns it on\n");
-    return true;
-  }
-  const bool on = input == "/team on";
-  if (on) {
-    TeamConfig team;
-    if (!load_team_files(cfg.cwd, term, can_ask_user(), team) ||
-        !apply_team(cfg, std::move(team), true, term, repl.dialog != nullptr))
-      return true;
-  } else {
-    cfg.team = nullptr;
-  }
-  term.out(std::string("team mode ") + (on ? "on" : "off") +
-           (agent.started() ? ": it applies from the next conversation (/clear starts one)\n" : "\n"));
+  if (input == "/team") show_team(repl);
+  else if (input == "/team on") switch_team(repl, true);
+  else if (input == "/team off") switch_team(repl, false);
+  else return false;
   return true;
 }
 

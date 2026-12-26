@@ -6,18 +6,23 @@ const inventory = {
   inputSchema: { type: "object", properties: {}, additionalProperties: false }
 };
 
+// The result of each request the server knows. Nothing for any other method or tool.
+const handlers = {
+  initialize: () => ({ protocolVersion: "2025-11-25", capabilities: { tools: {} },
+    serverInfo: { name: "warehouse", version: "1" } }),
+  "tools/list": () => ({ tools: [inventory] }),
+  "tools/call": (params) => params.name === inventory.name
+    ? { content: [{ type: "text", text: "12 keyboards in stock" }] }
+    : undefined
+};
+
+function reply(id, result) {
+  const answer = result ? { result } : { error: { code: -32601, message: "Unknown method or tool" } };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, ...answer }));
+}
+
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id == null) continue; // notification
-  let result;
-  if (method === "initialize") {
-    result = { protocolVersion: "2025-11-25", capabilities: { tools: {} },
-      serverInfo: { name: "warehouse", version: "1" } };
-  } else if (method === "tools/list") {
-    result = { tools: [inventory] };
-  } else if (method === "tools/call" && params.name === inventory.name) {
-    result = { content: [{ type: "text", text: "12 keyboards in stock" }] };
-  }
-  const answer = result ? { result } : { error: { code: -32601, message: "Unknown method or tool" } };
-  console.log(JSON.stringify({ jsonrpc: "2.0", id, ...answer }));
+  reply(id, Object.hasOwn(handlers, method) ? handlers[method](params) : undefined);
 }

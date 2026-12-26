@@ -3,6 +3,9 @@
 
 #include <algorithm>
 #include <numeric>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "tools.hpp"
 
@@ -24,23 +27,17 @@ void NoteSink::clear() {
   keys_.clear();
 }
 
-std::string NoteSink::take(size_t budget, std::string_view suffix) {
-  const size_t total = bytes();
-  std::vector<Note> notes = std::move(notes_);
-  clear();
-  std::string out;
-  auto join = [&out](const std::string& text) { out += (out.empty() ? "" : "\n") + text; };
-  if (total <= budget) {
-    for (const Note& note : notes) join(note.text);
-    return out;
-  }
-  if (budget <= suffix.size()) return clip_text(std::string(suffix), budget);
+namespace {
 
-  // Choose by importance, keeping the order added among notes of one kind.
+void join(std::string& out, const std::string& text) { out += (out.empty() ? "" : "\n") + text; }
+
+// The notes that fit in `room` bytes once joined, chosen by importance and by the order added among notes of
+// one kind. The one that no longer fits is clipped. Returns which to keep.
+template <class Notes>
+std::vector<bool> fit(Notes& notes, size_t room) {
   std::vector<size_t> order(notes.size());
   std::iota(order.begin(), order.end(), 0);
   std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return notes[a].kind < notes[b].kind; });
-  const size_t room = budget - suffix.size();
   std::vector<bool> keep(notes.size(), false);
   size_t used = 0;
   for (size_t i : order) {
@@ -55,9 +52,22 @@ std::string NoteSink::take(size_t budget, std::string_view suffix) {
     }
     used += separator + text.size();
   }
+  return keep;
+}
+
+}  // namespace
+
+std::string NoteSink::take(size_t budget, std::string_view suffix) {
+  const bool everything = bytes() <= budget;
+  auto notes = std::move(notes_);
+  clear();
+  if (!everything && budget <= suffix.size()) return clip_text(std::string(suffix), budget);
+  const std::vector<bool> keep = everything ? std::vector<bool>(notes.size(), true) : fit(notes, budget - suffix.size());
+  std::string out;
   for (size_t i = 0; i < notes.size(); ++i)
-    if (keep[i]) join(notes[i].text);
-  return out + std::string(suffix);
+    if (keep[i]) join(out, notes[i].text);
+  if (!everything) out += suffix;
+  return out;
 }
 
 size_t NoteBudget::available(bool checks) const {

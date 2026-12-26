@@ -2,6 +2,9 @@
 
 #include <cstdlib>
 #include <functional>
+#include <optional>
+#include <string>
+#include <utility>
 
 #include "agent.hpp"
 #include "chatgpt.hpp"
@@ -74,38 +77,45 @@ bool sign_in(Dialog& dialog, Term& term) {
   return ok;
 }
 
-// Asks for a key until `accepts` takes one, and saves it. `accepts` may take a key it couldn't check, and
-// say why in `error`.
-bool ask_key(Dialog& dialog, Term& term, const std::string& label, const std::string& key_env,
-             const std::function<bool(const std::string& key, std::string& error)>& accepts) {
+using KeyCheck = std::function<bool(const std::string& key, std::string& error)>;
+
+Question key_question(const std::string& label) {
   Question question;
   question.title = label + " API key";
   question.subtitle = "Kept in ~/.serane/keys.json, readable only by you. The model and its commands don't get it.";
   question.placeholder = "paste the key";
   question.secret = true;
-  for (;;) {
-    const std::optional<std::string> key = dialog.ask(question);
-    if (!key) return false;
+  return question;
+}
+
+bool keep_key(Term& term, const std::string& label, const std::string& key_env, const std::string& key,
+              const std::string& unchecked) {
+  std::string why;
+  if (!save_key(key_env, key, why)) {
+    term.styled(ansi::red, "couldn't save the key: " + visible(why) + "\n");
+    return false;
+  }
+  term.styled(ansi::green, "connected " + label + "\n");
+  if (!unchecked.empty()) term.styled(ansi::yellow, "the key isn't checked yet: " + visible(unchecked) + "\n");
+  return true;
+}
+
+// Asks for a key until `accepts` takes one, and saves it. `accepts` may take a key it couldn't check, and
+// say why in `error`.
+bool ask_key(Dialog& dialog, Term& term, const std::string& label, const std::string& key_env, const KeyCheck& accepts) {
+  Question question = key_question(label);
+  while (const std::optional<std::string> key = dialog.ask(question)) {
     if (key->find_first_of(" \t\r\n") != std::string::npos) {
       question.subtitle = "That has spaces in it, so it isn't a key. Try again.";
       continue;
     }
     dialog.busy("Checking the key", label);
     std::string error;
-    if (!accepts(*key, error)) {
-      if (g_cancel.exchange(false)) return false;
-      question.subtitle = label + " didn't accept it (" + error.substr(0, 120) + "). Try again.";
-      continue;
-    }
-    std::string why;
-    if (!save_key(key_env, *key, why)) {
-      term.styled(ansi::red, "couldn't save the key: " + visible(why) + "\n");
-      return false;
-    }
-    term.styled(ansi::green, "connected " + label + "\n");
-    if (!error.empty()) term.styled(ansi::yellow, "the key isn't checked yet: " + visible(error) + "\n");
-    return true;
+    if (accepts(*key, error)) return keep_key(term, label, key_env, *key, error);
+    if (g_cancel.exchange(false)) return false;
+    question.subtitle = label + " didn't accept it (" + error.substr(0, 120) + "). Try again.";
   }
+  return false;
 }
 
 void connect_web(Dialog& dialog, Term& term) {
@@ -158,17 +168,50 @@ std::optional<std::string> pick_action(Dialog& dialog, const Provider& p, Connec
   return dialog.pick(std::move(choices));
 }
 
+// Signs in or takes a key, whichever the provider needs.
+bool set_up(Dialog& dialog, Term& term, const Config& cfg, const Provider& p) {
+  if (p.id == "chatgpt") return sign_in(dialog, term);
+  const auto check = [&](const std::string& key, std::string& error) { return check_key(p, key, cfg, error); };
+  return ask_key(dialog, term, p.label, p.key_env, check);
+}
+
+// What choosing a provider led to: the provider to use, or that the user backed out of it, or that it
+// needs setting up (again).
+enum class Outcome { Use, Back, SetUp };
+
+Outcome choose(Dialog& dialog, Term& term, const Provider& p, bool named) {
+  const Connection now = connection(p);
+  if (now == Connection::NotNeeded || (now == Connection::Environment && named)) return Outcome::Use;
+  if (now == Connection::None) return Outcome::SetUp;
+  const std::optional<std::string> action = pick_action(dialog, p, now);
+  if (action == "use") return Outcome::Use;
+  if (action == "forget") forget(p, term);
+  return !action || action == "forget" ? Outcome::Back : Outcome::SetUp;
+}
+
+// The provider to disconnect, picked from those with something saved. Nothing if there is none, or on going back.
+std::optional<std::string> pick_saved(Dialog& dialog, Term& term) {
+  Choices choices{"Disconnect a provider"};
+  for (const Provider& p : providers())
+    if (listed(p) && saved_here(p)) choices.items.push_back({p.label, how(p), p.id});
+  if (!saved_key(web_backend().key_env()).empty()) choices.items.push_back(web_choice());
+  if (!choices.items.empty()) return dialog.pick(std::move(choices));
+  term.out("nothing to disconnect: serane has no saved sign-ins or keys\n");
+  return std::nullopt;
+}
+
 }  // namespace
 
 std::string connect_provider(Dialog& dialog, Term& term, const Config& cfg, const std::string& id) {
+  const bool named = !id.empty();
   if (id == web_backend().id()) {
     connect_web(dialog, term);
     return "";
   }
-  // Going back from a provider returns to the list, unless `id` named it.
   std::string selected = id;
-  for (;;) {
-    if (id.empty()) {
+  // Going back from a provider returns to the list, unless `id` named it.
+  do {
+    if (!named) {
       const std::optional<std::string> picked = pick_provider(dialog, selected);
       if (!picked) return "";
       selected = *picked;
@@ -182,48 +225,23 @@ std::string connect_provider(Dialog& dialog, Term& term, const Config& cfg, cons
       term.styled(ansi::yellow, "unknown provider " + visible(id) + "\n");
       return "";
     }
-    const Connection now = connection(*p);
-    if (now == Connection::NotNeeded || (now == Connection::Environment && !id.empty())) return p->id;
-    if (now != Connection::None) {
-      const std::optional<std::string> what = pick_action(dialog, *p, now);
-      if (what == "use") return p->id;
-      if (what == "forget") forget(*p, term);
-      if (!what || what == "forget") {
-        if (!id.empty()) return "";
-        continue;
-      }
-    }
-    const auto check = [&](const std::string& key, std::string& error) { return check_key(*p, key, cfg, error); };
-    if (p->id == "chatgpt" ? sign_in(dialog, term) : ask_key(dialog, term, p->label, p->key_env, check)) return p->id;
-    if (!id.empty()) return "";
-  }
+    const Outcome outcome = choose(dialog, term, *p, named);
+    if (outcome == Outcome::Use || (outcome == Outcome::SetUp && set_up(dialog, term, cfg, *p))) return p->id;
+  } while (!named);
+  return "";
 }
 
 std::string disconnect_provider(Dialog& dialog, Term& term, const std::string& id) {
-  std::string selected = id;
-  if (id.empty()) {
-    Choices choices{"Disconnect a provider"};
-    for (const Provider& p : providers())
-      if (listed(p) && saved_here(p)) choices.items.push_back({p.label, how(p), p.id});
-    if (!saved_key(web_backend().key_env()).empty()) choices.items.push_back(web_choice());
-    if (choices.items.empty()) {
-      term.out("nothing to disconnect: serane has no saved sign-ins or keys\n");
-      return "";
-    }
-    const std::optional<std::string> picked = dialog.pick(std::move(choices));
-    if (!picked) return "";
-    selected = *picked;
-  }
-  if (selected == web_backend().id()) {
+  const std::optional<std::string> selected = id.empty() ? pick_saved(dialog, term) : id;
+  if (!selected) return "";
+  if (*selected == web_backend().id()) {
     disconnect_web(term);
     return "";
   }
-  const Provider* p = find_provider(selected);
-  if (!p || !saved_here(*p)) {
-    term.styled(ansi::yellow, (p ? p->label + " has no saved sign-in or key" : "unknown provider " + visible(id)) + "\n");
-    return "";
-  }
-  return forget(*p, term) ? p->id : "";
+  const Provider* p = find_provider(*selected);
+  if (p && saved_here(*p)) return forget(*p, term) ? p->id : "";
+  term.styled(ansi::yellow, (p ? p->label + " has no saved sign-in or key" : "unknown provider " + visible(id)) + "\n");
+  return "";
 }
 
 }  // namespace ax

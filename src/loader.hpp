@@ -35,7 +35,6 @@ class Loader {
     std::lock_guard g(mu_);
     if (stop_) return;
     next_ = std::move(job);
-    ++asked_;
     if (!thread_.joinable()) thread_ = std::thread([this] { work(); });
     wake_.notify_all();
   }
@@ -47,27 +46,32 @@ class Loader {
   // Whether a job is running or waiting.
   bool busy() const {
     std::lock_guard g(mu_);
-    return done_ != asked_;
+    return running_ || next_;
   }
 
  private:
   void work() {
-    std::unique_lock lock(mu_);
-    for (;;) {
-      wake_.wait(lock, [&] { return stop_ || next_; });
-      if (stop_) return;
-      Job job = std::exchange(next_, nullptr);
-      const unsigned long ticket = asked_;
-      lock.unlock();
+    while (Job job = take()) {
       auto result = std::make_shared<const T>(job(stop_));
-      lock.lock();
-      if (stop_) return;
-      value_ = std::move(result);
-      if (!next_) done_ = ticket;
-      lock.unlock();
+      if (!publish(std::move(result))) return;
       if (ready_) ready_();
-      lock.lock();
     }
+  }
+  // Waits for the next job; an empty one means the loader is closing.
+  Job take() {
+    std::unique_lock lock(mu_);
+    wake_.wait(lock, [&] { return stop_ || next_; });
+    if (stop_) return {};
+    running_ = true;
+    return std::exchange(next_, nullptr);
+  }
+  // False if the loader closed while the job ran, which drops its result.
+  bool publish(Value result) {
+    std::lock_guard g(mu_);
+    if (stop_) return false;
+    value_ = std::move(result);
+    running_ = false;
+    return true;
   }
 
   std::function<void()> ready_;
@@ -77,7 +81,7 @@ class Loader {
   Job next_;
   Value value_;
   std::atomic<bool> stop_{false};
-  unsigned long asked_ = 0, done_ = 0;
+  bool running_ = false;  // a job has been taken and its result isn't in yet
 };
 
 }  // namespace ax

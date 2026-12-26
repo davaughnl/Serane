@@ -2,19 +2,33 @@
 
 #include <algorithm>
 #include <charconv>
+#include <optional>
 
 namespace ax {
+namespace {
 
-bool CompactionPolicy::parse(std::string_view text) {
-  const bool share = !text.empty() && text.back() == '%';
-  if (share) text.remove_suffix(1);
+// All of `text` as a number; empty text isn't one.
+std::optional<int64_t> whole_number(std::string_view text) {
   const char* const stop = text.data() + text.size();
   int64_t n = 0;
   const auto [end, err] = std::from_chars(text.data(), stop, n);
-  if (err != std::errc() || end != stop) return false;  // empty text is an error too
-  if (share ? n < 1 || n > kMaxPercent : n < 1000) return false;
-  if (share) percent = static_cast<int>(n);
-  tokens = share ? 0 : n;
+  if (err != std::errc() || end != stop) return {};
+  return n;
+}
+
+}  // namespace
+
+bool CompactionPolicy::parse(std::string_view text) {
+  if (!text.empty() && text.back() == '%') {
+    const auto share = whole_number(text.substr(0, text.size() - 1));
+    if (!share || *share < 1 || *share > kMaxPercent) return false;
+    percent = static_cast<int>(*share);
+    tokens = 0;
+  } else {
+    const auto count = whole_number(text);
+    if (!count || *count < 1000) return false;
+    tokens = *count;  // percent stays as it was, unused while tokens is set
+  }
   return true;
 }
 

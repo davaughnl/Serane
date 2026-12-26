@@ -10,11 +10,175 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <string>
+#include <string_view>
 
 namespace ax {
 namespace {
 
 constexpr size_t kHalf = 2 << 20;  // bytes kept from a command's start, and as many from its end
+
+// Keeps the start and the end of what a command prints, unless a sink takes it all.
+class Capture {
+ public:
+  Capture(ProcResult& result, const OutputSink& sink) : result_(result), sink_(sink) {}
+
+  bool stopped() const { return stopped_; }  // by the sink
+
+  // Reads what is there. Returns the last read() result: 0 once every writer has closed.
+  ssize_t drain(int fd) {
+    for (;;) {
+      const ssize_t r = read(fd, buffer_, sizeof buffer_);
+      if (r <= 0 || !add({buffer_, static_cast<size_t>(r)})) return r;
+    }
+  }
+
+  void finish() {
+    trim_tail(0);
+    result_.output += tail_;
+  }
+
+ private:
+  bool add(std::string_view chunk) {
+    if (sink_) {
+      stopped_ = !sink_(chunk);
+      return !stopped_;
+    }
+    const size_t head = std::min(chunk.size(), kHalf - result_.output.size());
+    result_.output.append(chunk.substr(0, head));
+    tail_.append(chunk.substr(head));
+    trim_tail(1 << 20);  // trimmed in large steps
+    return true;
+  }
+
+  void trim_tail(size_t slack) {
+    if (tail_.size() <= kHalf + slack) return;
+    result_.dropped += tail_.size() - kHalf;
+    tail_.erase(0, tail_.size() - kHalf);
+  }
+
+  ProcResult& result_;
+  const OutputSink& sink_;
+  std::string tail_;  // what follows the start; only its last half is kept
+  bool stopped_ = false;
+  char buffer_[16384];
+};
+
+// A spawned child, waited for so that its exit, a timeout and a cancel are all noticed promptly.
+class Child {
+ public:
+  Child(pid_t pid, long timeout_ms, const std::atomic<bool>* cancel)
+      : pid_(pid), timeout_ms_(timeout_ms), cancel_(cancel), exit_{open_exit_fd(pid), POLLIN, 0} {}
+  ~Child() {
+    if (exit_.fd >= 0) close(exit_.fd);
+  }
+  Child(const Child&) = delete;
+  Child& operator=(const Child&) = delete;
+
+  bool reaped() const { return reaped_; }
+  int code() const { return WIFEXITED(status_) ? WEXITSTATUS(status_) : 128 + (WIFSIGNALED(status_) ? WTERMSIG(status_) : 0); }
+  void kill_group() const { kill(-pid_, SIGKILL); }
+  bool overdue() const {
+    const auto elapsed = std::chrono::steady_clock::now() - start_;
+    return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() > timeout_ms_;
+  }
+  bool cancelled() const { return cancel_ && cancel_->load(); }
+
+  // Waits up to 50 ms for output or the exit. Wakes when the child exits instead of finding out on a timer:
+  // it closes its output slightly before it can be reaped, so a timer would delay most calls.
+  void wait_for_output(pollfd (&fds)[2]) {
+    fds[1] = exit_;  // poll() ignores an fd of -1
+    poll(fds, 2, wait_ms(50));
+    exit_.revents = fds[1].revents;
+  }
+
+  bool reap() {
+    // The exit event can arrive just before the child can be reaped, so block for it then.
+    const int flags = (exit_.revents & POLLIN) ? 0 : WNOHANG;
+    pid_t w;
+    do w = waitpid(pid_, &status_, flags);
+    while (w < 0 && errno == EINTR);
+    if (w < 0) status_ = 127 << 8;  // status lost (SIGCHLD ignored by our parent): not a success
+    reaped_ = w != 0;
+    return reaped_;
+  }
+
+  // Output is closed but the child may still run: keep honoring timeout and cancel.
+  void wait_out(ProcResult& result) {
+    backoff_ms_ = 1;
+    while (!reap()) {
+      if (!result.timed_out && overdue()) result.timed_out = true;
+      if (!result.interrupted && cancelled()) result.interrupted = true;
+      if (result.timed_out || result.interrupted) kill_group();
+      poll(&exit_, 1, wait_ms(20));
+    }
+  }
+
+ private:
+  // Without an exit fd: 1, 2, 4... up to the usual wait.
+  int wait_ms(int max_ms) {
+    if (exit_.fd >= 0) return max_ms;
+    const int ms = std::min(backoff_ms_, max_ms);
+    backoff_ms_ = std::min(backoff_ms_ * 2, 50);
+    return ms;
+  }
+
+  const pid_t pid_;
+  const long timeout_ms_;
+  const std::atomic<bool>* cancel_;
+  pollfd exit_;
+  const std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+  int backoff_ms_ = 1, status_ = 0;
+  bool reaped_ = false;
+};
+
+// Reads until the output closes, the child exits, or it has to be stopped.
+void follow(Child& child, int out, Capture& capture, ProcResult& result) {
+  for (;;) {
+    pollfd fds[2] = {{out, POLLIN, 0}, {}};
+    child.wait_for_output(fds);
+    const ssize_t r = capture.drain(out);
+    if (capture.stopped() || r == 0) return;
+    if (child.reap()) {
+      // Background jobs may still hold the pipe: drain what is buffered instead of waiting for EOF.
+      poll(fds, 1, 20);
+      capture.drain(out);
+      return;
+    }
+    if (child.cancelled()) {
+      result.interrupted = true;
+      return;
+    }
+    if (child.overdue()) {
+      result.timed_out = true;
+      return;
+    }
+  }
+}
+
+// Starts the program with its output in a pipe, and returns the pid and the end to read, or -1.
+pid_t start(SpawnSpec spec, int stdin_fd, int stderr_fd, int& out, std::string& error) {
+  int fds[2];
+  if (!make_pipe(fds)) {
+    error = "pipe() failed";
+    return -1;
+  }
+  const int devnull = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  spec.stdin_fd = stdin_fd >= 0 ? stdin_fd : devnull;
+  spec.stdout_fd = fds[1];
+  spec.stderr_fd = stderr_fd >= 0 ? stderr_fd : fds[1];
+  const pid_t pid = spawn_child(spec, error);
+  if (devnull >= 0) close(devnull);
+  close(fds[1]);
+  if (pid < 0) {
+    close(fds[0]);
+    if (error.empty()) error = "spawn failed";
+    return -1;
+  }
+  fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
+  out = fds[0];
+  return pid;
+}
 
 }  // namespace
 
@@ -22,117 +186,25 @@ ProcResult run_process(const std::vector<std::string>& argv, const std::string& 
                        const std::atomic<bool>* cancel, const EnvList& env, const OutputSink& sink,
                        bool new_session, int stdin_fd, int stderr_fd) {
   ProcResult res;
-  int fds[2];
-  if (!make_pipe(fds)) {
-    res.spawn_error = "pipe() failed";
-    return res;
-  }
-  const int devnull = open("/dev/null", O_RDONLY | O_CLOEXEC);
   SpawnSpec spec;
   spec.argv = argv;
   spec.env = env;
   spec.cwd = cwd;
-  spec.stdin_fd = stdin_fd >= 0 ? stdin_fd : devnull;
-  spec.stdout_fd = fds[1];
-  spec.stderr_fd = stderr_fd >= 0 ? stderr_fd : fds[1];
   spec.new_session = new_session;
-  const pid_t pid = spawn_child(spec, res.spawn_error);
-  if (devnull >= 0) close(devnull);
-  close(fds[1]);
-  if (pid < 0) {
-    close(fds[0]);
-    if (res.spawn_error.empty()) res.spawn_error = "spawn failed";
-    return res;
-  }
-  fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
+  int out = -1;
+  const pid_t pid = start(spec, stdin_fd, stderr_fd, out, res.spawn_error);
+  if (pid < 0) return res;
 
-  std::string& out = res.output;  // the first half
-  std::string tail;               // what follows; only its last half is kept
-  auto trim_tail = [&](size_t slack) {
-    if (tail.size() <= kHalf + slack) return;
-    res.dropped += tail.size() - kHalf;
-    tail.erase(0, tail.size() - kHalf);
-  };
-  bool stopped = false;  // by the sink
-  bool exited = false;
-  int status = 0;
-  char buf[16384];
-  const auto start = std::chrono::steady_clock::now();
-  auto overdue = [&] {
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() > timeout_ms;
-  };
-  auto cancelled = [&] { return cancel && cancel->load(); };
-
-  // Wake when the child exits instead of finding out on a timer: it closes its output slightly before
-  // it can be reaped, so a timer would delay most calls.
-  pollfd exit_pfd{open_exit_fd(pid), POLLIN, 0};  // poll() ignores an fd of -1
-  int backoff_ms = 1;                             // without an exit fd: 1, 2, 4... up to the usual wait
-  auto wait_ms = [&](int max_ms) {
-    if (exit_pfd.fd >= 0) return max_ms;
-    const int ms = std::min(backoff_ms, max_ms);
-    backoff_ms = std::min(backoff_ms * 2, 50);
-    return ms;
-  };
-  auto reap = [&] {
-    // The exit event can arrive just before the child can be reaped, so block for it then.
-    const int flags = (exit_pfd.revents & POLLIN) ? 0 : WNOHANG;
-    pid_t w;
-    do w = waitpid(pid, &status, flags);
-    while (w < 0 && errno == EINTR);
-    if (w < 0) status = 127 << 8;  // status lost (SIGCHLD ignored by our parent): not a success
-    return w != 0;
-  };
-  // Returns the last read() result: 0 once every writer has closed.
-  auto drain = [&] {
-    for (;;) {
-      const ssize_t r = read(fds[0], buf, sizeof buf);
-      if (r <= 0) return r;
-      const size_t n = static_cast<size_t>(r);
-      if (sink) {
-        if (sink(std::string_view(buf, n))) continue;
-        stopped = true;
-        return r;
-      }
-      const size_t head = std::min(n, kHalf - out.size());
-      out.append(buf, head);
-      tail.append(buf + head, n - head);
-      trim_tail(1 << 20);  // trimmed in large steps
-    }
-  };
-
-  for (;;) {
-    pollfd pfds[2] = {{fds[0], POLLIN, 0}, exit_pfd};
-    poll(pfds, 2, wait_ms(50));
-    exit_pfd.revents = pfds[1].revents;
-    const ssize_t r = drain();
-    if (stopped || r == 0) break;
-    if (reap()) {
-      // Background jobs may still hold the pipe: drain what is buffered instead of waiting for EOF.
-      exited = true;
-      poll(pfds, 1, 20);
-      drain();
-      break;
-    }
-    if (cancelled()) { res.interrupted = true; break; }
-    if (overdue()) { res.timed_out = true; break; }
+  Capture capture(res, sink);
+  Child child(pid, timeout_ms, cancel);
+  follow(child, out, capture, res);
+  close(out);
+  if (!child.reaped()) {
+    if (res.timed_out || res.interrupted || capture.stopped()) child.kill_group();
+    child.wait_out(res);
   }
-  close(fds[0]);
-  if (!exited) {
-    if (res.timed_out || res.interrupted || stopped) kill(-pid, SIGKILL);
-    // Output is closed but the child may still run: keep honoring timeout and cancel.
-    backoff_ms = 1;
-    while (!reap()) {
-      if (!res.timed_out && overdue()) res.timed_out = true;
-      if (!res.interrupted && cancelled()) res.interrupted = true;
-      if (res.timed_out || res.interrupted) kill(-pid, SIGKILL);
-      poll(&exit_pfd, 1, wait_ms(20));
-    }
-  }
-  if (exit_pfd.fd >= 0) close(exit_pfd.fd);
-  trim_tail(0);
-  out += tail;
-  res.code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+  capture.finish();
+  res.code = child.code();
   return res;
 }
 

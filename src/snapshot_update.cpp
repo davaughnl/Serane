@@ -11,6 +11,10 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -83,51 +87,82 @@ bool list(const std::string& cwd, const std::vector<std::string>& paths, std::se
   return ok;
 }
 
-}  // namespace
+// Whether updating from these paths can be trusted at all.
+bool can_update(const Snapshot& base, const WatchBatch& touched) {
+  return touched.complete && base.ok && base.git && touched.paths.size() <= kMaxTouched &&
+         std::none_of(touched.paths.begin(), touched.paths.end(), changes_listing);
+}
 
-Snapshot update_snapshot(const Snapshot& base, const std::string& cwd, const WatchBatch& touched,
-                         const std::atomic<bool>* cancel) {
-  if (!touched.complete || !base.ok || !base.git || touched.paths.size() > kMaxTouched ||
-      std::any_of(touched.paths.begin(), touched.paths.end(), changes_listing))
-    return {};
+// A snapshot being brought up to date: what a stat settles is done at once, the rest is collected to ask git.
+class Update {
+ public:
+  Update(const Snapshot& base, const std::string& cwd) : snap(base), base_(base), cwd_(cwd) {}
 
-  Snapshot snap = base;
-  std::set<std::string> asked, dirs;
-  for (const std::string& path : touched.paths) {
-    if (path.empty() || path.starts_with(".git/")) continue;  // git's own files and serane's sync cookies
-    if (cancel && cancel->load()) return {};
+  Snapshot snap;
+
+  void touch(const std::string& path) {
     struct stat st {};
-    if (lstat((fs::path(cwd) / path).c_str(), &st) != 0) {
+    if (lstat((fs::path(cwd_) / path).c_str(), &st) != 0) {
       snap.files.erase(path);
       erase_under(snap, path);  // a directory that was deleted or renamed away
     } else if (S_ISDIR(st.st_mode)) {
       // Created, renamed here, or its entries changed: ask git for all of it.
       snap.files.erase(path);  // it may have been a file before
-      dirs.insert(path);
-      asked.insert(question_for(base, path));
-    } else if (base.files.contains(path)) {
-      snap.files.erase(path);
-      add_to_snapshot(snap, cwd, path);  // stays gone if it is no longer a file or symlink
+      dirs_.insert(path);
+      ask(path);
+    } else if (base_.files.contains(path)) {
+      refresh(path);  // stays gone if it is no longer a file or symlink
     } else {
-      asked.insert(question_for(base, path));
+      ask(path);
     }
   }
-  if (asked.size() > kMaxAsked) return {};
 
-  if (!asked.empty()) {
-    std::vector<std::string> questions;  // a directory asked about covers the paths under it
-    for (const std::string& path : asked)
-      if (!any_ancestor(path, [&](const std::string& dir) { return asked.contains(dir); })) questions.push_back(path);
+  // Asks git about what stat couldn't settle. False if there is too much to ask, or git couldn't answer.
+  bool ask_git(const std::atomic<bool>* cancel) {
+    if (asked_.size() > kMaxAsked) return false;
+    if (asked_.empty()) return true;
     std::set<std::string> listed;
-    if (!list(cwd, questions, listed, cancel)) return {};
-    for (const std::string& dir : dirs) erase_under(snap, dir, listed);  // what git no longer lists there
-    for (const std::string& path : listed) {
-      snap.files.erase(path);  // if it went away since git listed it, it isn't there
-      add_to_snapshot(snap, cwd, path);
-    }
+    if (!list(cwd_, questions(), listed, cancel)) return false;
+    for (const std::string& dir : dirs_) erase_under(snap, dir, listed);  // what git no longer lists there
+    for (const std::string& path : listed) refresh(path);  // if it went away since git listed it, it isn't there
+    return true;
   }
-  snap.ok = snap.git = true;
-  return snap;
+
+ private:
+  void refresh(const std::string& path) {
+    snap.files.erase(path);
+    add_to_snapshot(snap, cwd_, path);
+  }
+
+  void ask(const std::string& path) { asked_.insert(question_for(base_, path)); }
+
+  // A directory asked about covers the paths under it.
+  std::vector<std::string> questions() const {
+    std::vector<std::string> out;
+    for (const std::string& path : asked_)
+      if (!any_ancestor(path, [&](const std::string& dir) { return asked_.contains(dir); })) out.push_back(path);
+    return out;
+  }
+
+  const Snapshot& base_;
+  const std::string& cwd_;
+  std::set<std::string> asked_, dirs_;
+};
+
+}  // namespace
+
+Snapshot update_snapshot(const Snapshot& base, const std::string& cwd, const WatchBatch& touched,
+                         const std::atomic<bool>* cancel) {
+  if (!can_update(base, touched)) return {};
+  Update update(base, cwd);
+  for (const std::string& path : touched.paths) {
+    if (path.empty() || path.starts_with(".git/")) continue;  // git's own files and serane's sync cookies
+    if (cancel && cancel->load()) return {};
+    update.touch(path);
+  }
+  if (!update.ask_git(cancel)) return {};
+  update.snap.ok = update.snap.git = true;
+  return std::move(update.snap);
 }
 
 }  // namespace ax

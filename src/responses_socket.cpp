@@ -58,6 +58,32 @@ bool transient(const HttpResult& r) {
   return r.status == 401 || r.status == 403 || r.status == 408 || r.status == 429 || r.status >= 500;
 }
 
+// The request as a WebSocket message. With `rest`, it continues the reply `previous` and sends only those items.
+std::string create_message(const Value& body, const Array* rest, const std::string& previous,
+                           const std::string& turn_state) {
+  Object m{{"type", "response.create"}};
+  for (const auto& [k, v] : body.members()) m.emplace_back(k, k == "input" && rest ? Value(*rest) : v);
+  if (rest) m.emplace_back("previous_response_id", previous);
+  if (!turn_state.empty()) m.emplace_back("client_metadata", Value(Object{{kTurnStateHeader, turn_state}}));
+  return Value(std::move(m)).dump();
+}
+
+// An error event carrying a status is put into the result as the same error over HTTP would be.
+void report_as_http(const Value& event, HttpResult& result) {
+  result.status = static_cast<long>(event["status"].as_num());
+  result.error_body = Value(Object{{"error", event["error"]}}).dump();
+  for (const auto& [k, v] : event["headers"].members())
+    if (v.is_string()) result.headers.emplace_back(k, v.as_str());
+  if (const std::string after = result.header("retry-after"); !after.empty())
+    result.retry_after = std::atof(after.c_str());
+}
+
+std::vector<std::string> dumped(const Array& items) {
+  std::vector<std::string> out;
+  for (const Value& item : items) out.push_back(item.dump());
+  return out;
+}
+
 }  // namespace
 
 bool ResponsesSocket::unsupported() const {
@@ -112,28 +138,18 @@ HttpResult ResponsesSocket::stream(const std::string& url, const std::vector<std
     result = {};
   }
 
+  const std::string settings = settings_of(body);
+  const Array& input = body["input"].items();
+  Array rest;
+  incremental_ = continuation(input, settings, rest);
   // A write that fails ends the connection.
-  const auto send = [&](const std::string& message_text) {
-    if (ws_.send_text(message_text, result.error)) return true;
+  const auto send = [&] {
+    const Array* items = incremental_ ? &rest : nullptr;
+    if (ws_.send_text(create_message(body, items, last_id_, turn_state_), result.error)) return true;
     reset();
     return false;
   };
-
-  const std::string settings = settings_of(body);
-  const Array& input = body["input"].items();
-  auto message = [&](const Array* rest) {
-    Object m{{"type", "response.create"}};
-    for (const auto& [k, v] : body.members()) {
-      if (k == "input" && rest) m.emplace_back(k, Value(*rest));
-      else m.emplace_back(k, v);
-    }
-    if (rest) m.emplace_back("previous_response_id", last_id_);
-    if (!turn_state_.empty()) m.emplace_back("client_metadata", Value(Object{{kTurnStateHeader, turn_state_}}));
-    return Value(std::move(m)).dump();
-  };
-  Array rest;
-  incremental_ = continuation(input, settings, rest);
-  if (!send(message(incremental_ ? &rest : nullptr))) return result;
+  if (!send()) return result;
   last_id_.clear();  // until this reply completes
 
   for (;;) {
@@ -153,18 +169,14 @@ HttpResult ResponsesSocket::stream(const std::string& url, const std::vector<std
     const std::string& type = ev["type"].as_str();
     if (type == "error" && ev["status"].is_number()) {
       // Before a reply starts, a request-level error: report it as HTTP would, so it's retried the same way.
-      const Value& e = ev["error"];
-      if (incremental_ && e["code"].as_str() == "previous_response_not_found") {
+      const std::string& code = ev["error"]["code"].as_str();
+      if (incremental_ && code == "previous_response_not_found") {
         incremental_ = false;  // the server lost that reply: send everything
-        if (!send(message(nullptr))) return result;
+        if (!send()) return result;
         continue;
       }
-      result.status = static_cast<long>(ev["status"].as_num());
-      result.error_body = Value(Object{{"error", e}}).dump();
-      for (const auto& [k, v] : ev["headers"].members())
-        if (v.is_string()) result.headers.emplace_back(k, v.as_str());
-      if (const std::string after = result.header("retry-after"); !after.empty()) result.retry_after = std::atof(after.c_str());
-      if (e["code"].as_str() == "websocket_connection_limit_reached") reset();
+      report_as_http(ev, result);
+      if (code == "websocket_connection_limit_reached") reset();
       return result;
     }
     // The turn's first response carries the token, among response headers sent as an event.
@@ -175,8 +187,7 @@ HttpResult ResponsesSocket::stream(const std::string& url, const std::vector<std
     if (type == "response.completed" || type == "response.incomplete") {
       last_id_ = ev["response"]["id"].as_str();
       last_settings_ = settings;
-      last_input_.clear();
-      for (const Value& item : input) last_input_.push_back(item.dump());
+      last_input_ = dumped(input);
       return result;
     }
     if (type == "response.failed" || type == "error") return result;
