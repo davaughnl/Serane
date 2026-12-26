@@ -1,7 +1,6 @@
 # Contributing to Serane
 
-Serane is a tiny, fast, token-efficient coding agent for your terminal,
-written in C++20. Contributions are welcome.
+Serane is a tiny, fast, token-efficient coding agent for the terminal, written in C++20. Contributions are welcome.
 
 ## Build and test
 
@@ -12,9 +11,8 @@ ctest --test-dir build --output-on-failure -j 3
 git diff --check
 ```
 
-There is no separate project-wide lint target. Please make sure the
-build succeeds, the tests pass, and `git diff --check` is clean before
-opening a pull request. Smoke-check the result:
+Before opening a pull request, make sure the build succeeds, the tests pass and `git diff --check` is clean (there is no
+separate project-wide lint target). Then smoke-check the result:
 
 ```sh
 ./build/serane --version
@@ -24,34 +22,24 @@ opening a pull request. Smoke-check the result:
 
 ## House rules
 
-- Use extendable and scalable architecture.
-- Ask before keeping backward compatibility; it is mostly not needed.
-  Serane prefers clean breaks over legacy aliases.
-- No new file should be larger than 700 lines. Files older than
-  `AGENTS.md` are exceptions.
-- Stay small and fast: no new dependencies or bloat without a clear
-  win, and no features removed to make a change easier.
-- Brand is **Serane** in headings, UI, and prose, and the command is
-  lowercase `serane`. Provider selection is `-s` (long form
-  `--provider`). Configuration lives in `~/.serane` and environment
-  variables use the `SERANE_` prefix.
+- Keep the architecture extendable and scalable.
+- Ask before keeping backward compatibility. Serane prefers clean breaks to legacy aliases.
+- No new file may exceed 700 lines. Files older than `AGENTS.md` are exempt.
+- Stay small and fast: no new dependencies or bloat without a clear win, and no removing features to make a change easier.
+- Write **Serane** in headings, UI and prose, and `serane` for the command. `-s` (long form `--provider`) selects the
+  provider. Configuration lives in `~/.serane`, and environment variables start with `SERANE_`.
 
 ## Pull requests
 
-- Keep changes focused; explain what changed and how you verified it
-  (build, tests, binary size if it moved).
-- Update the README, docs, or site in the same change when behavior or
-  flags change. Docs must only claim what actually works today.
-- Do not commit API keys, tokens, or private data. Benchmark logs and
-  session files can contain model-visible content; check before adding
-  them.
+- Keep changes focused. Say what changed and how you verified it (build, tests, and binary size if it moved).
+- When behavior or flags change, update the README, docs or site in the same change. Docs may only claim what works today.
+- Don't commit API keys, tokens or private data. Benchmark logs and session files can hold model-visible content, so check
+  them before adding them.
 
-## Reporting bugs and ideas
+## Bugs and ideas
 
-Use the issue templates. For security issues, follow
-[SECURITY.md](SECURITY.md) instead of opening a public issue.
+Use the issue templates. For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
 ## License
 
-By contributing, you agree your contributions are licensed under the
-Apache License, Version 2.0, the same license as the project.
+Contributions are licensed under the project's license, the Apache License, Version 2.0.

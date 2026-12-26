@@ -1,7 +1,6 @@
-// Changing team.json for the user, a role at a time. What else is in the file stays as it is.
+// Edits to team.json made on the user's behalf, one role at a time. Everything else in the file is kept.
 #pragma once
 
-#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -11,27 +10,27 @@
 
 namespace ax {
 
-// ~/.serane/team.json, or $SERANE_TEAM_FILE.
+// $SERANE_TEAM_FILE, or ~/.serane/team.json.
 std::string user_team_file();
-// The file to change for this role: where it is defined, or the user's own for a built-in one.
+// Where a change to `role` goes: the file that defines it, or the user's own for a built-in role.
 std::string role_file(const Role& role);
 
-// Null removes a field.
+// Field names with their new values. A null value removes the field.
 using Fields = std::vector<std::pair<std::string, json::Value>>;
-// Changes a role's fields, and adds the role if it isn't there. Nothing is written unless the result is valid.
+// These write only if the resulting file is valid. set_role adds a missing role.
 bool set_role(const std::string& path, const std::string& name, const Fields& fields, std::string& error);
 bool remove_role(const std::string& path, const std::string& name, std::string& error);
 bool set_team_enabled(const std::string& path, bool on, std::string& error);
 
-// What does a role's tasks: another agent, a provider's model, or, with neither, whatever the lead runs on.
+// Who does a role's tasks: another agent or a provider's model. With neither, whatever the lead runs on.
 struct RunsOn {
   std::string agent, provider, model;
 };
-// The fields that move `role` there. It keeps whether it may change files, and starts with the new one's own effort.
+// Field changes that move `role` to `where`, keeping its right to edit files and dropping its effort.
 Fields runs_on_fields(const Role& role, const RunsOn& where);
-// The fields that let it change files, or stop it.
+// Field changes that grant or withdraw the right to edit files.
 Fields edits_fields(const Role& role, bool edits);
-// Turns what a user typed into a role name that isn't taken: "UI Reviewer" becomes "ui-reviewer". "" if nothing is left.
+// A free role name made from what the user typed ("UI Reviewer" gives "ui-reviewer"), or "" if nothing is usable.
 std::string role_name(const std::string& typed, const TeamConfig& team);
 
 }  // namespace ax

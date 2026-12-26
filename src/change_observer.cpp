@@ -1,3 +1,4 @@
+// Compares workspace snapshots from before and after a call.
 #include "change_observer.hpp"
 
 #include <algorithm>
@@ -29,7 +30,7 @@ ChangeObserver::Observation ChangeObserver::close(const std::atomic<bool>* cance
   out.reused = reused_;
   Snapshot post;
   if (pre_.ok) post = current(cancel);
-  std::string problem = !pre_.ok ? pre_.problem : post.problem;
+  std::string problem = pre_.ok ? post.problem : pre_.problem;
   if (problem.empty() && pre_.git != post.git) problem = "git's view of this folder changed while it ran";
   if (problem.empty()) {
     reported_problem_.clear();
@@ -49,10 +50,12 @@ ChangeObserver::Observation ChangeObserver::close(const std::atomic<bool>* cance
                                    return fs::symlink_status(fs::path(cwd_) / p, ec).type() != fs::file_type::not_found;
                                  }),
                   deleted.end());
-    auto abs = [&](const std::string& p) { return (fs::path(cwd_) / p).lexically_normal().string(); };
-    for (const auto& p : out.changes.modified) bus_->publish({EventKind::FileChanged, abs(p)});
-    for (const auto& p : out.changes.created) bus_->publish({EventKind::FileChanged, abs(p)});
-    for (const auto& p : out.changes.deleted) bus_->publish({EventKind::FileDeleted, abs(p)});
+    auto publish = [&](EventKind kind, const std::vector<std::string>& paths) {
+      for (const auto& p : paths) bus_->publish({kind, (fs::path(cwd_) / p).lexically_normal().string()});
+    };
+    publish(EventKind::FileChanged, out.changes.modified);
+    publish(EventKind::FileChanged, out.changes.created);
+    publish(EventKind::FileDeleted, deleted);
   }
   background_ = post;
   reusable_ = post.ok;
@@ -127,7 +130,7 @@ void ChangeObserver::set_watch(bool on) {
 void ChangeObserver::mark(const std::string& abs_path) {
   if (!background_.ok) return;
   const auto relative = fs::path(abs_path).lexically_relative(cwd_).string();
-  if (!relative.empty() && relative.rfind("..", 0) != 0) background_.files[relative] = stamp_of(abs_path);
+  if (!relative.empty() && !relative.starts_with("..")) background_.files[relative] = stamp_of(abs_path);
 }
 
 void ChangeObserver::clear() {

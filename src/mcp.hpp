@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "json.hpp"
@@ -81,15 +82,19 @@ class McpClient {
 
  private:
   struct Impl;
-  void notify(const std::string& method, json::Value params, const std::atomic<bool>* cancel);
+  bool start_stdio(const std::string& cwd, std::string& error);
+  bool handshake(std::string& error, const std::atomic<bool>* cancel);
   bool list_tools(std::string& error, const std::atomic<bool>* cancel);
+  std::vector<std::string> http_headers(const std::string& version) const;
+  RpcPeer::Reply http_request(const std::string& method, const json::Value& params, int timeout_ms,
+                              const std::atomic<bool>* cancel);
+  void notify(const std::string& method, const std::atomic<bool>* cancel);
 
   McpServerConfig cfg_;
   std::unique_ptr<Impl> impl_;
   std::string version_;
   bool modern_ = false;
   std::vector<McpTool> tools_;
-  std::string cwd_;
   PluginRequests requests_;
 };
 
@@ -135,6 +140,8 @@ class McpManager {
     std::string error;  // valid once done
   };
   void join_finished();  // without waiting for servers that are still connecting
+  // The ready server that has the tool, and the tool; nulls if none does.
+  std::pair<McpClient*, const McpTool*> locate(const std::string& api_name) const;
 
   std::mutex requests_mu_;
   PluginRequests requests_;

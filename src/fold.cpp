@@ -19,50 +19,46 @@ constexpr int64_t kMinSaveHot = 10000;   // tokens, while it is warm
 constexpr size_t kMinCandidatesHot = 12;
 constexpr int kCooldown = 18;            // requests between folds while warm
 
-// Only the first 400 bytes matter for the keyword checks below.
-std::string lowered_prefix(std::string_view s) { return lowered(s.substr(0, 400)); }
-
+// Whether the first 400 bytes of a line, lowercased, contain any of `words`.
+bool mentions(std::string_view line, std::initializer_list<std::string_view> words) {
+  const std::string low = lowered(line.substr(0, 400));
+  for (std::string_view word : words)
+    if (low.find(word) != std::string::npos) return true;
+  return false;
+}
 
 // Test totals and results: "12 passed", "test result: ok", "Ran 40 tests", "--- PASS".
 bool test_line(std::string_view line) {
-  const std::string low = lowered_prefix(line);
-  for (const char* w : {"passed", "test result", "tests ran", "ran ", "--- pass", "--- fail", "ok  "})
-    if (low.find(w) != std::string::npos) return true;
-  return false;
+  return mentions(line, {"passed", "test result", "tests ran", "ran ", "--- pass", "--- fail", "ok  "});
 }
+
+bool empty_line(std::string_view line) { return blank(line, " \t\r"); }
 
 }  // namespace
 
 bool notable_line(std::string_view line) {
-  static constexpr std::string_view kWords[] = {"error", "fail", "fatal", "panic", "exception", "traceback",
-                                                "warning", "assert", "undefined reference", "segmentation fault",
-                                                "caused by", "abort"};
-  if (line.size() < 4) return false;
-  const std::string low = lowered_prefix(line);
-  for (std::string_view w : kWords)
-    if (low.find(w) != std::string::npos) return true;
-  return false;
+  return line.size() >= 4 && mentions(line, {"error", "fail", "fatal", "panic", "exception", "traceback", "warning",
+                                             "assert", "undefined reference", "segmentation fault", "caused by", "abort"});
 }
 
 std::string fold_text(const std::string& body, const std::string& header) {
   std::vector<std::string_view> lines;
   for (size_t pos = 0; pos <= body.size();) {
-    size_t end = body.find('\n', pos);
-    if (end == std::string::npos) end = body.size();
+    const size_t end = std::min(body.find('\n', pos), body.size());
     lines.emplace_back(body.data() + pos, end - pos);
     pos = end + 1;
   }
-  while (!lines.empty() && blank(lines.back(), " \t\r")) lines.pop_back();
+  while (!lines.empty() && empty_line(lines.back())) lines.pop_back();
   const size_t n = lines.size();
   if (n <= 8) return "";
 
   std::vector<bool> keep(n, false);
   for (size_t i = 0, kept = 0; i < n && kept < kHeadLines; ++i)
-    if (!blank(lines[i], " \t\r")) keep[i] = true, ++kept;
+    if (!empty_line(lines[i])) keep[i] = true, ++kept;
   for (size_t i = n, kept = 0; i > 0 && kept < kTailLines; --i)
-    if (!blank(lines[i - 1], " \t\r")) keep[i - 1] = true, ++kept;
+    if (!empty_line(lines[i - 1])) keep[i - 1] = true, ++kept;
   for (size_t i = 0, pinned = 0; i < n && pinned < kMaxPinned; ++i) {
-    if (keep[i] || blank(lines[i], " \t\r") || lines[i].size() > kMaxPinnedLen) continue;
+    if (keep[i] || empty_line(lines[i]) || lines[i].size() > kMaxPinnedLen) continue;
     if (notable_line(lines[i]) || test_line(lines[i])) keep[i] = true, ++pinned;
   }
 
@@ -70,14 +66,12 @@ std::string fold_text(const std::string& body, const std::string& header) {
   for (size_t i = 0; i < n;) {
     out += '\n';
     if (keep[i]) {
-      out.append(lines[i]);
-      ++i;
+      out += lines[i++];
       continue;
     }
-    size_t j = i;
-    while (j < n && !keep[j]) ++j;
-    out += "… " + std::to_string(j - i) + (j - i == 1 ? " line" : " lines") + " left out …";
-    i = j;
+    const size_t from = i;
+    while (i < n && !keep[i]) ++i;
+    out += "… " + std::to_string(i - from) + (i - from == 1 ? " line" : " lines") + " left out …";
   }
   return out.size() * 2 <= body.size() ? out : "";
 }

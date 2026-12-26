@@ -1,8 +1,7 @@
 # FAQ and troubleshooting
 
-Install Serane with `brew install davaughnl/tap/serane`, the install script,
-or build it from source, then run `serane -s openai`. Serane is free and open
-source under Apache-2.0; you pay your model provider, not Serane.
+Install Serane with `brew install davaughnl/tap/serane`, the install script or a source build, then run `serane -s openai`.
+Serane is free and open source under Apache-2.0; you pay your model provider, not Serane.
 
 ## Why does `serane` run an old build, or not run at all?
 
@@ -13,17 +12,15 @@ command -v serane
 serane --version
 ```
 
-A build in `./build/serane` is not automatically on `PATH`. Add that folder
-for the current shell with `export PATH="$PWD/build:$PATH"`, or install the
-build under `~/.local` and make sure `~/.local/bin` is on `PATH`. If another
-copy appears first, it shadows the build you meant to test.
+`./build/serane` isn't on `PATH` by itself. Add it for the current shell with `export PATH="$PWD/build:$PATH"`, or install
+the build under `~/.local` and make sure `~/.local/bin` is on `PATH`. A copy that appears earlier on `PATH` shadows the build
+you meant to test.
 
 ## Why is no provider connected?
 
-Start `serane`, run `/login`, then `/model`. You can sign in with ChatGPT or
-save a provider API key. Keys are stored in `~/.serane/keys.json`, readable
-only by you. Environment keys such as `OPENAI_API_KEY` and
-`ANTHROPIC_API_KEY` win over saved keys.
+Start `serane`, run `/login`, then `/model`. You can sign in with ChatGPT or save a provider API key, kept in
+`~/.serane/keys.json` and readable only by you. Environment keys such as `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` win over
+saved ones.
 
 Select a provider explicitly with `-s`, not `-p`:
 
@@ -32,34 +29,29 @@ serane models -s openai
 serane -s openai "Explain the tests"
 ```
 
-
 ## Why did undo refuse to save?
 
-Undo needs Git installed and enough free disk space for snapshots. Saves live
-in `~/.serane/undo`, outside the project. They include ignored files such as
-`.env`, unencrypted, so use `--no-undo` when that is not acceptable. Ignored
-folders such as `node_modules` and files over 50 MB are not saved.
+Undo needs Git and enough free disk space. Saves live in `~/.serane/undo`, outside the project. They include ignored files
+such as `.env`, unencrypted; use `--no-undo` if that isn't acceptable. Ignored folders such as `node_modules`, and files over
+50 MB, aren't saved.
 
 ## Why aren't my MCP servers running?
 
-Check the MCP configuration for parse errors and confirm the project folder is
-trusted where Serane asks for trust. Project configuration can choose commands
-and tools, so it is not run merely because a repository contains it. In a
-session, `/mcp` shows server status; `serane mcp` lists configured tools.
+Check the MCP configuration for parse errors, and that you trusted the project folder when Serane asked. A project's
+configuration can choose commands and tools, so it doesn't run just because a repository contains it. `/mcp` in a session
+shows server status, and `serane mcp` lists the configured tools.
 
 ## Does Serane phone home?
 
-There is no telemetry. Network traffic goes to the model provider you choose,
-Exa when web search is used, configured MCP/ACP services, and the update
-check. See [Privacy](privacy.md) for the data-flow table and opt-outs such as
-`--no-web`, `SERANE_WEB=off`, and `SERANE_UPDATE_CHECK=off`.
+There is no telemetry. Traffic goes to your model provider, to Exa for web search, to the MCP/ACP services you configured,
+and to the update check. [Privacy](privacy.md) has the data-flow table and opt-outs such as `--no-web`, `SERANE_WEB=off` and
+`SERANE_UPDATE_CHECK=off`.
 
 ## How do updates work?
 
-Serane checks for a new release at session start, at most once every 6 hours.
-`/update` installs it; Homebrew installs update with `brew upgrade`. If no
-update is offered, check that `SERANE_UPDATE_CHECK` is not set to `off` and
-that GitHub is reachable.
+Serane checks for a new release when a session starts, at most once every 6 hours, and `/update` installs it (Homebrew
+installs update with `brew upgrade`). If no update is offered, check that GitHub is reachable and that `SERANE_UPDATE_CHECK`
+isn't `off`.
 
 ## Can I use it on Windows?
 
@@ -67,13 +59,10 @@ There is no native Windows build. Run the Linux version inside WSL2.
 
 ## Where is my configuration?
 
-State lives under `~/.serane/`, including `keys.json`, `models.json`,
-sessions and undo saves. Set `SERANE_MODELS_FILE` to use a different models
-file. SERANE-specific environment variables use the `SERANE_` prefix.
+Under `~/.serane/`, including `keys.json`, `models.json`, sessions and undo saves. `SERANE_MODELS_FILE` selects a different
+models file. Serane's environment variables start with `SERANE_`.
 
 ## How do I use Serane in an editor?
 
-Run `serane acp` through an ACP client. For Zed, follow
-[Serane in Zed over ACP](acp-zed.md). To drive another installed agent from
-Serane instead, use `serane -a claude`, `serane -a codex`, or another
-configured agent ID.
+Run `serane acp` from an ACP client. For Zed, see [Serane in Zed over ACP](acp-zed.md). To drive another installed agent from
+Serane instead, use `serane -a claude`, `serane -a codex` or another configured agent ID.

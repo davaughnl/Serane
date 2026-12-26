@@ -1,6 +1,5 @@
-// Questions a command asks the user while it runs, one after another, such as adding a teammate or a provider's key.
-// Each waits for the answer, so a command with several steps reads from top to bottom. The text interface asks in the
-// terminal (TerminalDialog); TerminalDialog asks them.
+// Questions a command asks the user while it runs, one after another, such as adding a teammate or a
+// provider's key. Each waits for its answer, so a command with several steps reads top to bottom.
 #pragma once
 
 #include <optional>
@@ -25,7 +24,7 @@ class Dialog {
   virtual ~Dialog() = default;
   // The chosen item's command, or nothing if the user went back.
   virtual std::optional<std::string> pick(Choices choices) = 0;
-  // What was typed, without spaces around it, or nothing if the user went back.
+  // What was typed, trimmed, or nothing if the user went back.
   virtual std::optional<std::string> ask(const Question& question) = 0;
   // Says what is going on until the next question. The user can stop it, which sets g_cancel.
   virtual void busy(const std::string& title, const std::string& detail) = 0;

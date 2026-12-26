@@ -1,28 +1,27 @@
+// Finds where the most distinctive requested line almost occurs, and shows the first difference from there.
 #include "edit_hint.hpp"
-#include "tools.hpp"
 
-#include <algorithm>
 #include <vector>
+
+#include "tools.hpp"
+#include "util.hpp"
 
 namespace ax {
 namespace {
+
 using View = std::string_view;
 
-View trim(View s) {
-  auto a = s.find_first_not_of(" \t\r");
-  return a == s.npos ? View{} : s.substr(a, s.find_last_not_of(" \t\r") - a + 1);
+// Removes the first line from `data` and returns it, without its line ending.
+View take_line(View& data) {
+  const size_t end = data.find('\n');
+  View line = data.substr(0, end);
+  data.remove_prefix(end == View::npos ? data.size() : end + 1);
+  if (line.ends_with('\r')) line.remove_suffix(1);
+  return line;
 }
 
-View line(View& data) {
-  size_t end = data.find('\n');
-  View part = data.substr(0, end);
-  data.remove_prefix(end == data.npos ? data.size() : end + 1);
-  if (part.ends_with('\r')) part.remove_suffix(1);
-  return part;
-}
-
-// Character pairs survive small spelling and whitespace changes. Count only pairs in
-// the reference line and restore the counts between candidates. One pass over the file.
+// Character pairs survive small spelling and whitespace changes. Only the reference's pairs are counted,
+// and the counts are restored after each candidate, so one pass over the file is enough.
 class Similarity {
  public:
   explicit Similarity(View reference) : ref_(reference) {
@@ -31,7 +30,7 @@ class Similarity {
 
   double score(View candidate) {
     if (candidate == ref_) return 1;
-    if (ref_.size() < 3 || candidate.size() < ref_.size()/2 || candidate.size() > ref_.size()*2) return 0;
+    if (ref_.size() < 3 || candidate.size() < ref_.size() / 2 || candidate.size() > ref_.size() * 2) return 0;
     size_t hits = 0;
     for (size_t i = 1; i < candidate.size(); ++i)
       if (--pairs_[key(candidate, i)] >= 0) ++hits;
@@ -41,7 +40,7 @@ class Similarity {
 
  private:
   static size_t key(View s, size_t i) {
-    return static_cast<unsigned char>(s[i-1]) * 256u + static_cast<unsigned char>(s[i]);
+    return static_cast<unsigned char>(s[i - 1]) * 256u + static_cast<unsigned char>(s[i]);
   }
   View ref_;
   std::vector<int> pairs_ = std::vector<int>(65536);
@@ -50,39 +49,39 @@ class Similarity {
 std::string excerpt(View s) {
   return clip_text(std::string(s.substr(0, 180)), 177) + (s.size() > 177 ? "…" : "");
 }
-}
+
+}  // namespace
 
 std::string edit_hint(View data, View expected) {
   std::vector<View> wanted;
-  size_t anchor = 0;
+  size_t anchor = 0;  // the longest requested line
   while (!expected.empty() && wanted.size() < 24) {
-    wanted.push_back(line(expected));
-    if (trim(wanted.back()).size() > trim(wanted[anchor]).size()) anchor = wanted.size() - 1;
+    wanted.push_back(take_line(expected));
+    if (trimmed_view(wanted.back(), " \t\r").size() > trimmed_view(wanted[anchor], " \t\r").size())
+      anchor = wanted.size() - 1;
   }
-  if (wanted.empty() || trim(wanted[anchor]).empty()) return {};
-  Similarity similarity(trim(wanted[anchor]).substr(0, 512));
-  size_t number = 0, best = 0;
-  double score = 0.54;
+  if (wanted.empty() || trimmed_view(wanted[anchor], " \t\r").empty()) return {};
+  Similarity similarity(trimmed_view(wanted[anchor], " \t\r").substr(0, 512));
+  size_t number = 0, start = 0;  // line numbers, from 1
+  double best = 0.54;
   for (View rest = data; !rest.empty();) {
-    View candidate = trim(line(rest));
-    ++number;
-    if (number <= anchor) continue;
-    double match = similarity.score(candidate.substr(0, 512));
-    if (match > score) {
-      score = match;
-      best = number - anchor;
-      if (match == 1) break;
-    }
+    const View candidate = trimmed_view(take_line(rest), " \t\r");
+    if (++number <= anchor) continue;
+    const double match = similarity.score(candidate.substr(0, 512));
+    if (match <= best) continue;
+    best = match;
+    start = number - anchor;
+    if (match == 1) break;
   }
-  if (!best) return {};
-  for (size_t n = 1; n < best; ++n) line(data);
+  if (!start) return {};
+  for (size_t n = 1; n < start; ++n) take_line(data);
   for (size_t i = 0; i < wanted.size(); ++i) {
-    View actual = line(data);
+    const View actual = take_line(data);
     if (wanted[i] != actual)
-      return " Possible match starting at line " + std::to_string(best) +
-             ". First difference at line " + std::to_string(best + i) +
-             " (- requested, + file):\n- " + excerpt(wanted[i]) + "\n+ " + excerpt(actual);
+      return " Possible match starting at line " + std::to_string(start) + ". First difference at line " +
+             std::to_string(start + i) + " (- requested, + file):\n- " + excerpt(wanted[i]) + "\n+ " + excerpt(actual);
   }
   return {};
 }
-}
+
+}  // namespace ax

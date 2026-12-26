@@ -1,67 +1,45 @@
-// Line diffs, as approvals show them.
+// One changed block between the common start and end, with a few lines of context.
 #include "diff.hpp"
 
-#include <fcntl.h>
-#include <glob.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#ifdef __APPLE__
-#include <copyfile.h>
-#else
-#include <sys/xattr.h>
-#endif
-#include <unistd.h>
-
 #include <algorithm>
-#include <cctype>
-#include <cerrno>
-#include <chrono>
-#include <cstring>
-#include <map>
-#include <random>
-#include <set>
-#include <vector>
-#include <cstdio>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-
-namespace fs = std::filesystem;
 
 namespace ax {
+namespace {
+
+std::vector<std::string> split_lines(const std::string& s) {
+  std::vector<std::string> lines;
+  for (size_t pos = 0, end = 0; pos < s.size(); pos = end + 1) {
+    end = std::min(s.find('\n', pos), s.size());
+    lines.push_back(s.substr(pos, end - pos));
+  }
+  return lines;
+}
+
+}  // namespace
 
 std::vector<DiffLine> line_diff(const std::string& before, const std::string& after) {
-  auto split = [](const std::string& s) {
-    std::vector<std::string> v;
-    for (size_t pos = 0; pos < s.size();) {
-      size_t nl = s.find('\n', pos);
-      if (nl == std::string::npos) nl = s.size();
-      v.push_back(s.substr(pos, nl - pos));
-      pos = nl + 1;
-    }
-    return v;
-  };
-  const std::vector<std::string> a = split(before), b = split(after);
-  size_t pre = 0, suf = 0;
-  while (pre < a.size() && pre < b.size() && a[pre] == b[pre]) ++pre;
-  while (suf < a.size() - pre && suf < b.size() - pre && a[a.size() - 1 - suf] == b[b.size() - 1 - suf]) ++suf;
-
   constexpr size_t kContext = 3;
+  const std::vector<std::string> a = split_lines(before), b = split_lines(after);
+  const size_t shorter = std::min(a.size(), b.size());
+  size_t head = 0, tail = 0;
+  while (head < shorter && a[head] == b[head]) ++head;
+  while (tail < shorter - head && a[a.size() - 1 - tail] == b[b.size() - 1 - tail]) ++tail;
+
   std::vector<DiffLine> out;
-  if (pre + suf < a.size() || pre + suf < b.size()) {
-    for (size_t i = pre - std::min(pre, kContext); i < pre; ++i) out.push_back({' ', a[i]});
-    for (size_t i = pre; i < a.size() - suf; ++i) out.push_back({'-', a[i]});
-    for (size_t i = pre; i < b.size() - suf; ++i) out.push_back({'+', b[i]});
-    for (size_t i = a.size() - suf; i < a.size() && i < a.size() - suf + kContext; ++i) out.push_back({' ', a[i]});
+  auto add = [&](char kind, const std::vector<std::string>& lines, size_t from, size_t to) {
+    for (size_t i = from; i < to; ++i) out.push_back({kind, lines[i]});
+  };
+  if (head + tail < a.size() || head + tail < b.size()) {
+    add(' ', a, head - std::min(head, kContext), head);
+    add('-', a, head, a.size() - tail);
+    add('+', b, head, b.size() - tail);
+    add(' ', a, a.size() - tail, std::min(a.size(), a.size() - tail + kContext));
   }
-  const bool nl_before = !before.empty() && before.back() == '\n', nl_after = !after.empty() && after.back() == '\n';
-  if (!before.empty() && !after.empty() && nl_before != nl_after)
-    out.push_back({'~', nl_after ? "(adds a newline at the end)" : "(removes the newline at the end)"});
+  const bool newline_after = after.ends_with('\n');
+  if (!before.empty() && !after.empty() && before.ends_with('\n') != newline_after)
+    out.push_back({'~', newline_after ? "(adds a newline at the end)" : "(removes the newline at the end)"});
   if (out.empty()) out.push_back({'~', "(no changes)"});
   return out;
 }
-
 
 }  // namespace ax

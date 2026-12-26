@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 
-type Message = {
+export type Message = {
   id?: number | string;
   method?: string;
   params?: any;
@@ -15,80 +15,69 @@ export class RpcError extends Error {
   }
 }
 
+/** A JSON-RPC 2.0 peer over a child process's stdin and stdout, one message per line. */
 export class Peer {
-  private child: ChildProcessWithoutNullStreams;
-  private next = 0;
-  private pending = new Map<number, {
-    resolve: (result: any) => void;
-    reject: (reason: Error) => void;
-  }>();
+  private readonly child: ChildProcessWithoutNullStreams;
+  private readonly calls = new Map<number, { resolve(result: any): void; reject(reason: unknown): void }>();
+  private readonly exited: Promise<void>;
+  private lastId = 0;
   private failure?: Error;
-  private closed: Promise<void>;
 
-  constructor(binary: string, args: string[], env: NodeJS.ProcessEnv,
-              receive: (message: Message) => void) {
+  constructor(binary: string, args: string[], env: NodeJS.ProcessEnv, receive: (message: Message) => void) {
     const child = this.child = spawn(binary, args, { env });
-    let diagnostics = "";
-    child.stderr.setEncoding("utf8").on("data", chunk => {
-      diagnostics = (diagnostics + chunk).slice(-4096);
-    });
+    this.exited = new Promise(resolve => child.once("close", () => resolve()));
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", chunk => { stderr = (stderr + chunk).slice(-4096); });
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    this.closed = new Promise(resolve => child.once("close", () => resolve()));
     const fail = (error: Error) => void this.close(error);
-    child.on("error", fail);
-    child.stdin.on("error", fail);
-    child.stderr.on("error", fail);
-    lines.on("error", fail);
-    lines.on("close", () => fail(new Error(`Serane disconnected: ${diagnostics.trim()}`)));
+    for (const source of [child, child.stdin, child.stderr, lines]) source.on("error", fail);
+    lines.on("close", () => fail(new Error(`Serane disconnected: ${stderr.trim()}`)));
     lines.on("line", line => {
       if (this.failure || !line.trim()) return;
       try {
-        const msg: Message = JSON.parse(line);
-        if (msg.method) return receive(msg);
-        if (typeof msg.id !== "number") throw new Error("Invalid ACP response");
-        const call = this.pending.get(msg.id);
+        const message: Message = JSON.parse(line);
+        if (message.method) return receive(message);
+        if (typeof message.id !== "number") throw new Error("Invalid ACP response");
+        const call = this.calls.get(message.id);
         if (!call) return;
-        this.pending.delete(msg.id);
-        if (msg.error) call.reject(new RpcError(msg.error.code, msg.error.message));
-        else call.resolve(msg.result);
+        this.calls.delete(message.id);
+        if (message.error) call.reject(new RpcError(message.error.code, message.error.message));
+        else call.resolve(message.result);
       } catch (error) {
         fail(error as Error);
       }
     });
   }
 
-  send(message: Message) {
-    if (!this.failure)
-      this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  send(message: Message): void {
+    if (!this.failure) this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
   }
 
   call<T>(method: string, params: unknown): Promise<T> {
     if (this.failure) return Promise.reject(this.failure);
-    const id = ++this.next;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+    const id = ++this.lastId;
+    return new Promise<T>((resolve, reject) => {
+      this.calls.set(id, { resolve, reject });
       try {
         this.send({ method, id, params });
       } catch (error) {
-        this.pending.delete(id);
+        this.calls.delete(id);
         reject(error);
       }
     });
   }
 
-  close(reason = new Error("Serane closed")) {
+  /** Fails pending calls, closes stdin and escalates to signals. The first reason given wins. */
+  close(reason = new Error("Serane closed")): Promise<void> {
     if (!this.failure) {
       this.failure = reason;
-      for (const call of this.pending.values()) call.reject(reason);
-      this.pending.clear();
+      for (const call of this.calls.values()) call.reject(reason);
+      this.calls.clear();
       this.child.stdin.end();
-      const terminate = setTimeout(() => this.child.kill("SIGTERM"), 1500);
-      const force = setTimeout(() => this.child.kill("SIGKILL"), 3000);
-      void this.closed.then(() => {
-        clearTimeout(terminate);
-        clearTimeout(force);
-      });
+      const timers = [setTimeout(() => this.child.kill("SIGTERM"), 1500),
+        setTimeout(() => this.child.kill("SIGKILL"), 3000)];
+      void this.exited.then(() => timers.forEach(clearTimeout));
     }
-    return this.closed;
+    return this.exited;
   }
 }

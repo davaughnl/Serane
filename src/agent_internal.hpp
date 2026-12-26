@@ -47,6 +47,9 @@ struct Agent::Warmer {
     int64_t elapsed_ms = 0;
     std::chrono::steady_clock::time_point at;
   };
+  // One request that only reads the cache, so that the entry lasts from now.
+  static Refresh refresh(HttpClient& http, const std::string& url, const std::vector<std::string>& headers,
+                         const std::string& body, const std::atomic<bool>& cancel, bool& aborted);
   std::vector<Refresh> done;
 };
 

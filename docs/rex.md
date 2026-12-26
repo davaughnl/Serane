@@ -1,11 +1,12 @@
 # serane in Rex
 
-serane reports two things to [Rex](https://www.superlogical.com/rex) with escape sequences. Nothing needs to be installed.
+serane reports its status and resume command to [Rex](https://www.superlogical.com/rex) with escape sequences. There is
+nothing to install.
 
 ## Status
 
-Tabs and the session picker show whether serane works, needs your approval, has finished or has failed. It is on in Rex.
-`SERANE_STATUS=off` turns it off, along with the resume command, and `SERANE_STATUS=on` sends the status to any terminal.
+Tabs and the session picker show whether serane is working, needs your approval, has finished or has failed. This is on in
+Rex. `SERANE_STATUS=off` turns it and the resume command off, and `SERANE_STATUS=on` sends the status to any terminal.
 
 | serane | Reported (OSC 7501) |
 |---|---|
@@ -20,7 +21,7 @@ Tabs and the session picker show whether serane works, needs your approval, has 
 ## Bringing conversations back
 
 serane reports `serane --session <id> --approvals <mode>` (OSC 7577) as soon as a conversation is saved, and again when you
-open another one. Rex runs it after a restart if a rule trusts it. Add this to `~/.config/rex/init.lua`, then run
+open another. Rex runs it after a restart if a rule trusts it. Add this to `~/.config/rex/init.lua`, then run
 `rex config reload`:
 
 ```lua
@@ -44,18 +45,18 @@ rex.set("resume.trust.serane", {
 })
 ```
 
-- Rex adds the options marked `keep` that serane was started with. It doesn't bring back a serane that was started with an
-  option the rule doesn't list.
+- Rex adds the `keep` options serane was started with. It doesn't bring back a serane started with an option the rule doesn't
+  list.
 - `--sudo` is never brought back: such a conversation returns in `auto` mode.
-- Start it as `serane`. Rex 1.0.1 doesn't match a program started by its path, such as `./build/serane`, with a rule that
-  has only its name. Put the full path in `command` for that.
+- Start it as `serane`. Rex 1.0.1 doesn't match a program started by its path, such as `./build/serane`, with a rule that has
+  only its name; for that, put the full path in `command`.
 - `/exit` and Ctrl-D take the command back, so a conversation you quit stays closed.
 - `rex block call -b "$REX_BLOCK" program_resume_records` shows what Rex has, and why it doesn't trust it.
 
-serane takes the terminal's token (`OSC7577_TOKEN`) out of its environment when it starts, so commands the model runs can't
-use it to have Rex start something later.
+serane removes the terminal's token (`OSC7577_TOKEN`) from its environment at startup, so commands the model runs can't use
+it to have Rex start something later.
 
 ## Panes
 
-Split panes for process output and changes are a plugin: `serane plugin add ./plugins/rex`. See
+A plugin adds split panes for process output and changes: `serane plugin add ./plugins/rex`. See
 [its README](../plugins/rex/README.md).

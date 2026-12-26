@@ -1,8 +1,8 @@
 #include "catalog.hpp"
 
+#include <algorithm>
 #include <cstdlib>
-#include <cstring>
-#include <iterator>
+#include <string_view>
 
 #include "stream.hpp"
 
@@ -46,27 +46,31 @@ constexpr int64_t kOpenAILongOver = 272000;
 constexpr double kOpenAILongInput = 2, kOpenAILongOutput = 1.5;
 
 // OpenAI's models that take configuration_update items (as pi lists them, October 2026).
-constexpr const char* kOpenAIEffortUpdates[] = {"gpt-6-astra", "gpt-6-sol",     "gpt-6-luna",  "gpt-6.1-sol",
-                                                "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"};
+constexpr std::string_view kOpenAIEffortUpdates[] = {"gpt-6-astra",   "gpt-6-sol",     "gpt-6-luna",  "gpt-6.1-sol",
+                                                     "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"};
 // Where cache reads cost 0.05x instead of 0.1x.
-constexpr const char* kOpenAIHalfReads[] = {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"};
+constexpr std::string_view kOpenAIHalfReads[] = {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol",
+                                                 "gpt-6.1-terra"};
 
-// "anthropic/claude-opus-5.5" -> "claude-opus-5-5"; a date suffix is kept, and matched below.
-std::string claude_id(const std::string& model) {
-  std::string id = model.substr(model.find('/') == std::string::npos ? 0 : model.find('/') + 1);
-  for (char& c : id)
-    if (c == '.') c = '-';
-  return id;
+// "anthropic/claude-opus-5.5" -> "claude-opus-5.5".
+std::string bare_id(const std::string& model) { return model.substr(model.find('/') + 1); }  // npos + 1 is 0
+
+template <size_t N>
+bool listed(const std::string& model, const std::string_view (&ids)[N]) {
+  return std::ranges::find(ids, bare_id(model)) != std::end(ids);
 }
 
+// Exactly, or with a date ("-20261101"), but not another model that starts the same ("claude-opus-5-5"), which
+// is why a dot counts as a dash.
 const Claude* find_claude(const std::string& model) {
-  const std::string id = claude_id(model);
+  std::string id = bare_id(model);
+  std::ranges::replace(id, '.', '-');
   for (const Claude& c : kClaude) {
-    const size_t n = std::strlen(c.id);
-    if (id.compare(0, n, c.id) != 0) continue;
-    // Exactly, or with a date ("-20261101"), but not another model that starts the same ("claude-opus-5-5").
-    if (id.size() == n) return &c;
-    if (id.size() == n + 9 && id[n] == '-' && id.find_first_not_of("0123456789", n + 1) == std::string::npos) return &c;
+    const std::string_view name = c.id;
+    if (!id.starts_with(name)) continue;
+    const std::string_view rest = std::string_view(id).substr(name.size());
+    if (rest.empty() || (rest.size() == 9 && rest[0] == '-' && rest.find_first_not_of("0123456789", 1) == rest.npos))
+      return &c;
   }
   return nullptr;
 }
@@ -78,95 +82,78 @@ double gpt_version(const std::string& model) {
   return std::strtod(model.c_str() + at + 4, nullptr);
 }
 
-bool listed(const std::string& model, const char* const* begin, const char* const* end) {
-  const std::string id = model.substr(model.find('/') == std::string::npos ? 0 : model.find('/') + 1);
-  for (const char* const* p = begin; p != end; ++p)
-    if (id == *p) return true;
-  return false;
+// The marks Anthropic's cache takes, whether asked for directly or through a gateway.
+void anthropic_cache_lifetimes(CacheInfo& c) {
+  c.short_ttl = 300;
+  c.long_ttl = 3600;
+  c.long_value = "1h";
 }
 
-const OpenAIPrice* find_openai_price(const std::string& model) {
-  const std::string id = model.substr(model.find('/') == std::string::npos ? 0 : model.find('/') + 1);
+void describe_anthropic(ModelInfo& m, const Claude* claude) {
+  m.cache.style = CacheInfo::Style::Anthropic;
+  anthropic_cache_lifetimes(m.cache);
+  if (!claude) return;
+  m.cache.input_price = claude->price;
+  m.cache.read = claude->read;
+  m.effort_updates = claude->effort_updates;
+  m.price = {claude->price, claude->output, claude->long_over, kClaudeLong, kClaudeLong};
+}
+
+void describe_openai(ModelInfo& m, const std::string& model, bool api) {
+  const std::string id = bare_id(model);
   for (const OpenAIPrice& p : kOpenAIPrices)
-    if (id == p.id) return &p;
-  return nullptr;
+    if (id == p.id) m.price = {p.input, p.output, kOpenAILongOver, kOpenAILongInput, kOpenAILongOutput};
+
+  CacheInfo& c = m.cache;
+  const double version = gpt_version(model);
+  m.custom_tools = version >= 5;
+  if (version >= 5.6) {
+    c.short_ttl = 1800;
+    c.write = 1.25;
+    c.long_write = 2.5;
+    c.read = listed(model, kOpenAIHalfReads) ? 0.05 : 0.1;
+    // A ChatGPT plan's requests are like Codex's: a cache key and nothing else, and no configuration_update items.
+    if (!api) return;
+    c.style = CacheInfo::Style::OpenAIOptions;
+    c.long_ttl = 43200;
+    c.long_value = "12h";
+    m.effort_updates = listed(model, kOpenAIEffortUpdates);
+  } else if (version > 0 && api) {
+    c.short_ttl = 300;  // in memory: 5 to 10 minutes
+    c.long_ttl = 86400;
+    c.long_value = "24h";
+  }
 }
 
 }  // namespace
 
 ModelInfo model_info(const std::string& provider, const std::string& model) {
   ModelInfo m;
-  CacheInfo& c = m.cache;
   const Claude* claude = find_claude(model);
   if (claude) m.context_window = claude->window;
 
   if (provider == "anthropic") {
-    c.style = CacheInfo::Style::Anthropic;
-    c.short_ttl = 300;
-    c.long_ttl = 3600;
-    c.long_value = "1h";
-    if (claude) {
-      c.input_price = claude->price;
-      c.read = claude->read;
-      m.effort_updates = claude->effort_updates;
-      m.price.input = claude->price, m.price.output = claude->output;
-      m.price.long_over = claude->long_over, m.price.long_input = m.price.long_output = kClaudeLong;
-    }
-    return m;
+    describe_anthropic(m, claude);
+  } else if (provider == "vercel") {
+    m.cache.style = CacheInfo::Style::Vercel;
+    if (claude) anthropic_cache_lifetimes(m.cache);  // the gateway adds Anthropic's cache markers; others cache by themselves
+  } else if (provider.starts_with("opencode")) {
+    m.cache.style = CacheInfo::Style::OpenCode;
+  } else if (provider == "openai" || provider == "chatgpt") {
+    describe_openai(m, model, provider == "openai");
   }
-  if (provider == "vercel") {
-    c.style = CacheInfo::Style::Vercel;
-    if (claude) {  // the gateway adds Anthropic's cache markers; others cache by themselves
-      c.short_ttl = 300;
-      c.long_ttl = 3600;
-      c.long_value = "1h";
-    }
-    return m;
-  }
-  if (provider.rfind("opencode", 0) == 0) {
-    c.style = CacheInfo::Style::OpenCode;
-    return m;
-  }
-  if (provider == "openai" || provider == "chatgpt") {
-    if (const OpenAIPrice* o = find_openai_price(model)) {
-      m.price.input = o->input, m.price.output = o->output;
-      m.price.long_over = kOpenAILongOver, m.price.long_input = kOpenAILongInput, m.price.long_output = kOpenAILongOutput;
-    }
-    const double v = gpt_version(model);
-    m.custom_tools = v >= 5;
-    if (v >= 5.6) {
-      c.short_ttl = 1800;
-      c.write = 1.25;
-      c.long_write = 2.5;
-      c.read = listed(model, std::begin(kOpenAIHalfReads), std::end(kOpenAIHalfReads)) ? 0.05 : 0.1;
-      // A ChatGPT plan's requests are like Codex's: a cache key and nothing else, and no configuration_update items.
-      if (provider == "openai") {
-        c.style = CacheInfo::Style::OpenAIOptions;
-        c.long_ttl = 43200;
-        c.long_value = "12h";
-        m.effort_updates = listed(model, std::begin(kOpenAIEffortUpdates), std::end(kOpenAIEffortUpdates));
-      }
-    } else if (v > 0 && provider == "openai") {
-      c.short_ttl = 300;  // in memory: 5 to 10 minutes
-      c.long_ttl = 86400;
-      c.long_value = "24h";
-    }
-    return m;
-  }
-  return m;  // xai and anything else: a cache key, which xAI uses to pick the server
+  return m;  // xai and anything else keep the default: a cache key, which xAI uses to pick the server
 }
 
 std::optional<double> request_cost(const ModelInfo& info, const Usage& u, bool long_writes) {
   const Price& p = info.price;
   if (p.input <= 0 || p.output <= 0) return std::nullopt;
-  // The prompt is all of the input, cache reads and cache writes, and a long prompt pays more for all of it.
-  const int64_t prompt = u.input + u.cache_read + u.cache_write;
-  const bool long_prompt = p.long_over > 0 && prompt > p.long_over;
   const double writes = long_writes ? info.cache.long_write : info.cache.write;
   const double input = u.input * p.input + u.cache_read * p.input * info.cache.read + u.cache_write * p.input * writes;
   const double output = u.output * p.output;
-  const double dollars = long_prompt ? input * p.long_input + output * p.long_output : input + output;
-  return dollars / 1e6;
+  // The prompt is all of the input, cache reads and cache writes, and a long prompt pays more for all of it.
+  const bool long_prompt = p.long_over > 0 && u.input + u.cache_read + u.cache_write > p.long_over;
+  return (long_prompt ? input * p.long_input + output * p.long_output : input + output) / 1e6;
 }
 
 }  // namespace ax

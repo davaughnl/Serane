@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
-import { Peer } from "./rpc.js";
+import { Peer, type Message } from "./rpc.js";
+
 export { RpcError } from "./rpc.js";
 
 export interface Options {
@@ -15,11 +16,9 @@ type Pair = { name: string; value: string };
 export type McpServer =
   | { name: string; command: string; args?: string[]; env?: Pair[] }
   | { name: string; type: "http"; url: string; headers?: Pair[] };
-
 export type ToolContent =
   | { type: "content"; content: { type: "text"; text: string } }
   | { type: "diff"; path: string; oldText: string | null; newText: string };
-
 export interface ToolCall {
   toolCallId: string;
   title: string;
@@ -28,31 +27,26 @@ export interface ToolCall {
   locations?: { path: string }[];
   content?: ToolContent[];
 }
-
 export type Decision = "allow" | "always" | "reject";
 export interface Permission {
   sessionId: string;
   toolCall: ToolCall;
   options: { optionId: Decision; name: string; kind: string }[];
 }
-
 export interface SessionOptions {
   cwd?: string;
   mcpServers?: McpServer[];
   onPermission?: (request: Permission) => Decision | Promise<Decision>;
 }
-
 export type AgentEvent =
   | { type: "text"; text: string }
   | { type: "thought"; text: string }
   | ({ type: "tool"; status: "pending" } & ToolCall)
   | { type: "tool"; toolCallId: string; status: "in_progress" | "completed" | "failed"; content?: ToolContent[] };
-
 export interface PromptOptions {
   onEvent?: (event: AgentEvent) => void;
   signal?: AbortSignal;
 }
-
 export interface Reply {
   text: string;
   stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled";
@@ -65,48 +59,47 @@ export interface Reply {
     thoughtTokens?: number;
   };
 }
-
 export interface Session {
   readonly id: string;
   prompt(text: string, options?: PromptOptions): Promise<Reply>;
   cancel(): void;
 }
 
-type Turn = { options: PromptOptions; text: string; cancelled: boolean; error?: unknown };
+type Turn = { onEvent: PromptOptions["onEvent"]; text: string; cancelled: boolean; failure?: { error: unknown } };
 
 class Conversation implements Session {
-  private active?: Turn;
+  private turn?: Turn;
 
-  constructor(readonly id: string, private peer: Peer,
-              private onPermission?: SessionOptions["onPermission"]) {}
+  constructor(readonly id: string, private peer: Peer, private onPermission: SessionOptions["onPermission"]) {}
 
-  async prompt(text: string, options: PromptOptions = {}): Promise<Reply> {
-    if (this.active) throw new Error("Session already running a prompt");
-    options.signal?.throwIfAborted();
-    const turn: Turn = this.active = { options, text: "", cancelled: false };
+  async prompt(text: string, { onEvent, signal }: PromptOptions = {}): Promise<Reply> {
+    if (this.turn) throw new Error("Session already running a prompt");
+    signal?.throwIfAborted();
+    const turn: Turn = this.turn = { onEvent, text: "", cancelled: false };
     const abort = () => this.cancel();
-    options.signal?.addEventListener("abort", abort, { once: true });
+    signal?.addEventListener("abort", abort, { once: true });
     try {
       const result = await this.peer.call<Omit<Reply, "text">>("session/prompt", {
         sessionId: this.id, prompt: [{ type: "text", text }]
       });
-      if ("error" in turn) throw turn.error;
+      if (turn.failure) throw turn.failure.error;
       return { ...result, text: turn.text };
     } finally {
-      options.signal?.removeEventListener("abort", abort);
-      this.active = undefined;
+      signal?.removeEventListener("abort", abort);
+      this.turn = undefined;
     }
   }
 
-  cancel() {
-    if (!this.active || this.active.cancelled) return;
-    this.active.cancelled = true;
+  cancel(): void {
+    const turn = this.liveTurn();
+    if (!turn) return;
+    turn.cancelled = true;
     this.peer.send({ method: "session/cancel", params: { sessionId: this.id } });
   }
 
-  update({ sessionUpdate, ...data }: any) {
-    const turn = this.active;
-    if (!turn || turn.cancelled) return;
+  update({ sessionUpdate, ...data }: any): void {
+    const turn = this.liveTurn();
+    if (!turn) return;
     let event: AgentEvent;
     switch (sessionUpdate) {
       case "agent_message_chunk":
@@ -119,58 +112,53 @@ class Conversation implements Session {
       case "tool_call_update":
         event = { ...data, type: "tool" };
         break;
-      default: return;
+      default:
+        return;
     }
     try {
-      turn.options.onEvent?.(event);
+      turn.onEvent?.(event);
     } catch (error) {
-      turn.error = error;
+      turn.failure = { error };
       this.cancel();
     }
   }
 
+  /** Answers a permission request. Anything short of a clear, timely, offered approval rejects. */
   async decide(request: Permission): Promise<Decision> {
-    const turn = this.active;
-    if (!turn || turn.cancelled) return "reject";
+    const turn = this.liveTurn();
+    if (!turn) return "reject";
     try {
-      const offered = request.options.map(o => o.optionId);
+      const offered = request.options.map(option => option.optionId);
       const answer = await this.onPermission?.(request);
-      if (turn === this.active && !turn.cancelled &&
-          (answer === "allow" || answer === "always") && offered.includes(answer)) return answer;
+      const approved = (answer === "allow" || answer === "always") && offered.includes(answer);
+      if (approved && this.liveTurn() === turn) return answer;
     } catch {
-      // Permission UI unavailable: never infer approval.
+      // A broken permission UI never counts as approval.
     }
     return "reject";
   }
+
+  private liveTurn(): Turn | undefined {
+    return this.turn?.cancelled ? undefined : this.turn;
+  }
 }
 
+/** One `serane acp` process and the sessions running in it. */
 export class Serane {
-  private peer: Peer;
-  private sessions = new Map<string, Conversation>();
+  private readonly peer: Peer;
+  private readonly sessions = new Map<string, Conversation>();
 
-  private constructor(options: Options) {
-    const args = ["acp", "--approvals", options.approvals ?? "auto"];
-    if (options.provider) args.push("-s", options.provider);
-    if (options.model) args.push("-m", options.model);
-    if (options.effort) args.push("-e", options.effort);
-    this.peer = new Peer(options.binary ?? "serane", args, { ...process.env, ...options.env },
-      ({ id, method, params }) => {
-        const session = this.sessions.get(params?.sessionId);
-        if (method === "session/update") session?.update(params.update);
-        else if (method === "session/request_permission" && id != null) {
-          const decision = session?.decide(params) ?? Promise.resolve("reject");
-          void decision.then(optionId => this.peer.send({
-            id, result: { outcome: { outcome: "selected", optionId } }
-          }));
-        } else if (id != null) {
-          this.peer.send({ id, error: { code: -32601, message: "Method not found" } });
-        }
-      });
+  private constructor({ binary = "serane", env, approvals = "auto", provider, model, effort }: Options) {
+    const args = ["acp", "--approvals", approvals];
+    if (provider) args.push("-s", provider);
+    if (model) args.push("-m", model);
+    if (effort) args.push("-e", effort);
+    this.peer = new Peer(binary, args, { ...process.env, ...env }, message => this.receive(message));
   }
 
   static async connect(options: Options = {}): Promise<Serane> {
     const client = new Serane(options);
-    const timeout = setTimeout(() => void client.peer.close(new Error("ACP initialization timed out")), 15000);
+    const timeout = setTimeout(() => void client.peer.close(new Error("ACP initialization timed out")), 15_000);
     try {
       const hello = await client.peer.call<{ protocolVersion: number }>("initialize", {
         protocolVersion: 1, clientCapabilities: {}
@@ -185,11 +173,11 @@ export class Serane {
     }
   }
 
-  async createSession(options: SessionOptions = {}): Promise<Session> {
+  async createSession({ cwd = ".", mcpServers = [], onPermission }: SessionOptions = {}): Promise<Session> {
     const { sessionId } = await this.peer.call<{ sessionId: string }>("session/new", {
-      cwd: resolve(options.cwd ?? "."), mcpServers: options.mcpServers ?? []
+      cwd: resolve(cwd), mcpServers
     });
-    const session = new Conversation(sessionId, this.peer, options.onPermission);
+    const session = new Conversation(sessionId, this.peer, onPermission);
     this.sessions.set(sessionId, session);
     return session;
   }
@@ -197,5 +185,18 @@ export class Serane {
   close(): Promise<void> {
     this.sessions.clear();
     return this.peer.close();
+  }
+
+  private receive({ id, method, params }: Message): void {
+    const session = this.sessions.get(params?.sessionId);
+    if (method === "session/update") {
+      session?.update(params.update);
+    } else if (id != null && method === "session/request_permission") {
+      const decision = session?.decide(params) ?? Promise.resolve("reject");
+      void decision.then(optionId =>
+        this.peer.send({ id, result: { outcome: { outcome: "selected", optionId } } }));
+    } else if (id != null) {
+      this.peer.send({ id, error: { code: -32601, message: "Method not found" } });
+    }
   }
 }

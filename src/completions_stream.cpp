@@ -9,6 +9,41 @@ namespace ax {
 using json::Object;
 using json::Value;
 
+namespace {
+
+std::string error_code(const Value& error) {
+  for (const char* field : {"code", "type"})
+    if (const std::string& code = error[field].as_str(); !code.empty()) return code;
+  return "api_error";
+}
+
+void read_usage(const Value& u, Usage& usage) {
+  auto number = [](const Value& v) {
+    const double n = v.as_num();
+    return std::isfinite(n) && n >= 0 && n < 1e15 ? static_cast<int64_t>(n) : int64_t{0};
+  };
+  const Value* hit = u.find("prompt_cache_hit_tokens");
+  const int64_t prompt = number(u["prompt_tokens"]);
+  usage.cache_read = std::min(number(hit ? *hit : u["prompt_tokens_details"]["cached_tokens"]), prompt);
+  usage.input = prompt - usage.cache_read;
+  usage.output = number(u["completion_tokens"]);
+  usage.reasoning = number(u["completion_tokens_details"]["reasoning_tokens"]);
+}
+
+// The id and name of a tool call may come in pieces, or whole again with every fragment.
+void extend(Value& block, const char* field, const std::string& piece) {
+  if (!piece.empty() && piece != block[field].as_str()) block.set(field, block[field].as_str() + piece);
+}
+
+std::string stop_reason_for(const std::string& finish, bool refused, bool has_calls) {
+  if (refused || finish == "content_filter") return "refusal";
+  if (finish == "length") return "max_tokens";
+  if (finish == "tool_calls" || (finish == "stop" && has_calls)) return "tool_use";
+  return finish == "stop" ? "end_turn" : "incomplete";
+}
+
+}  // namespace
+
 size_t StreamAccumulator::completion_block(const char* kind) {
   const size_t index = blocks.size();
   if (index && blocks.back()["type"].as_str() != "tool_use" && completion_closed_.insert(index - 1).second)
@@ -37,36 +72,20 @@ void StreamAccumulator::handle_completions(const Value& event) {
   const double seconds = event["time_info"]["completion_time"].as_num();
   if (std::isfinite(seconds) && seconds > 0) completion_seconds = seconds;
   if (event["error"].is_object()) {
-    const Value& e = event["error"];
-    error_type = e["code"].as_str();
-    if (error_type.empty()) error_type = e["type"].as_str();
-    if (error_type.empty()) error_type = "api_error";
-    error_message = e["message"].as_str();
+    error_type = error_code(event["error"]);
+    error_message = event["error"]["message"].as_str();
     return;
   }
   const Value& u = event["usage"].is_object() ? event["usage"] : event["x_groq"]["usage"];
-  if (u.is_object()) {
-    auto number = [](const Value& v) {
-      const double n = v.as_num();
-      return std::isfinite(n) && n >= 0 && n < 1e15 ? static_cast<int64_t>(n) : int64_t{0};
-    };
-    usage.cache_read = number(u["prompt_tokens_details"]["cached_tokens"]);
-    if (u.find("prompt_cache_hit_tokens")) usage.cache_read = number(u["prompt_cache_hit_tokens"]);
-    const int64_t prompt = number(u["prompt_tokens"]);
-    usage.cache_read = std::min(usage.cache_read, prompt);
-    usage.input = prompt - usage.cache_read;
-    usage.output = number(u["completion_tokens"]);
-    usage.reasoning = number(u["completion_tokens_details"]["reasoning_tokens"]);
-  }
+  if (u.is_object()) read_usage(u, usage);
   if (done) return;
   for (const Value& choice : event["choices"].items()) {
-    if (choice["index"].as_num() != 0) continue;  // serane requests one choice
-    if (completion_terminal_) continue;
+    if (choice["index"].as_num() != 0 || completion_terminal_) continue;  // serane requests one choice
     const Value& delta = choice["delta"].is_object() ? choice["delta"] : choice["message"];
     completion_text("thinking", delta["reasoning_content"].as_str() + delta["reasoning"].as_str());
     completion_text("text", delta["content"].as_str());
-    if (!delta["refusal"].as_str().empty()) {
-      completion_text("text", delta["refusal"].as_str());
+    if (const std::string& refusal = delta["refusal"].as_str(); !refusal.empty()) {
+      completion_text("text", refusal);
       stop_reason = "refusal";
     }
     if (delta.find("tool_calls") && !delta["tool_calls"].is_null() && !delta["tool_calls"].is_array())
@@ -86,22 +105,16 @@ void StreamAccumulator::handle_completions(const Value& event) {
       const size_t index = found == completion_calls_.end() ? completion_block("tool_use") : found->second;
       completion_calls_[key] = index;
       Value& block = blocks[index];
-      if (const auto& id = call["id"].as_str(); !id.empty() && id != block["id"].as_str())
-        block.set("id", block["id"].as_str() + id);
-      if (const auto& name = call["function"]["name"].as_str(); !name.empty() && name != block["name"].as_str())
-        block.set("name", block["name"].as_str() + name);
-      partial_json_[index] += call["function"]["arguments"].as_str();
-      tool_input(index, block["name"].as_str(), false, call["function"]["arguments"].as_str());
+      extend(block, "id", call["id"].as_str());
+      extend(block, "name", function["name"].as_str());
+      const std::string& arguments = function["arguments"].as_str();
+      partial_json_[index] += arguments;
+      tool_input(index, block["name"].as_str(), false, arguments);
     }
     const std::string& finish = choice["finish_reason"].as_str();
-    if (!finish.empty()) {
-      completion_terminal_ = true;
-      if (stop_reason == "refusal" || finish == "content_filter") stop_reason = "refusal";
-      else if (finish == "length") stop_reason = "max_tokens";
-      else if (finish == "tool_calls") stop_reason = "tool_use";
-      else if (finish == "stop") stop_reason = completion_calls_.empty() ? "end_turn" : "tool_use";
-      else stop_reason = "incomplete";
-    }
+    if (finish.empty()) continue;
+    completion_terminal_ = true;
+    stop_reason = stop_reason_for(finish, stop_reason == "refusal", !completion_calls_.empty());
   }
 }
 

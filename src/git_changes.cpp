@@ -1,3 +1,4 @@
+// Reads `git status`, `--numstat` and unified diffs, all run from the repository's top folder.
 #include "git_changes.hpp"
 
 #include <fcntl.h>
@@ -6,9 +7,11 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <string_view>
 
 #include "run_process.hpp"
 #include "shell_policy.hpp"
+#include "util.hpp"
 
 namespace ax {
 
@@ -26,15 +29,10 @@ ProcResult git(const std::string& dir, std::vector<std::string> args, const std:
 
 bool ok(const ProcResult& r) { return r.spawn_error.empty() && r.code == 0 && !r.timed_out && !r.interrupted; }
 
-std::string trim_newline(std::string s) {
-  while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
-  return s;
-}
-
 // The repository's top folder: git names paths from there.
 std::string top_of(const std::string& cwd, const std::atomic<bool>* stop) {
   ProcResult r = git(cwd, {"rev-parse", "--show-toplevel"}, stop);
-  return ok(r) ? trim_newline(r.output) : "";
+  return ok(r) ? r.output.substr(0, r.output.find_last_not_of("\r\n") + 1) : "";
 }
 
 std::string base_of(const std::string& top, const std::atomic<bool>* stop) {
@@ -78,108 +76,107 @@ void count_untracked(const std::string& top, ChangedFile& f) {
   f.removed = 0;
 }
 
-// Splits at NULs, dropping a trailing empty piece.
-std::vector<std::string> fields(const std::string& z) {
+// The pieces of `text` between separators, without an empty one at the end.
+std::vector<std::string> split(const std::string& text, char separator) {
   std::vector<std::string> out;
-  size_t at = 0;
-  while (at < z.size()) {
-    const size_t end = z.find('\0', at);
-    out.push_back(z.substr(at, end == std::string::npos ? std::string::npos : end - at));
-    if (end == std::string::npos) break;
-    at = end + 1;
+  for (size_t at = 0, end = 0; at < text.size(); at = end + 1) {
+    end = std::min(text.find(separator, at), text.size());
+    out.push_back(text.substr(at, end - at));
   }
   return out;
 }
+
+// The branch named by porcelain's "## " line, or "" when detached.
+std::string branch_name(std::string_view head) {
+  for (std::string_view prefix : {"No commits yet on ", "Initial commit on "})
+    if (head.starts_with(prefix)) head.remove_prefix(prefix.size());
+  if (head.starts_with("HEAD (")) return "";
+  head = head.substr(0, head.find("..."));
+  return std::string(head.substr(0, head.find(' ')));
+}
+
+// The single status letter for porcelain's two (index, work tree).
+char status_of(char x, char y) {
+  if (x == '?') return '?';
+  if (x == 'U' || y == 'U' || (x == y && (x == 'A' || x == 'D'))) return 'U';
+  if (x == 'R' || x == 'C') return 'R';
+  if (x == 'D' || y == 'D') return 'D';
+  return x == 'A' ? 'A' : 'M';
+}
+
 }  // namespace
 
 std::vector<ChangedFile> parse_porcelain(const std::string& z, std::string& branch) {
   std::vector<ChangedFile> out;
-  const std::vector<std::string> f = fields(z);
-  for (size_t i = 0; i < f.size(); ++i) {
-    const std::string& e = f[i];
-    if (e.rfind("## ", 0) == 0) {
-      std::string b = e.substr(3);
-      if (b.rfind("No commits yet on ", 0) == 0) b = b.substr(18);
-      else if (b.rfind("Initial commit on ", 0) == 0) b = b.substr(18);
-      if (b.rfind("HEAD (", 0) == 0) b.clear();
-      branch = b.substr(0, b.find("..."));
-      if (const size_t sp = branch.find(' '); sp != std::string::npos) branch.resize(sp);
+  const std::vector<std::string> fields = split(z, '\0');
+  for (size_t i = 0; i < fields.size(); ++i) {
+    const std::string& entry = fields[i];
+    if (entry.starts_with("## ")) {
+      branch = branch_name(std::string_view(entry).substr(3));
       continue;
     }
-    if (e.size() < 4 || e[2] != ' ') continue;
-    const char x = e[0], y = e[1];
-    if (x == '!') continue;  // ignored
-    ChangedFile c;
-    c.path = e.substr(3);
-    if (x == '?') c.status = '?';
-    else if (x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D')) c.status = 'U';
-    else if (x == 'R' || x == 'C') c.status = 'R';
-    else if (x == 'D' || y == 'D') c.status = 'D';
-    else if (x == 'A') c.status = 'A';
-    else c.status = 'M';
-    c.staged = x != ' ' && x != '?';
-    if ((x == 'R' || x == 'C') && i + 1 < f.size()) c.from = f[++i];  // with -z, the old path follows
-    out.push_back(std::move(c));
+    if (entry.size() < 4 || entry[2] != ' ' || entry[0] == '!') continue;  // '!': ignored
+    const char x = entry[0], y = entry[1];
+    ChangedFile file{.path = entry.substr(3), .status = status_of(x, y), .staged = x != ' ' && x != '?'};
+    if ((x == 'R' || x == 'C') && i + 1 < fields.size()) file.from = fields[++i];  // with -z, the old path follows
+    out.push_back(std::move(file));
   }
   std::stable_sort(out.begin(), out.end(), [](const ChangedFile& a, const ChangedFile& b) { return a.path < b.path; });
   return out;
 }
 
 void apply_numstat(const std::string& z, std::vector<ChangedFile>& files) {
-  const std::vector<std::string> f = fields(z);
-  for (size_t i = 0; i < f.size(); ++i) {
+  const std::vector<std::string> fields = split(z, '\0');
+  for (size_t i = 0; i < fields.size(); ++i) {
     // "added\tremoved\tpath", or for a rename "added\tremoved\t" followed by the old path and the new one.
-    const std::string& counts = f[i];
-    const size_t t1 = counts.find('\t'), t2 = t1 == std::string::npos ? t1 : counts.find('\t', t1 + 1);
-    if (t2 == std::string::npos) continue;
-    std::string path = counts.substr(t2 + 1);
+    const std::string& counts = fields[i];
+    const size_t first = counts.find('\t');
+    const size_t second = first == std::string::npos ? first : counts.find('\t', first + 1);
+    if (second == std::string::npos) continue;
+    std::string path = counts.substr(second + 1);
     if (path.empty()) {
-      if (i + 2 >= f.size()) break;
-      path = f[i + 2];
-      i += 2;
+      if (i + 2 >= fields.size()) break;
+      path = fields[i += 2];
     }
-    const std::string added = counts.substr(0, t1), removed = counts.substr(t1 + 1, t2 - t1 - 1);
-    for (ChangedFile& c : files)
-      if (c.path == path) {
-        c.added = added == "-" ? -1 : std::atoi(added.c_str());
-        c.removed = removed == "-" ? -1 : std::atoi(removed.c_str());
-      }
+    auto lines = [](const std::string& n) { return n == "-" ? -1 : std::atoi(n.c_str()); };
+    for (ChangedFile& file : files) {
+      if (file.path != path) continue;
+      file.added = lines(counts.substr(0, first));
+      file.removed = lines(counts.substr(first + 1, second - first - 1));
+    }
   }
 }
 
 FileDiff parse_unified(const std::string& path, const std::string& out, size_t max_lines) {
-  FileDiff d;
-  d.path = path;
+  FileDiff diff{.path = path};
   bool in_hunk = false;
-  size_t at = 0;
-  while (at < out.size()) {
-    size_t end = out.find('\n', at);
-    if (end == std::string::npos) end = out.size();
+  for (size_t at = 0, end = 0; at < out.size();) {
+    end = std::min(out.find('\n', at), out.size());
     const std::string line = out.substr(at, end - at);
     at = end + 1;
-    if (line.rfind("Binary files ", 0) == 0 || line.rfind("GIT binary patch", 0) == 0) d.binary = true;
-    if (line.rfind("@@", 0) == 0) {
+    if (line.starts_with("Binary files ") || line.starts_with("GIT binary patch")) diff.binary = true;
+    if (line.starts_with("@@")) {
       in_hunk = true;
       const size_t close = line.find("@@", 2);
-      d.lines.push_back({'~', close == std::string::npos ? line : line.substr(0, close + 2)});
+      diff.lines.push_back({'~', close == std::string::npos ? line : line.substr(0, close + 2)});
     } else if (!in_hunk) {
       continue;  // the header: diff --git, index, ---, +++
-    } else if (line.rfind("diff --git ", 0) == 0) {
+    } else if (line.starts_with("diff --git ")) {
       in_hunk = false;
-    } else if (!line.empty() && (line[0] == '+' || line[0] == '-' || line[0] == ' ')) {
-      d.lines.push_back({line[0], line.substr(1)});
-    } else if (!line.empty() && line[0] == '\\') {
-      d.lines.push_back({'~', line.substr(2)});
-    } else if (line.empty() && at <= out.size()) {
-      d.lines.push_back({' ', ""});
+    } else if (line.empty()) {
+      diff.lines.push_back({' ', ""});
+    } else if (line[0] == '+' || line[0] == '-' || line[0] == ' ') {
+      diff.lines.push_back({line[0], line.substr(1)});
+    } else if (line[0] == '\\') {
+      diff.lines.push_back({'~', line.substr(2)});
     }
-    if (d.lines.size() >= max_lines) {
-      d.cut = at < out.size();
+    if (diff.lines.size() >= max_lines) {
+      diff.cut = at < out.size();
       break;
     }
   }
-  while (!d.lines.empty() && d.lines.back().kind == ' ' && d.lines.back().text.empty()) d.lines.pop_back();
-  return d;
+  while (!diff.lines.empty() && diff.lines.back().kind == ' ' && diff.lines.back().text.empty()) diff.lines.pop_back();
+  return diff;
 }
 
 GitChanges read_git_changes(const std::string& cwd, const std::atomic<bool>* stop) {
@@ -209,42 +206,40 @@ GitChanges read_git_changes(const std::string& cwd, const std::atomic<bool>* sto
 }
 
 FileDiff read_file_diff(const std::string& cwd, const ChangedFile& file, const std::atomic<bool>* stop) {
-  FileDiff d;
-  d.path = file.path;
+  FileDiff diff{.path = file.path};
+  auto note = [&diff](std::string text) {
+    diff.lines.push_back({'~', std::move(text)});
+    return diff;
+  };
   const std::string top = top_of(cwd, stop);
-  if (top.empty()) return d;
+  if (top.empty()) return diff;
   if (file.status == '?') {
     std::string body;
     bool link = false;
-    if (!read_head(top + "/" + file.path, kMaxUntrackedBytes, body, link)) {
-      d.lines.push_back({'~', "can't read this file"});
-      return d;
+    if (!read_head(top + "/" + file.path, kMaxUntrackedBytes, body, link)) return note("can't read this file");
+    if (link) return note("a symlink to " + body);
+    if (body.find('\0') != std::string::npos) {
+      diff.binary = true;
+      return diff;
     }
-    if (link) return d.lines.push_back({'~', "a symlink to " + body}), d;
-    if (body.find('\0') != std::string::npos) return d.binary = true, d;
-    d.lines.push_back({'~', "new file"});
+    note("new file");
     size_t at = 0;
-    while (at < body.size() && d.lines.size() < kMaxDiffLines) {
-      size_t end = body.find('\n', at);
-      if (end == std::string::npos) end = body.size();
-      d.lines.push_back({'+', body.substr(at, end - at)});
-      at = end + 1;
+    for (size_t end = 0; at < body.size() && diff.lines.size() < kMaxDiffLines; at = end + 1) {
+      end = std::min(body.find('\n', at), body.size());
+      diff.lines.push_back({'+', body.substr(at, end - at)});
     }
-    d.cut = at < body.size();
-    return d;
+    diff.cut = at < body.size();
+    return diff;
   }
   std::vector<std::string> args{"diff", base_of(top, stop), "-M", "--no-ext-diff", "--no-textconv", "-U3", "--"};
   if (!file.from.empty()) args.push_back(file.from);
   args.push_back(file.path);
-  ProcResult r = git(top, std::move(args), stop);
-  if (!ok(r)) {
-    d.lines.push_back({'~', "git diff failed"});
-    return d;
-  }
-  d = parse_unified(file.path, r.output, kMaxDiffLines);
-  if (r.dropped) d.cut = true;
-  if (d.lines.empty() && !d.binary) d.lines.push_back({'~', file.status == 'R' ? "renamed, with no other changes" : "no changes in its text"});
-  return d;
+  const ProcResult result = git(top, std::move(args), stop);
+  if (!ok(result)) return note("git diff failed");
+  diff = parse_unified(file.path, result.output, kMaxDiffLines);
+  if (result.dropped) diff.cut = true;
+  if (diff.lines.empty() && !diff.binary) return note(file.status == 'R' ? "renamed, with no other changes" : "no changes in its text");
+  return diff;
 }
 
 }  // namespace ax

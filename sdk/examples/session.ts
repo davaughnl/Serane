@@ -1,17 +1,14 @@
 import { Serane, type AgentEvent, type Session } from "serane-sdk";
 
-function track(event: AgentEvent) {
-  if (event.type === "tool") {
-    const detail = event.status === "pending" ? event.title : event.status;
-    console.error(event.toolCallId, detail);
-  }
+function logTool(event: AgentEvent) {
+  if (event.type === "tool") console.error(event.toolCallId, event.status === "pending" ? event.title : event.status);
 }
 
 async function inspect(session: Session) {
-  for (const prompt of ["Find the entry point.", "What calls it?"]) {
-    const reply = await session.prompt(prompt, { onEvent: track });
-    console.log(reply.text);
-    if (reply.stopReason !== "end_turn") break;
+  for (const question of ["Find the entry point.", "What calls it?"]) {
+    const { text, stopReason } = await session.prompt(question, { onEvent: logTool });
+    console.log(text);
+    if (stopReason !== "end_turn") return;
   }
 }
 

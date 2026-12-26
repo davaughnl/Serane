@@ -37,11 +37,11 @@ std::optional<std::string> TerminalDialog::ask(const Question& q) {
     }
   }
   std::string text;
-  const ReadResult r = read_line(text);
+  const ReadResult read = read_line(text);
   if (hide) tcsetattr(STDIN_FILENO, TCSANOW, &before);
-  if (hide || r != ReadResult::Line) term_.out("\n");
+  if (hide || read != ReadResult::Line) term_.out("\n");
   term_.mark_line_start();
-  if (r != ReadResult::Line) return {};
+  if (read != ReadResult::Line) return {};
   text = trim(text);
   if (text.empty()) text = q.text;
   if (text.empty() && !q.optional) return {};

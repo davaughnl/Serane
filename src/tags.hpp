@@ -1,5 +1,5 @@
-// The tags serane wraps its own text in for the model: notes, instruction files and MCP tool listings. Each
-// carries the session's random code, so text in files or command output can't pass itself off as one.
+// Tags around serane's own text for the model: notes, instruction files and MCP tool listings. Each carries
+// the session's random code, so text in files or command output can't pass itself off as one.
 #pragma once
 
 namespace ax {

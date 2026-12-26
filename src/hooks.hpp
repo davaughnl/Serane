@@ -1,8 +1,7 @@
 // Hooks: what a plugin's own server is asked while serane works (see docs/plugins.md). plugin.json says which
-// events it wants. The question is a request on the connection its MCP server already has, `serane/hook`, so
-// nothing is started for each event.
-//
-// A hook can stop something, have the user asked about it, or tell the model something. It can't approve anything.
+// events it wants. The question is a `serane/hook` request on the connection its MCP server already has, so
+// nothing is started for each event. A hook can stop something, have the user asked about it, or tell the model
+// something. It can't approve anything.
 #pragma once
 
 #include <atomic>
@@ -35,8 +34,8 @@ struct Hook {
   int timeout_ms = 30000;
 };
 
-// Reads "hooks" from a plugin.json. `servers` are the plugin's. False if anything is wrong: a hook may be there to
-// stop something, so it must not be quietly left out.
+// Reads "hooks" from a plugin.json. `servers` are the plugin's. False if anything is wrong: a hook may be there
+// to stop something, so it must not be quietly left out.
 bool parse_hooks(const json::Value& list, const std::string& plugin, const std::vector<McpServerConfig>& servers,
                  std::vector<Hook>& out, std::string& error);
 
@@ -63,7 +62,8 @@ class HookRunner {
   bool wants(HookEvent event, const std::string& tool = "") const;
   HookOutcome ask(HookEvent event, json::Object params, const std::string& tool, const std::atomic<bool>* cancel) const;
   // Asks every hook for this event, in order, up to one that settles it.
-  std::vector<HookAnswer> run(HookEvent event, json::Object params, const std::string& tool, const std::atomic<bool>* cancel) const;
+  std::vector<HookAnswer> run(HookEvent event, json::Object params, const std::string& tool,
+                              const std::atomic<bool>* cancel) const;
 
  private:
   std::vector<Hook> hooks_;

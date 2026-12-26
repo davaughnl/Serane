@@ -1,4 +1,4 @@
-// Minimal stdio MCP server. Only protocol messages belong on stdout.
+// A minimal stdio MCP server with one tool. Only protocol messages may go to stdout.
 import { createInterface } from "node:readline";
 
 const inventory = {
@@ -8,19 +8,16 @@ const inventory = {
 
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
-  if (id == null) continue;
-  const reply = { jsonrpc: "2.0", id };
+  if (id == null) continue; // notification
+  let result;
   if (method === "initialize") {
-    reply.result = {
-      protocolVersion: "2025-11-25", capabilities: { tools: {} },
-      serverInfo: { name: "warehouse", version: "1" }
-    };
+    result = { protocolVersion: "2025-11-25", capabilities: { tools: {} },
+      serverInfo: { name: "warehouse", version: "1" } };
   } else if (method === "tools/list") {
-    reply.result = { tools: [inventory] };
+    result = { tools: [inventory] };
   } else if (method === "tools/call" && params.name === inventory.name) {
-    reply.result = { content: [{ type: "text", text: "12 keyboards in stock" }] };
-  } else {
-    reply.error = { code: -32601, message: "Unknown method or tool" };
+    result = { content: [{ type: "text", text: "12 keyboards in stock" }] };
   }
-  console.log(JSON.stringify(reply));
+  const answer = result ? { result } : { error: { code: -32601, message: "Unknown method or tool" } };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, ...answer }));
 }

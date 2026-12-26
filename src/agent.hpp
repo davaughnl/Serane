@@ -318,6 +318,12 @@ class Agent {
   } timing_;
   ToolResult execute(const std::string& name, const json::Value& input, bool back_to_back,
                      const ToolTraits& traits, ReadBatch& batch, size_t index, const std::string& id);
+  // What execute() does for each kind of tool.
+  ToolResult run_wake(const json::Value& input);
+  ToolResult run_builtin(const std::string& name, const json::Value& input, bool back_to_back, ReadBatch& batch,
+                         size_t index, const std::string& id);
+  ToolResult describe_tool(const std::string& tool);
+  ToolResult run_external(const std::string& name, const json::Value& input, const ToolTraits& traits);
   // The tool calls of one model response, run in order; an exec script's calls share its caller's.
   struct CallRun {
     std::string* did;     // what tools may have changed this turn, in case it has to be undone

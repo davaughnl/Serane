@@ -4,40 +4,40 @@
 
 ## Intent
 
-Team mode lets the main model act as an orchestrator: break work into bounded tasks, run independent child agents in parallel, inspect their reports, and decide what to do next. Each child runs in a role, and the user decides which provider and model fills each role and which tools it gets.
+In team mode the main model orchestrates: it breaks work into bounded tasks, runs independent child agents in parallel, inspects their reports and decides what to do next. Each child runs in a role, and the user decides which provider and model fills each role and which tools it gets.
 
-Team mode is **off by default**. When it is off, serane behaves exactly as it does today: no `task` tool, no extra instructions. The `team.json` files are still read at startup unless `--no-team` or `SERANE_TEAM=off` is set, because their `enabled` field is one way to turn team mode on.
+Team mode is **off by default**, and then serane behaves exactly as it does today: no `task` tool and no extra instructions. The `team.json` files are still read at startup unless `--no-team` or `SERANE_TEAM=off` is set, because their `enabled` field is one way to turn team mode on.
 
-The supplied video demonstrates the target workflow: an orchestrator writes a shared contract, briefs builders assigned to separate files, checks the result, and then reviews it. The user can continue using the main session while the group runs; one completion event returns the group report for the orchestrator to review. The model names shown in the attachments are examples. Provider and model IDs must come from serane configuration, not hard-coded defaults.
+The supplied video shows the target workflow: an orchestrator writes a shared contract, briefs builders assigned to separate files, checks the result and then reviews it. The user can keep using the main session while the group runs, and one completion event returns the group report for review. The model names in the attachments are examples: provider and model IDs must come from serane configuration, not hard-coded defaults.
 
 ## Goals
 
 - Make parallel delegation a native, opt-in capability of the C++ agent loop.
-- Ship only two built-in roles, `orchestrator` and `worker`, and let users define any other role and assign any configured provider/model to it.
-- Give every child a fresh conversation and an explicit task brief, role, model, and tool policy.
-- Support fan-out/fan-in groups, followed by another group when the orchestrator has checked the first results.
-- Keep the main conversation usable while background work runs, then deliver one completion notification per group.
-- Keep file changes attributable, reviewable, undoable, and covered by the existing approval and feedback rules.
+- Ship only two built-in roles, `orchestrator` and `worker`; let users define others and assign any configured provider/model to them.
+- Give every child a fresh conversation and an explicit task brief, role, model and tool policy.
+- Support fan-out/fan-in groups, followed by another group once the orchestrator has checked the first results.
+- Keep the main conversation usable during background work, then deliver one completion notification per group.
+- Keep file changes attributable, reviewable, undoable and covered by the existing approval and feedback rules.
 - Keep the scheduler and role format open to other execution backends later.
 
 ## Out of scope for the first release
 
 - Recursive subagents or an unbounded task graph.
-- Automatic commits, merges, rebases, or deployment.
+- Automatic commits, merges, rebases or deployment.
 - Giving child agents the main conversation history by default.
-- Giving a child unrestricted MCP access or unrestricted shell writes.
-- Claiming a task succeeded solely because a child returned text; the orchestrator remains responsible for checks and synthesis.
+- Giving a child unrestricted MCP access or shell writes.
+- Claiming a task succeeded just because a child returned text: the orchestrator remains responsible for checks and synthesis.
 
 ## User-visible workflow
 
-1. The user turns team mode on (see [Turning team mode on](#turning-team-mode-on)). The main session takes the `orchestrator` role: its model comes from `-s` / `-m` if given, otherwise from the `orchestrator` role in `team.json`, otherwise from normal provider selection. It remains the user-facing agent.
-2. The orchestrator forms a concise contract: expected behavior, shared interfaces, constraints, and how completion will be checked.
-3. It starts a group of independent tasks. Each task has a title, prompt, role, optional model override, and explicit writable paths when it may edit files.
-4. The children start with separate contexts and run concurrently, subject to the configured worker limit. They return a short result and status to the group manager.
-5. The orchestrator receives the group completion event, reads the reports, and reviews the combined work itself. If the user has defined a review role (for example `reviewer`), it can also start a second group in that role.
-6. After the final group, the orchestrator gives the user one integrated report, including checks and any unfinished work.
+1. The user turns team mode on (see [Turning team mode on](#turning-team-mode-on)). The main session takes the `orchestrator` role, with its model from `-s` / `-m`, else the `orchestrator` role in `team.json`, else normal provider selection. It remains the user-facing agent.
+2. The orchestrator forms a concise contract: expected behavior, shared interfaces, constraints and how completion will be checked.
+3. It starts a group of independent tasks, each with a title, prompt, role, optional model override and, if it may edit files, explicit writable paths.
+4. The children start with separate contexts, run concurrently up to the configured worker limit, and return a short result and status to the group manager.
+5. On the group completion event, the orchestrator reads the reports and reviews the combined work itself. It can start a second group in a user-defined review role (for example `reviewer`).
+6. After the final group, it gives the user one integrated report, including checks and unfinished work.
 
-Reviewing is part of the `orchestrator` role by default; there is no separate built-in reviewer. Roles such as `planner`, `researcher`, or `reviewer` are user-defined. Roles are configuration, not separate hard-coded model implementations.
+Reviewing is part of the `orchestrator` role by default, with no built-in reviewer. Roles such as `planner`, `researcher` or `reviewer` are user-defined: configuration, not separate hard-coded model implementations.
 
 ```mermaid
 sequenceDiagram
@@ -69,7 +69,7 @@ sequenceDiagram
 
 ## Task API
 
-Add a built-in `task` tool. The tool manages groups rather than exposing a different tool for every operation:
+A built-in `task` tool manages groups, rather than one tool per operation:
 
 ```json
 {
@@ -95,17 +95,17 @@ Add a built-in `task` tool. The tool manages groups rather than exposing a diffe
 }
 ```
 
-The target schema should support these actions:
+The target schema supports these actions:
 
 - `start`: create a group and return its stable ID and initial task states.
 - `status`: return group and task states without waiting.
 - `result`: return completed task reports and usage totals.
-- `wait`: wait for a bounded duration or until the group completes; it must not poll in a loop internally.
-- `cancel`: request cancellation for the group and report which children stopped.
+- `wait`: wait up to a bounded duration or until the group completes, without polling in a loop internally.
+- `cancel`: request cancellation of the group and report which children stopped.
 
-Task count and concurrency are bounded (initial default: four children per group and four running children per session). Reject empty or duplicate task IDs, oversized prompts, unknown roles, the `orchestrator` role, unknown providers, and overlapping writable paths before starting any child. A group may contain read-only tasks without `files`.
+Task count and concurrency are bounded (initially four children per group and four running per session). Before starting any child, reject empty or duplicate task IDs, oversized prompts, unknown roles, the `orchestrator` role, unknown providers and overlapping writable paths. A group may contain read-only tasks without `files`.
 
-Stage 1 may expose a blocking `run` action over the same group/task types while the async lifecycle is built. `run` starts its children in parallel and returns their reports after fan-in. The asynchronous `start`/`status`/`result`/`wait`/`cancel` actions are the target interface; do not describe background execution as available until Stage 2 is complete.
+Stage 1 may expose a blocking `run` action over the same group/task types while the async lifecycle is built: it starts its children in parallel and returns their reports after fan-in. `start`/`status`/`result`/`wait`/`cancel` are the target interface; don't describe background execution as available until Stage 2 is complete.
 
 ## Turning team mode on
 
@@ -115,18 +115,18 @@ Team mode is off unless one of these turns it on, highest precedence first:
 2. `SERANE_TEAM=on` or `SERANE_TEAM=off`.
 3. `"enabled": true` in `team.json` (project file, then user file).
 
-The setting is read when a conversation starts. The `task` tool and the role list become part of that conversation's tool definitions, and saved conversations keep their original tools, so turning team mode on or off, or editing roles, applies to the next new conversation (or after `/clear`), not to one in progress. `/team` in a session shows whether team mode is on and the resolved roles; `/team on` and `/team off` change it for the next conversation in this process only, and say so.
+The setting is read when a conversation starts. The `task` tool and role list become part of that conversation's tool definitions, and saved conversations keep their original tools, so turning team mode on or off, or editing roles, applies to the next new conversation (or after `/clear`). `/team` shows whether team mode is on and the resolved roles; `/team on` and `/team off` change it for the next conversation in this process only, and say so.
 
 ## Roles and model routing
 
-A role names a job, the provider/model that does it, and what it may touch. serane ships two built-in roles:
+A role names a job, the provider/model that does it and what it may touch. serane ships two:
 
 | Role | Who runs it | Default model | Tools |
 |---|---|---|---|
 | `orchestrator` | The main session. Plans, writes the contract, delegates, **reviews** child results, runs builds/tests, reports to the user. | `-s` / `-m`, else normal provider selection | The normal serane tool set plus `task` |
 | `worker` | Child agents. Implements one scoped task. | Inherits the orchestrator's provider/model | `read_file`, `write_file`, `edit_file`, `apply_patch`, read-only `bash`, `exec` (its calls get the same checks) |
 
-Users can override both and add any number of their own roles. Roles live in `~/.serane/team.json` (user) and `./.serane/team.json` (project). A project role replaces a same-named user role as a whole; fields are not merged across files. Like `.mcp.json`, a project `team.json` is used only after the user trusts it once per folder, because it chooses providers and tools. (The name `team.json` avoids `~/.serane/agents.json`, which already lists external ACP agents for `serane -a`.)
+Users can override both and add any number of roles, in `~/.serane/team.json` (user) and `./.serane/team.json` (project). A project role replaces a same-named user role as a whole; fields aren't merged across files. Like `.mcp.json`, a project `team.json` is used only after the user trusts it once per folder, because it chooses providers and tools. (The name `team.json` avoids `~/.serane/agents.json`, which already lists external ACP agents for `serane -a`.)
 
 ```json
 {
@@ -147,79 +147,73 @@ Users can override both and add any number of their own roles. Roles live in `~/
 }
 ```
 
-The model IDs above are examples only; serane compiles in no role models.
+The model IDs are examples; serane compiles in no role models.
 
 Role fields:
 
-- `description` (required for custom roles): one line shown to the orchestrator so it knows when to use the role.
-- `provider`, `model`, `effort`: optional; missing values inherit from the orchestrator. Resolved through `set_provider` and the existing provider registry, so custom providers in `models.json` and sign-in work as in normal sessions.
-- `tools`: an allowlist drawn from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`, `web_search`, `web_fetch`. Custom roles default to `["read_file"]`. Write tools are still enabled only when a task gives a nonempty `files` scope, and `bash` is read-only for every child in the first release.
-- `instructions` (inline, single string) or `instructionsFile` (path relative to the `team.json` that names it, kept inside that directory): role-specific instructions added to the child's task brief. Not both.
+- `description` (required for custom roles): one line telling the orchestrator when to use the role.
+- `provider`, `model`, `effort`: optional, inherited from the orchestrator when missing. Resolved through `set_provider` and the existing provider registry, so custom providers in `models.json` and sign-in work as in normal sessions.
+- `tools`: an allowlist from `search`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `bash`, `exec`, `web_search`, `web_fetch`; custom roles default to `["read_file"]`. Write tools are enabled only when a task gives a nonempty `files` scope, and `bash` is read-only for every child in the first release.
+- `instructions` (inline, a single string) or `instructionsFile` (relative to the `team.json` that names it, and kept inside that directory), not both: role-specific instructions added to the child's task brief.
 - `maxTurns`: optional per-child turn budget.
 
-Validation runs when the conversation starts and fails loudly, naming the file and field: unknown fields or tools, a role name outside `[a-z][a-z0-9-]{0,31}`, a custom role without `description`, an unknown provider, or a provider without credentials. `orchestrator` accepts only `provider`, `model`, and `effort`; it is never a child role, and children never receive `task`, `wake`, `process`, or MCP tools, so delegation cannot recurse. `worker` cannot be removed, only overridden.
+Validation runs when the conversation starts and fails loudly, naming the file and field: unknown fields or tools, a role name outside `[a-z][a-z0-9-]{0,31}`, a custom role without `description`, an unknown provider or a provider without credentials. `orchestrator` accepts only `provider`, `model` and `effort`; it is never a child role. Children never get `task`, `wake`, `process` or MCP tools, so delegation can't recurse. `worker` can be overridden but not removed.
 
 ### Roles that run in another agent
 
-A role with `agent` (an id from `acp_agents()`: `claude`, `codex`, `grok`, `opencode`, `fx`, or one in `agents.json`) is done by
-that agent over ACP instead of by a child `Agent`. It uses the agent's own sign-in, so a team can mix subscriptions and API keys.
+A role with `agent` (an id from `acp_agents()`: `claude`, `codex`, `grok`, `opencode`, `fx`, or one in `agents.json`) is done by that agent over ACP instead of a child `Agent`. It uses the agent's own sign-in, so a team can mix subscriptions and API keys.
 
-- `agent` excludes `provider`, `tools` and `maxTurns`, which the agent brings itself. `edits` (default true for `worker`, false
-  for other roles) says whether tasks in the role may be given `files`. `model` and `effort` are matched against the options the
-  agent offers. A task can name an `agent` too, when the user asks for one.
-- `ToolPolicy` can't bind another agent's tools, so the limit is on what comes back: `ProjectCopy` clones the repository (shared
-  objects, no remote), adds the files as they are now except ignored ones, and afterwards takes back only changes to the task's
-  files. A file that changed in the project meanwhile isn't overwritten; links and other special files aren't taken back.
-- What the agent asks to do goes ahead unasked if it is a read or edit inside the copy, or a command the session's own approval
-  mode would run. The rest is asked on the UI thread like any child's approval. Taking changes back follows the approval mode too.
-- The copy keeps changes apart; it is not a sandbox. The agent's own settings decide what it asks about.
+- `agent` excludes `provider`, `tools` and `maxTurns`, which the agent brings itself. `edits` (default true for `worker`, false for other roles) says whether tasks in the role may be given `files`. `model` and `effort` are matched against the agent's options. A task can name an `agent` too, when the user asks for one.
+- `ToolPolicy` can't bind another agent's tools, so the limit is on what comes back: `ProjectCopy` clones the repository (shared objects, no remote), adds the files as they are now except ignored ones, and afterwards takes back only changes to the task's files. A file that changed in the project meanwhile isn't overwritten, and links and other special files aren't taken back.
+- A read or edit inside the copy, or a command the session's approval mode would run, goes ahead unasked. The rest is asked on the UI thread like any child's approval. Taking changes back follows the approval mode too.
+- The copy keeps changes apart but is not a sandbox: the agent's own settings decide what it asks about.
 - Cancelling discards the agent's changes. If it fails or stops early, changes to its files are kept and reported.
 
-The orchestrator's `task` tool description lists every resolved role with its description, model, and tools, fixed for the conversation. Task-level `provider`, `model`, and `effort` values override the role for that task. `serane team` (and `/team`) prints the resolved roles, which file each came from, and whether each provider has credentials, so a misconfigured role is found before a group starts.
+The orchestrator's `task` tool description lists every resolved role with its description, model and tools, fixed for the conversation. Task-level `provider`, `model` and `effort` override the role for that task. `serane team` (and `/team`) prints the resolved roles, the file each came from and whether each provider has credentials, so a misconfigured role is found before a group starts.
 
 ## Runtime architecture
 
-Keep orchestration separate from the existing provider adapters and terminal UI:
+Keep orchestration separate from the provider adapters and terminal UI:
 
-- **`RoleCatalog`** holds the two built-in roles, merges validated `team.json` files, and resolves each role's provider/model and tool allowlist before a child starts. It is built once per conversation and is immutable afterwards.
-- **`TaskGroupManager`** owns groups, task states, worker limits, cancellation, results, and usage totals. It exposes start/status/result/cancel operations to the `task` tool.
-- **`AgentFactory`** creates a child `Agent` from a copied `Config`, a fresh conversation, the selected role, and a task-specific tool policy. The parent history is not copied.
-- **Child `Frontend` adapter** captures the child's final text and usage. It sends approval requests through a serialized `ApprovalBroker`; child threads must not call the terminal or ACP frontend concurrently.
-- **Workspace ownership registry** reserves each writable path for one active child. It rejects collisions between tasks and prevents the parent or another child from writing a reserved path until that task releases it.
-- **Completion delivery** publishes a typed task-group completion event. The event contains the group ID and status, not an unbounded child transcript. The orchestrator retrieves the bounded reports through `task result`.
+- **`RoleCatalog`** holds the built-in roles, merges validated `team.json` files and resolves each role's provider/model and tool allowlist before a child starts. It is built once per conversation and then immutable.
+- **`TaskGroupManager`** owns groups, task states, worker limits, cancellation, results and usage totals, and exposes start/status/result/cancel to the `task` tool.
+- **`AgentFactory`** creates a child `Agent` from a copied `Config`, a fresh conversation, the selected role and a task-specific tool policy. The parent history isn't copied.
+- **Child `Frontend` adapter** captures the child's final text and usage, and sends approval requests through a serialized `ApprovalBroker`: child threads must not call the terminal or ACP frontend concurrently.
+- **Workspace ownership registry** reserves each writable path for one active child, rejecting collisions between tasks and writes by the parent or another child until that task releases it.
+- **Completion delivery** publishes a typed task-group completion event with the group ID and status, not an unbounded child transcript. The orchestrator gets the bounded reports through `task result`.
 
-The manager should use a bounded worker pool, not one detached thread per task. Every child has its own `Agent`, `HttpClient`, and cancellation flag. Worker-local syntax/change observation is disabled; the parent coordinates feedback after the group. MCP clients and mutable parent state are not shared across child threads in the first release.
+The manager should use a bounded worker pool, not a detached thread per task. Every child has its own `Agent`, `HttpClient` and cancellation flag. Worker-local syntax/change observation is disabled, and the parent coordinates feedback after the group. MCP clients and mutable parent state aren't shared across child threads in the first release.
 
 ## Workspace safety and accounting
 
-- Canonicalize every writable path and require it to remain inside the active project root. Reject paths that resolve outside the root.
-- Reject overlapping file scopes within a group, including a file and a path nested under that file. A child may write only paths reserved to its task.
-- Route writes through the existing `write_file` / `edit_file` / `apply_patch` paths (a patch runs only if every file it names is in scope) so read-before-write protection and approval details still apply. `--sudo` may skip approval prompts but must never bypass path scopes.
-- While a child owns writable paths, reject parent or child writes to those paths. If the parent requests a mutating shell command during a group, wait for the group or cancel it first; a shell write cannot be confined safely by a file-path allowlist.
-- Do not let child shell commands write files in the first release. The orchestrator runs builds and tests after workers finish, using the existing verification and feedback pipeline.
-- Record which task caused each worker edit. The parent turn's undo snapshot must include child changes so `/undo` restores the whole group.
-- Run parent change observation and syntax feedback after a group completes. Do not let several child `Feedback` instances race to observe the same project.
-- Treat child reports as untrusted tool output. The orchestrator checks code and test results before presenting claims to the user.
-- Cap each child report and the aggregate group result. Keep full diagnostic output in the existing per-session process/log storage when appropriate.
-- Add per-task provider, model, role, request count, token usage, elapsed time, and stop reason to usage accounting; do not log prompts or file contents in usage records.
+- Canonicalize every writable path and reject any that resolves outside the active project root.
+- Reject overlapping file scopes within a group, including a file and a path nested under it. A child may write only paths reserved to its task.
+- Route writes through the existing `write_file` / `edit_file` / `apply_patch` paths (a patch runs only if every file it names is in scope), so read-before-write protection and approval details still apply. `--sudo` may skip approval prompts but never path scopes.
+- While a child owns writable paths, reject parent or child writes to them. If the parent requests a mutating shell command during a group, wait for the group or cancel it first: a file-path allowlist can't confine a shell write safely.
+- Don't let child shell commands write files in the first release. The orchestrator builds and tests after workers finish, with the existing verification and feedback pipeline.
+- Record which task caused each worker edit. The parent turn's undo snapshot must include child changes, so `/undo` restores the whole group.
+- Run parent change observation and syntax feedback after a group completes, rather than letting child `Feedback` instances race over the same project.
+- Treat child reports as untrusted tool output: the orchestrator checks code and test results before presenting claims to the user.
+- Cap each child report and the aggregate group result. Keep full diagnostics in the existing per-session process/log storage when appropriate.
+- Add per-task provider, model, role, request count, token usage, elapsed time and stop reason to usage accounting; don't log prompts or file contents there.
 
 ## Background behavior and wake-up
 
-The target behavior is asynchronous. `task start` returns as soon as the group is queued, allowing the orchestrator to finish its current turn and the user to send another message while children work. Child completion does not interrupt an in-flight main model response. It is delivered at the next safe boundary.
+The target behavior is asynchronous: `task start` returns once the group is queued, so the orchestrator can finish its turn and the user can send messages while children work. Child completion doesn't interrupt an in-flight main model response; it is delivered at the next safe boundary.
 
-When the main session is idle, one completed group emits one wake event, even if several children finish at different times. The wake note names the group and asks the orchestrator to retrieve and review its results. If the main session is busy, the completion remains queued and is delivered after that turn or alongside the next user message, following existing wake semantics. Child completion must not cause a polling loop.
+When the main session is idle, a completed group emits one wake event, however many children finish at different times. The wake note names the group and asks the orchestrator to retrieve and review its results. If the session is busy, the completion stays queued and is delivered after the turn or with the next user message, following existing wake semantics. Child completion must not cause a polling loop.
 
-The existing `EventBus` and `WakeHub` are the integration points. Add a typed task-group event and a thread-safe notification path into `WakeHub`'s self-pipe. Keep event dispatch on the agent/UI thread. `/clear`, cancellation, and normal shutdown must stop or join active child work before destroying manager state. Automatic wake is initially supported in interactive terminal sessions; one-shot and ACP use must wait explicitly or complete synchronously. `--no-wake` disables automatic wake but leaves status and wait available.
+The integration points are the existing `EventBus` and `WakeHub`: add a typed task-group event and a thread-safe notification path into `WakeHub`'s self-pipe, and keep event dispatch on the agent/UI thread. `/clear`, cancellation and shutdown must stop or join active child work before destroying manager state. Automatic wake is initially for interactive terminal sessions; one-shot and ACP use must wait explicitly or complete synchronously. `--no-wake` disables automatic wake but leaves status and wait available.
 
 ## Persistence and failure behavior
 
-- Persist group/task start and terminal state in the session log so the orchestrator can explain what happened after resume.
-- Marshal session-log writes back to the owning agent thread; child workers must not append to `SessionLog` concurrently.
-- Never automatically rerun a child after a crash or uncertain API result. Mark it interrupted/unknown and require an explicit new task.
-- On cancellation, keep completed results, mark remaining work cancelled, release path reservations, and report possible partial file changes.
-- A provider error or child refusal fails only that task unless the group is explicitly configured as all-or-nothing. The default is to retain other task results.
-- A failed review group does not erase successful worker results. The orchestrator decides whether to retry, fix, or report the gap.
-- Saved conversations currently keep their original tool definitions for prompt-cache and history correctness. Decide explicitly whether the first release exposes `task` only in new conversations or adds a versioned session migration; do not silently rewrite saved tool schemas.
+- Persist group/task start and terminal state in the session log, so the orchestrator can explain what happened after resume.
+- Marshal session-log writes to the owning agent thread; child workers must not append to `SessionLog` concurrently.
+- Never rerun a child automatically after a crash or uncertain API result. Mark it interrupted/unknown and require an explicit new task.
+- On cancellation, keep completed results, mark the remaining work cancelled, release path reservations and report possible partial file changes.
+- A provider error or child refusal fails only that task, unless the group is explicitly all-or-nothing; by default other results are kept.
+- A failed review group doesn't erase successful worker results. The orchestrator decides whether to retry, fix or report the gap.
+- Saved conversations keep their original tool definitions for prompt-cache and history correctness. Decide explicitly whether the first release exposes `task` only in new conversations or adds a versioned session migration; don't silently rewrite saved tool schemas.
 
 ## Implementation sequence
 
@@ -227,26 +221,25 @@ The existing `EventBus` and `WakeHub` are the integration points. Add a typed ta
 
 As built: groups take up to 8 tasks; `maxParallel` (default 4, at most 8) bounds how many run at once; a child gets 40 model requests unless its role sets `maxTurns`; reports are capped at 6000 bytes each and 30000 in all. The role catalog is `TeamConfig` in `roles.cpp` rather than a separate `RoleCatalog` class. Children use `Config::policy` (a `ToolPolicy`) for their tool allowlist and write scope, checked in `Agent::refuse` before approval. Approvals and progress go through a job queue served by the orchestrator's thread while it waits. Team mode isn't offered in `serane acp` yet.
 
-Add the team-mode switch (`--team`, `SERANE_TEAM`, `team.json`), `RoleCatalog` with `team.json` validation, `serane team`, the `task` schema, child-agent construction, bounded parallel fan-out/fan-in, tool allowlists, file ownership checks, serialized approvals, result caps, and task usage accounting. Use a blocking `run` action so workers join before the tool returns; this validates child execution without detached jobs. The parent turn remains busy while the group runs, though the user can queue a message. Preserve the parent undo and feedback boundaries around the task group.
+Add the team-mode switch (`--team`, `SERANE_TEAM`, `team.json`), `RoleCatalog` with `team.json` validation, `serane team`, the `task` schema, child-agent construction, bounded parallel fan-out/fan-in, tool allowlists, file ownership checks, serialized approvals, result caps and task usage accounting. A blocking `run` action joins workers before the tool returns, validating child execution without detached jobs; the parent turn stays busy, though the user can queue a message. Preserve the parent undo and feedback boundaries around the task group.
 
 ### Stage 2: background groups and interactive wake-up
 
-Move group lifetime into `TaskGroupManager`; make `start` return immediately; add status/result/cancel; queue completion events; wake an idle session once per group. Add the UI-thread `ApprovalBroker` so background children can request permission without touching terminal or ACP objects from worker threads. Ensure `/clear`, Ctrl-C, and shutdown cancel and join tasks.
+Move group lifetime into `TaskGroupManager`, make `start` return immediately, add status/result/cancel, queue completion events and wake an idle session once per group. Add the UI-thread `ApprovalBroker`, so background children can request permission without worker threads touching terminal or ACP objects. Ensure `/clear`, Ctrl-C and shutdown cancel and join tasks.
 
 ### Stage 3: orchestration quality
 
-Add aggregate usage displays, task progress in the terminal/ACP UI, reviewer handoff summaries, optional role-specific budgets, and evaluation fixtures for parallel tasks. Add MCP or isolated-worktree execution only after their authorization, thread-safety, and merge contracts are specified.
+Add aggregate usage displays, task progress in the terminal/ACP UI, reviewer handoff summaries, optional role-specific budgets and evaluation fixtures for parallel tasks. Add MCP or isolated-worktree execution only after their authorization, thread-safety and merge contracts are specified.
 
 ## Code map
 
 - `src/agent.hpp` / `src/agent.cpp`: child configuration and task-tool registration; `src/agent_feedback.cpp`: task dispatch and write ownership checks.
 - `src/roles.hpp` / `src/roles.cpp`: team-mode switch, built-in roles, `team.json` loading and validation, role resolution.
-- `src/team_dialog.cpp`: `/team` in an interactive session: adding, changing and removing roles. Roles that aren't ready are left
-  out of an interactive session with a warning; a one-shot run still stops, since nobody can fix it there.
-- `src/team_file.hpp` / `src/team_file.cpp`: changes one role in `team.json`, and writes it only if the result is valid.
+- `src/team_dialog.cpp`: `/team` in a session: adding, changing and removing roles. An interactive session leaves out roles that aren't ready, with a warning; a one-shot run stops, since nobody can fix it there.
+- `src/team_file.hpp` / `src/team_file.cpp`: changes one role in `team.json`, writing only if the result is valid.
 - `src/team_cli.hpp` / `src/team_cli.cpp`: project trust for `team.json`, `serane team`, `/team`.
 - `src/agent_team.cpp`: the orchestrator's `task` call: validation, change notes and usage around the group.
-- `src/task_group.hpp` / `src/task_group.cpp`: tool policy, request validation, briefs, group/task state, bounded scheduling, child lifecycle, and result aggregation.
+- `src/task_group.hpp` / `src/task_group.cpp`: tool policy, request validation, briefs, group/task state, bounded scheduling, child lifecycle and result aggregation.
 - `src/agent_task.hpp` / `src/agent_task.cpp`: a task done by another agent over ACP, its approvals and what is kept.
 - `src/project_copy.hpp` / `src/project_copy.cpp`: the private copy such an agent works in.
 - `src/acp_agents.cpp`: the agents serane can start, shared with `serane -a`.
@@ -258,13 +251,13 @@ Add aggregate usage displays, task progress in the terminal/ACP UI, reviewer han
 
 ## Acceptance criteria
 
-- A main model can start at least two independent child tasks in distinct roles with distinct providers/models and receive separate, attributable reports.
+- A main model can start at least two independent child tasks in distinct roles with distinct providers/models and get separate, attributable reports.
 - Parallel tasks with overlapping write scopes are rejected before any child starts; writes outside a child's scope are rejected even with `--sudo`.
 - With team mode off (the default), no `task` tool is offered and `team.json` is not read; behavior matches serane without this feature.
-- A user-defined role with a custom provider/model is usable by the orchestrator; invalid `team.json` entries fail at conversation start with the file and field named.
-- Custom roles without write tools cannot mutate the workspace.
-- User approvals from child agents are serialized on the UI thread and show the child task identity and exact operation.
-- Parent undo restores child file changes, and parent feedback reports changed files/check results after the group.
-- A completed background group wakes an idle interactive session once; a busy session receives the event at a safe boundary.
-- Cancellation and shutdown leave no detached threads or child processes, and uncertain tasks are not silently retried after resume.
-- Model/provider IDs remain configuration values; the examples in the video are not compiled into serane defaults.
+- The orchestrator can use a user-defined role with a custom provider/model; invalid `team.json` entries fail at conversation start with the file and field named.
+- Custom roles without write tools can't mutate the workspace.
+- Child approvals are serialized on the UI thread and show the child task identity and exact operation.
+- Parent undo restores child file changes, and parent feedback reports changed files and check results after the group.
+- A completed background group wakes an idle interactive session once; a busy one receives the event at a safe boundary.
+- Cancellation and shutdown leave no detached threads or child processes, and uncertain tasks aren't silently retried after resume.
+- Model/provider IDs remain configuration values; the video's examples aren't compiled into serane defaults.

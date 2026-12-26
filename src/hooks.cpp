@@ -3,7 +3,6 @@
 #include <fnmatch.h>
 
 #include <algorithm>
-#include <cmath>
 
 #include "mcp.hpp"
 #include "plugins.hpp"
@@ -18,101 +17,115 @@ namespace {
 
 constexpr size_t kMaxNote = 8000;  // bytes of a hook's note or reason that are used
 
-void add_line(std::string& to, const std::string& line) { to += (to.empty() ? "" : "\n") + line; }
-
-struct EventInfo {
+struct Event {
   HookEvent event;
   const char* name;
-  bool about_tool, notes;  // whether it is about a tool call; whether a note can go to the model
-  std::vector<std::string> decisions;
+  bool about_tool;  // about a tool call
+  bool notes;       // a note can go to the model
+  const char* decisions[2];
 };
 
-const std::vector<EventInfo>& events() {
-  static const std::vector<EventInfo> all = {
-      {HookEvent::SessionStart, "session_start", false, true, {}},
-      {HookEvent::UserPrompt, "user_prompt", false, true, {"block"}},
-      {HookEvent::PreTool, "pre_tool", true, false, {"block", "ask"}},
-      {HookEvent::PostTool, "post_tool", true, true, {}},
-      {HookEvent::Stop, "stop", false, false, {"continue"}},
-  };
-  return all;
-}
+// In the order of HookEvent.
+constexpr Event kEvents[] = {
+    {HookEvent::SessionStart, "session_start", false, true, {}},
+    {HookEvent::UserPrompt, "user_prompt", false, true, {"block"}},
+    {HookEvent::PreTool, "pre_tool", true, false, {"block", "ask"}},
+    {HookEvent::PostTool, "post_tool", true, true, {}},
+    {HookEvent::Stop, "stop", false, false, {"continue"}},
+};
 
-const EventInfo& info(HookEvent event) {
-  return *std::find_if(events().begin(), events().end(), [&](const EventInfo& e) { return e.event == event; });
-}
+const Event& about(HookEvent event) { return kEvents[static_cast<size_t>(event)]; }
+
+bool glob(const std::string& pattern, const char* name) { return fnmatch(pattern.c_str(), name, 0) == 0; }
 
 // A name that no tool has would make a hook that never runs, so it is an error.
 bool names_a_tool(const std::string& pattern) {
   if (pattern.rfind("mcp__", 0) == 0) return true;
-  for (const char* tool : {"search", "read_file", "write_file", "edit_file", "apply_patch", "bash", "process", "exec", "mcp", "tools",
-                           "wake", "task", "web_search", "web_fetch", "browser", "computer", "mcp__server__tool"})
-    if (fnmatch(pattern.c_str(), tool, 0) == 0) return true;
-  return false;
+  constexpr const char* tools[] = {"search", "read_file", "write_file", "edit_file",  "apply_patch",
+                                   "bash",   "process",   "exec",       "mcp",        "tools",
+                                   "wake",   "task",      "web_search", "web_fetch",  "browser",
+                                   "computer", "mcp__server__tool"};
+  return std::any_of(std::begin(tools), std::end(tools), [&](const char* tool) { return glob(pattern, tool); });
 }
 
-bool matches(const Hook& h, HookEvent event, const std::string& tool) {
-  return h.event == event && (h.tools.empty() || std::any_of(h.tools.begin(), h.tools.end(), [&](const std::string& pattern) {
-           return fnmatch(pattern.c_str(), tool.c_str(), 0) == 0;
+bool matches(const Hook& hook, HookEvent event, const std::string& tool) {
+  return hook.event == event && (hook.tools.empty() || std::any_of(hook.tools.begin(), hook.tools.end(), [&](const std::string& p) {
+           return glob(p, tool.c_str());
          }));
 }
 
-HookAnswer read_answer(const EventInfo& event, const Value& result) {
-  HookAnswer a;
-  const Value& decision = result["decision"];
+HookAnswer read_answer(const Event& event, const Value& result) {
+  HookAnswer answer;
   // Strict, so that a mistake such as {"block": true} isn't taken for having nothing against a call.
   for (const auto& [key, value] : result.members())
-    if (key != "decision" && key != "reason" && !(key == "note" && event.notes) && key != "resultType" && key[0] != '_')
-      a.error = std::string(event.name) + " can't answer with \"" + key + "\"";
-  if (!a.error.empty()) return a;
+    if (key != "decision" && key != "reason" && !(key == "note" && event.notes) && key != "resultType" && key[0] != '_') {
+      answer.error = std::string(event.name) + " can't answer with \"" + key + "\"";
+    }
+  if (!answer.error.empty()) return answer;
+  const Value& decision = result["decision"];
+  const auto allowed = [&](const char* d) { return d && decision.as_str() == d; };
   if (!result.is_object()) {
-    a.error = "its answer isn't an object";
+    answer.error = "its answer isn't an object";
   } else if (decision.is_null()) {
-    a.text = result["note"].as_str();
-  } else if (std::count(event.decisions.begin(), event.decisions.end(), decision.as_str())) {
-    a.decision = decision.as_str();
-    a.text = result["reason"].as_str();
-    if (a.decision == "continue" && a.text.empty()) a.error = "\"continue\" needs a \"reason\", which the model is told";
+    answer.text = result["note"].as_str();
+  } else if (std::any_of(std::begin(event.decisions), std::end(event.decisions), allowed)) {
+    answer.decision = decision.as_str();
+    answer.text = result["reason"].as_str();
+    if (answer.decision == "continue" && answer.text.empty())
+      answer.error = "\"continue\" needs a \"reason\", which the model is told";
   } else {
-    a.error = std::string(event.name) + " can't answer with the decision " + decision.dump();
+    answer.error = std::string(event.name) + " can't answer with the decision " + decision.dump();
   }
-  return a;
+  return answer;
+}
+
+// One entry of "hooks". "" or what is wrong with it.
+std::string parse_hook(const Value& entry, const std::string& plugin, const std::vector<McpServerConfig>& servers, Hook& hook) {
+  const std::string& on = entry["on"].as_str();
+  const auto event = std::find_if(std::begin(kEvents), std::end(kEvents), [&](const Event& e) { return e.name == on; });
+  if (event == std::end(kEvents)) return "this version of serane has no hook \"" + on + "\"";
+  const std::string where = "the " + on + " hook: ";
+  hook = {event->event, {}, plugin};
+  for (const auto& [key, value] : entry.members()) {
+    if (key == "on") continue;
+    if (key == "tools" && event->about_tool && value.is_array() && value.size()) {
+      for (const Value& tool : value.items()) {
+        if (!names_a_tool(tool.as_str())) return where + "there is no tool " + tool.dump();
+        hook.tools.push_back(tool.as_str());
+      }
+    } else if (key == "timeout" && value.as_num() >= 1 && value.as_num() <= 600) {
+      hook.timeout_ms = static_cast<int>(value.as_num() * 1000);
+    } else if (key == "server" && value.is_string()) {
+      hook.server = value.as_str() == plugin ? plugin : plugin + "-" + value.as_str();
+    } else {
+      return where + "\"" + key + "\" isn't valid here";
+    }
+  }
+  if (hook.server.empty() && servers.size() == 1) hook.server = servers[0].name;
+  const auto server = std::find_if(servers.begin(), servers.end(), [&](const McpServerConfig& s) { return s.name == hook.server; });
+  if (server == servers.end() || server->type != "stdio")
+    return where + "\"server\" must name one of the plugin's MCP servers that has a command";
+  hook.source = server->source;
+  return "";
 }
 
 }  // namespace
 
-const char* hook_event_name(HookEvent event) { return info(event).name; }
+const char* hook_event_name(HookEvent event) { return about(event).name; }
 
 bool parse_hooks(const Value& list, const std::string& plugin, const std::vector<McpServerConfig>& servers,
                  std::vector<Hook>& out, std::string& error) {
-  if (!list.is_array()) return error = "\"hooks\" must be an array", false;
-  for (const Value& v : list.items()) {
-    const std::string& on = v["on"].as_str();
-    const auto event = std::find_if(events().begin(), events().end(), [&](const EventInfo& e) { return e.name == on; });
-    if (event == events().end()) return error = "this version of serane has no hook \"" + on + "\"", false;
-    const std::string where = "the " + on + " hook: ";
-    Hook h{event->event, {}, plugin};
-    for (const auto& [key, value] : v.members()) {
-      if (key == "on") continue;
-      if (key == "tools" && event->about_tool && value.is_array() && value.size()) {
-        for (const Value& t : value.items()) {
-          if (!names_a_tool(t.as_str())) return error = where + "there is no tool " + t.dump(), false;
-          h.tools.push_back(t.as_str());
-        }
-      } else if (key == "timeout" && value.as_num() >= 1 && value.as_num() <= 600) {
-        h.timeout_ms = static_cast<int>(value.as_num() * 1000);
-      } else if (key == "server" && value.is_string()) {
-        h.server = value.as_str() == plugin ? plugin : plugin + "-" + value.as_str();
-      } else {
-        return error = where + "\"" + key + "\" isn't valid here", false;
-      }
+  if (!list.is_array()) {
+    error = "\"hooks\" must be an array";
+    return false;
+  }
+  for (const Value& entry : list.items()) {
+    Hook hook;
+    if (std::string problem = parse_hook(entry, plugin, servers, hook); !problem.empty()) {
+      error = std::move(problem);
+      return false;
     }
-    if (h.server.empty() && servers.size() == 1) h.server = servers[0].name;
-    const auto server = std::find_if(servers.begin(), servers.end(), [&](const McpServerConfig& s) { return s.name == h.server; });
-    if (server == servers.end() || server->type != "stdio")
-      return error = where + "\"server\" must name one of the plugin's MCP servers that has a command", false;
-    h.source = server->source;
-    out.push_back(std::move(h));
+    out.push_back(std::move(hook));
   }
   return true;
 }
@@ -121,48 +134,51 @@ bool HookRunner::wants(HookEvent event, const std::string& tool) const {
   return std::any_of(hooks_.begin(), hooks_.end(), [&](const Hook& h) { return matches(h, event, tool); });
 }
 
-std::vector<HookAnswer> HookRunner::run(HookEvent event, Object params, const std::string& tool, const std::atomic<bool>* cancel) const {
-  std::vector<HookAnswer> out;
-  const EventInfo& about = info(event);
-  params.insert(params.begin(), {"event", about.name});
+std::vector<HookAnswer> HookRunner::run(HookEvent event, Object params, const std::string& tool,
+                                        const std::atomic<bool>* cancel) const {
+  std::vector<HookAnswer> answers;
+  params.insert(params.begin(), {"event", about(event).name});
   const Value question(std::move(params));
-  for (const Hook& h : hooks_) {
-    if (!matches(h, event, tool)) continue;
-    const RpcPeer::Reply r = servers_.ask(h.server, h.source, "serane/hook", question, h.timeout_ms, cancel);
-    HookAnswer a;
-    if (r.ok) a = read_answer(about, r.result);
-    else a.error = r.message.empty() ? "it sent no answer" : r.message;
-    a.plugin = h.plugin;
-    out.push_back(std::move(a));
-    const HookAnswer& last = out.back();
-    if ((cancel && cancel->load()) || (!last.decision.empty() && last.decision != "ask") ||
-        (event == HookEvent::PreTool && !last.error.empty())) break;
+  for (const Hook& hook : hooks_) {
+    if (!matches(hook, event, tool)) continue;
+    const RpcPeer::Reply reply = servers_.ask(hook.server, hook.source, "serane/hook", question, hook.timeout_ms, cancel);
+    HookAnswer answer;
+    if (reply.ok) answer = read_answer(about(event), reply.result);
+    else answer.error = reply.message.empty() ? "it sent no answer" : reply.message;
+    answer.plugin = hook.plugin;
+    const bool settled = (!answer.decision.empty() && answer.decision != "ask") ||
+                         (event == HookEvent::PreTool && !answer.error.empty());
+    answers.push_back(std::move(answer));
+    if (settled || (cancel && cancel->load())) break;
   }
-  return out;
+  return answers;
 }
 
 HookOutcome HookRunner::ask(HookEvent event, Object params, const std::string& tool, const std::atomic<bool>* cancel) const {
-  HookOutcome out;
-  for (const HookAnswer& a : run(event, std::move(params), tool, cancel)) {
-    const std::string text = clip_text(a.text, kMaxNote), who = "the plugin " + a.plugin;
-    if (!a.error.empty()) {
+  HookOutcome outcome;
+  const auto add_line = [](std::string& to, const std::string& line) { to += (to.empty() ? "" : "\n") + line; };
+  for (const HookAnswer& answer : run(event, std::move(params), tool, cancel)) {
+    const std::string text = clip_text(answer.text, kMaxNote), who = "the plugin " + answer.plugin;
+    const std::string because = text.empty() ? "" : ": " + text;
+    if (!answer.error.empty()) {
       if (cancel && cancel->load()) continue;
       if (event == HookEvent::PreTool) {
-        out.decision = "block";
-        out.why = who + " checks " + tool + " calls, and its check failed: " + a.error + ". Don't look for a way around it: tell the user";
+        outcome.decision = "block";
+        outcome.why = who + " checks " + tool + " calls, and its check failed: " + answer.error +
+                      ". Don't look for a way around it: tell the user";
       } else {
-        out.warnings.push_back(who + "'s " + hook_event_name(event) + " hook failed: " + a.error);
+        outcome.warnings.push_back(who + "'s " + hook_event_name(event) + " hook failed: " + answer.error);
       }
-    } else if (a.decision == "ask") {
-      add_line(out.ask, who + " asks" + (text.empty() ? "" : ": " + text));
-    } else if (!a.decision.empty()) {
-      out.decision = a.decision;
-      out.why = who + (a.decision == "block" ? " blocked it" : " says the work isn't done") + (text.empty() ? "" : ": " + text);
+    } else if (answer.decision == "ask") {
+      add_line(outcome.ask, who + " asks" + because);
+    } else if (!answer.decision.empty()) {
+      outcome.decision = answer.decision;
+      outcome.why = who + (answer.decision == "block" ? " blocked it" : " says the work isn't done") + because;
     } else if (!text.empty()) {
-      add_line(out.notes, "From " + who + ": " + text);
+      add_line(outcome.notes, "From " + who + ": " + text);
     }
   }
-  return out;
+  return outcome;
 }
 
 std::shared_ptr<const HookRunner> connect_hooks(const PluginSet* plugins, McpManager& servers) {
@@ -174,10 +190,10 @@ std::shared_ptr<const HookRunner> connect_hooks(const PluginSet* plugins, McpMan
 
 std::vector<McpServerConfig> hook_servers(const PluginSet* plugins) {
   std::vector<McpServerConfig> out;
-  if (plugins)
-    for (const Plugin& p : plugins->plugins())
-      for (const McpServerConfig& s : p.servers)
-        if (std::any_of(p.hooks.begin(), p.hooks.end(), [&](const Hook& h) { return h.server == s.name; })) out.push_back(s);
+  if (!plugins) return out;
+  for (const Plugin& p : plugins->plugins())
+    for (const McpServerConfig& s : p.servers)
+      if (std::any_of(p.hooks.begin(), p.hooks.end(), [&](const Hook& h) { return h.server == s.name; })) out.push_back(s);
   return out;
 }
 

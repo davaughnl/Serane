@@ -88,6 +88,18 @@ Value not_run(const char* why) {
 
 constexpr const char* kStopped = "serane has stopped waiting for this command, so it can't call MCP tools any more.";
 
+// Appends everything up to the end of `fd`, or until there is more than `limit`. False if reading failed.
+bool read_all(int fd, std::string& data, size_t limit) {
+  char buf[65536];
+  while (data.size() <= limit) {
+    const ssize_t n = read(fd, buf, sizeof buf);
+    if (n == 0) break;
+    if (n > 0) data.append(buf, static_cast<size_t>(n));
+    else if (errno != EINTR) return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 // --- In serane
@@ -158,13 +170,8 @@ void CallServer::handle_next(const Handler& handler, const std::atomic<bool>* ca
 // Reads requests, and leaves them for handle_next().
 void CallServer::run() {
   block_sigint();
-  struct Client {
-    int fd;
-    std::string data;
-  };
   std::vector<Client> clients;
   std::vector<pollfd> fds;
-  char buf[65536];
   for (;;) {
     fds = {{wake_[0], POLLIN, 0}, {clients.size() < kMaxClients ? listen_ : -1, POLLIN, 0}};
     for (const Client& c : clients) fds.push_back({c.fd, POLLIN, 0});
@@ -174,40 +181,10 @@ void CallServer::run() {
     }
     if (fds[0].revents) break;
 
-    std::vector<Client> left;
-    for (size_t i = 0; i < clients.size(); ++i) {
-      Client& c = clients[i];
-      if (!fds[i + 2].revents) {
-        left.push_back(std::move(c));
-        continue;
-      }
-      const ssize_t n = read(c.fd, buf, sizeof buf);
-      if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
-        left.push_back(std::move(c));
-        continue;
-      }
-      if (n > 0) c.data.append(buf, static_cast<size_t>(n));
-      if (n <= 0 || c.data.size() > kMaxRequest) {
-        close(c.fd);
-      } else if (c.data.back() != '\n') {
-        left.push_back(std::move(c));
-      } else {
-        Value request;
-        if (!json::try_parse(c.data, request) || !same_key(request["key"].as_str(), key_)) {
-          answer(c.fd, not_run("this isn't the command that serane is waiting for."));
-        } else if (request["version"].as_num() != kVersion) {
-          answer(c.fd, not_run("it was sent by a different version of serane. Use \"$SERANE_BIN\"."));
-        } else {
-          used_ = true;
-          {
-            std::lock_guard<std::mutex> g(mu_);
-            calls_.push_back({c.fd, std::move(request)});
-          }
-          notify_();
-        }
-      }
-    }
-    clients = std::move(left);
+    std::vector<Client> unfinished;
+    for (size_t i = 0; i < clients.size(); ++i)
+      if (!fds[i + 2].revents || receive(clients[i])) unfinished.push_back(std::move(clients[i]));
+    clients = std::move(unfinished);
 
     if (fds[1].revents) {
       const int fd = accept(listen_, nullptr, nullptr);
@@ -219,22 +196,50 @@ void CallServer::run() {
   for (const Client& c : clients) answer(c.fd, not_run(kStopped));
 }
 
+// Reads what there is. False once the client is finished with: queued, answered or gone.
+bool CallServer::receive(Client& c) {
+  char buf[65536];
+  const ssize_t n = read(c.fd, buf, sizeof buf);
+  if (n < 0 && (errno == EINTR || errno == EAGAIN)) return true;
+  if (n > 0) c.data.append(buf, static_cast<size_t>(n));
+  if (n <= 0 || c.data.size() > kMaxRequest) {
+    close(c.fd);
+    return false;
+  }
+  if (c.data.back() != '\n') return true;
+  Value request;
+  if (!json::try_parse(c.data, request) || !same_key(request["key"].as_str(), key_)) {
+    answer(c.fd, not_run("this isn't the command that serane is waiting for."));
+  } else if (request["version"].as_num() != kVersion) {
+    answer(c.fd, not_run("it was sent by a different version of serane. Use \"$SERANE_BIN\"."));
+  } else {
+    used_ = true;
+    {
+      std::lock_guard lock(mu_);
+      calls_.push_back({c.fd, std::move(request)});
+    }
+    notify_();
+  }
+  return false;
+}
+
 std::string mcp_data(const Value& result, std::string& left_out) {
-  left_out.clear();
   std::string text;
-  size_t others = 0;
-  bool first = true;
+  size_t texts = 0, others = 0;
   for (const Value& c : result["content"].items()) {
-    const Value* t = c["type"].as_str() == "text" ? c.find("text") : c["type"].as_str() == "resource" ? c["resource"].find("text") : nullptr;
-    if (!t || !t->is_string()) {
+    const std::string& type = c["type"].as_str();
+    const Value* part = type == "text" ? c.find("text") : type == "resource" ? c["resource"].find("text") : nullptr;
+    if (!part || !part->is_string()) {
       ++others;
       continue;
     }
-    if (!first) text += "\n";
-    first = false;
-    text += t->as_str();
+    if (texts++) text += "\n";
+    text += part->as_str();
   }
-  if (others) left_out = std::to_string(others) + (others == 1 ? " part that isn't text was" : " parts that aren't text were") + " left out; --raw has everything";
+  left_out.clear();
+  if (others)
+    left_out = std::to_string(others) + (others == 1 ? " part that isn't text was" : " parts that aren't text were") +
+               " left out; --raw has everything";
   return result["structuredContent"].is_null() ? text : result["structuredContent"].dump();
 }
 
@@ -247,12 +252,8 @@ int run_mcp_call(int argc, char** argv) {
     return code;
   };
   const char* usage = "use: serane mcp call <tool> [<input as JSON>, or - to read it from stdin] [--raw]";
-  std::vector<std::string> args;
-  bool raw = false;
-  for (int i = 0; i < argc; ++i) {
-    if (std::string(argv[i]) == "--raw") raw = true;
-    else args.push_back(argv[i]);
-  }
+  std::vector<std::string> args(argv, argv + argc);
+  const bool raw = std::erase(args, "--raw") > 0;
   if (args.empty() || args.size() > 2) return fail(kCallUsage, usage);
 
   Value input(Object{});
@@ -260,11 +261,8 @@ int run_mcp_call(int argc, char** argv) {
     std::string text = args[1], error;
     if (text == "-") {
       text.clear();
-      char buf[65536];
-      ssize_t n = 0;
-      while (text.size() <= kMaxRequest && ((n = read(STDIN_FILENO, buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR)))
-        if (n > 0) text.append(buf, static_cast<size_t>(n));
-      if (n < 0) return fail(kCallUsage, std::string("can't read stdin: ") + std::strerror(errno));
+      if (!read_all(STDIN_FILENO, text, kMaxRequest))
+        return fail(kCallUsage, std::string("can't read stdin: ") + std::strerror(errno));
     }
     if (!json::try_parse(text, input, &error)) return fail(kCallUsage, "the input isn't valid JSON (" + error + "); " + usage);
     if (!input.is_object()) return fail(kCallUsage, std::string("the input must be a JSON object; ") + usage);
@@ -287,9 +285,7 @@ int run_mcp_call(int argc, char** argv) {
     return fail(kCallNotRun, std::string("Not run: ") + kStopped);
 
   std::string data;
-  char buf[65536];
-  for (ssize_t n; (n = read(fd, buf, sizeof buf)) > 0 || (n < 0 && errno == EINTR);)
-    if (n > 0) data.append(buf, static_cast<size_t>(n));
+  read_all(fd, data, std::string::npos - 1);  // a reply cut short lacks its newline
   Value reply;
   if (data.empty() || data.back() != '\n' || !json::try_parse(data, reply) || !reply["exit"].is_number())
     return fail(kCallUnknown, "serane didn't answer, so the tool may or may not have run. Check before calling it again.");

@@ -1,12 +1,15 @@
+// Runs a turn's later reads and searches alongside the first. Results are taken in call order.
 #pragma once
+
 #include <future>
 #include <map>
 #include <optional>
+
 #include "tools.hpp"
 #include "workspace.hpp"
 
 namespace ax {
-// Only reads and workspace searches run on workers. Results are consumed in call order.
+
 class ReadBatch {
  public:
   static constexpr size_t width = 4;
@@ -16,10 +19,11 @@ class ReadBatch {
 
  private:
   struct Job {
-    std::string path;
+    std::string path;  // of a file read, to notice it changing meanwhile
     FileStamp stamp;
     std::future<ToolResult> result;
   };
   std::map<size_t, Job> jobs_;
 };
-}
+
+}  // namespace ax

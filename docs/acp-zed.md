@@ -1,8 +1,7 @@
 # Serane in Zed over ACP
 
-Serane can run as an Agent Client Protocol (ACP) agent with `serane acp`.
-Zed can launch it as a custom external agent. Install Serane first
-(`brew install davaughnl/tap/serane`), then connect a provider.
+`serane acp` runs Serane as an Agent Client Protocol (ACP) agent, which Zed can launch as a custom external agent. First
+install Serane (`brew install davaughnl/tap/serane`) and connect a provider.
 
 ## 1. Verify the binary and provider
 
@@ -14,17 +13,14 @@ serane --version
 serane
 ```
 
-In the terminal session, run `/login` and `/model` so a provider is ready.
-Do not copy provider secrets into Zed settings merely to make ACP start;
-Serane reads its saved configuration from `~/.serane/` and supported
-environment variables.
+In the session, run `/login` and `/model` so a provider is ready. Don't copy provider secrets into Zed settings just to make
+ACP start: Serane reads its saved configuration in `~/.serane/` and the supported environment variables.
 
 ## 2. Add the Zed agent server
 
-In Zed, open Agent Settings, choose **External Agents**, then **Add Agent**
-and **Add Custom Agent**. Zed opens `settings.json` with an `agent_servers`
-entry. Make it look like this, using an absolute path if `serane` is not on
-the PATH Zed inherits:
+In Zed, open Agent Settings, choose **External Agents**, then **Add Agent** and **Add Custom Agent**. Zed opens
+`settings.json` at an `agent_servers` entry. Make it look like this, with an absolute path if `serane` isn't on the PATH Zed
+inherits:
 
 ```json
 {
@@ -38,30 +34,24 @@ the PATH Zed inherits:
 }
 ```
 
-Save the file, open Zed's Agent Panel, and choose **Serane** for a new
-thread. Serane exposes approval modes `auto`, `ask`, `read`, and `sudo`, with model
-and effort as ACP config options.
+Save, open Zed's Agent Panel and choose **Serane** for a new thread. The approval modes `auto`, `ask`, `read` and `sudo` are
+available, and model and effort are ACP config options.
 
-At startup, `serane acp` loads your login shell environment so tools such as
-`npm` are found when the editor was launched from a desktop. Variables set by
-the editor win. If the editor sets any provider key or address, provider
-settings are not taken from the shell.
+At startup, `serane acp` loads your login shell's environment, so tools such as `npm` are found even when the editor was
+launched from a desktop. The editor's variables win. If it sets any provider key or address, no provider settings are taken
+from the shell.
 
 ## Troubleshooting
 
-- **Zed cannot start Serane:** replace `command` with the absolute path from
-  `command -v serane`. Desktop-launched editors often inherit a smaller PATH
-  than an interactive shell.
-- **No model is available:** run `serane` in a terminal, complete `/login`,
-  and choose a model with `/model`. Provider selection uses `-s`, not `-p`,
-  when testing from the CLI.
-- **Tools cannot find project commands:** confirm the project folder is the
-  ACP session's working directory and that the commands work in your login
-  shell.
-- **Protocol errors:** do not wrap `serane acp` in a script that prints
-  banners or status text to stdout; ACP uses stdout for protocol messages.
-- **Team mode is missing:** team mode is not offered in `serane acp` yet.
-  Use the terminal interface for team sessions.
+- **Zed can't start Serane:** set `command` to the absolute path from `command -v serane`. Editors launched from a desktop
+  often have a smaller PATH than a shell.
+- **No model is available:** run `serane` in a terminal, complete `/login` and choose a model with `/model`. When testing
+  from the CLI, select a provider with `-s`, not `-p`.
+- **Tools can't find project commands:** check that the ACP session's working directory is the project folder, and that the
+  commands work in your login shell.
+- **Protocol errors:** don't wrap `serane acp` in a script that prints banners or status text to stdout, which carries the
+  protocol.
+- **Team mode is missing:** `serane acp` doesn't offer it yet. Use the terminal interface for team sessions.
 
-For general setup problems, see the [FAQ](faq.md). For command and config
-mapping from other agents, see [Migration](migration.md).
+See also the [FAQ](faq.md) for general setup problems, and [Migration](migration.md) for how other agents' commands and
+config map to Serane.

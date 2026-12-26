@@ -1,36 +1,14 @@
 // What the model can do with MCP tools, and how their results are kept short.
+#include <algorithm>
+#include <chrono>
+
 #include "agent.hpp"
 #include "agent_internal.hpp"
-
-#include <cmath>
-
-#include <fcntl.h>
-#include <sys/utsname.h>
-#include <unistd.h>
-
-#include <chrono>
-#include <cstdio>
-#include <cstring>
-#include <algorithm>
-#include <condition_variable>
-#include <ctime>
-#include <filesystem>
-#include <mutex>
-#include <random>
-#include <thread>
-
 #include "calls.hpp"
-#include "hooks.hpp"
-#include "fold.hpp"
 #include "mcp.hpp"
 #include "mcp_catalog.hpp"
-#include "responses.hpp"
-#include "completions.hpp"
-#include "provider.hpp"
-#include "task_group.hpp"
-#include "term_ui.hpp"
-#include "shell_policy.hpp"
 #include "tags.hpp"
+#include "task_group.hpp"
 
 namespace ax {
 
@@ -50,37 +28,50 @@ constexpr size_t kMaxTextBlocks = 100; // in a result; each one adds some JSON t
 constexpr size_t kJsonPreviewBytes = 2800;
 constexpr size_t kMaxPreviewJson = 1 << 20;
 
-// Copy selected rows from the original text. Reserializing parsed JSON can round large numeric IDs.
+// Whether a row is worth showing for what it says about a failure.
+bool failed_row(const Value& row) {
+  const auto populated = [](const Value& v) { return v.as_bool() || !v.as_str().empty() || v.size() || v.as_num(); };
+  const std::string& status = row["status"].as_str();
+  return populated(row["error"]) || populated(row["errors"]) || status == "error" || status == "failed" ||
+         status == "failure" || (row["ok"].is_bool() && !row["ok"].as_bool());
+}
+
+// The first and last rows and the failed ones, or none if the rows differ in shape or too many failed.
+std::vector<size_t> preview_rows(const Value& data) {
+  const Object& fields = data.at(0).members();
+  if (fields.empty()) return {};
+  const auto same_name = [](const json::Member& a, const json::Member& b) { return a.first == b.first; };
+  std::vector<size_t> shown{0};
+  for (size_t i = 0; i < data.size(); ++i) {
+    const Object& columns = data.at(i).members();
+    if (!std::equal(fields.begin(), fields.end(), columns.begin(), columns.end(), same_name)) return {};
+    if (i > 0 && (i + 1 == data.size() || failed_row(data.at(i)))) shown.push_back(i);
+    if (shown.size() > 5) return {};
+  }
+  return shown;
+}
+
+// Copies the chosen rows from the original text: writing parsed JSON out again can round large numeric IDs.
 std::string json_row_preview(std::string_view text) {
   if (text.size() <= kMaxResult || text.size() > kMaxPreviewJson) return "";
   const size_t array_start = text.find_first_not_of(" \t\r\n");
   if (array_start == text.npos || text[array_start] != '[') return "";
   Value data;
   if (!json::try_parse(text, data) || data.size() < 8) return "";
-  const Object& fields = data.at(0).members();
-  if (fields.empty()) return "";
-  const auto populated = [](const Value& v) { return v.as_bool() || !v.as_str().empty() || v.size() || v.as_num(); };
-  std::vector<size_t> shown{0};
-  for (size_t i = 0; i < data.size(); ++i) {
-    const Value& row = data.at(i);
-    const Object& columns = row.members();
-    if (fields.size() != columns.size() || !std::equal(fields.begin(), fields.end(), columns.begin(),
-          [](const json::Member& a, const json::Member& b) { return a.first == b.first; })) return "";
-    const std::string& status = row["status"].as_str();
-    if (i > 0 && (i + 1 == data.size() || populated(row["error"]) || populated(row["errors"]) ||
-                  status == "error" || status == "failed" || status == "failure" ||
-                  (row["ok"].is_bool() && !row["ok"].as_bool()))) shown.push_back(i);
-    if (shown.size() > 5) return "";
-  }
+  const std::vector<size_t> shown = preview_rows(data);
+  if (shown.empty()) return "";
 
-  std::string out = "[JSON preview: " + std::to_string(data.size()) + " rows, showing " +
-                    std::to_string(shown.size()) + ". Row numbers are zero-based.]";
+  std::string out = "[JSON preview: " + std::to_string(data.size()) + " rows, showing " + std::to_string(shown.size()) +
+                    ". Row numbers are zero-based.]";
   size_t row = 0, selected = 0, start = 0;
   int depth = 0;
   bool quoted = false;
   for (size_t i = array_start + 1; i < text.size(); ++i) {
     const char c = text[i];
-    if (quoted && c == '\\') { ++i; continue; }
+    if (quoted && c == '\\') {
+      ++i;
+      continue;
+    }
     if (c == '"') quoted = !quoted;
     if (quoted) continue;
     if (c == '{' || c == '[') {
@@ -94,6 +85,26 @@ std::string json_row_preview(std::string_view text) {
     }
   }
   return "";
+}
+
+// The server's id in mcp__<server>__<tool>.
+std::string server_of(const std::string& tool) { return tool.substr(5, tool.find("__", 5) - 5); }
+
+std::vector<McpServerView> views(const McpManager* mcp) { return mcp ? mcp->view() : std::vector<McpServerView>(); }
+
+void add_item(std::string& list, const std::string& item) { list += (list.empty() ? "" : ", ") + item; }
+
+// The tools of a new conversation that are loaded only when the model asks for them.
+std::vector<std::string> lazy_tools(const Config& cfg, bool exec_primary) {
+  std::vector<std::string> lazy;
+  // The first three are in every request unless they run as exec's host calls.
+  if (exec_primary) lazy = {"search", "read_file", "bash"};
+  lazy.insert(lazy.end(), {"write_file", "edit_file", "process", "web_search", "web_fetch"});
+  const auto unavailable = [&](const std::string& name) {
+    return (is_web_tool(name) && !cfg.web) || (cfg.policy && !cfg.policy->tools.count(name));
+  };
+  lazy.erase(std::remove_if(lazy.begin(), lazy.end(), unavailable), lazy.end());
+  return lazy;
 }
 
 }  // namespace
@@ -111,7 +122,7 @@ bool Agent::prepare_tools() {
       if (cancel_->load()) return false;
       std::string names;
       for (const McpServerView& s : mcp_->view())
-        if (s.state == McpServerView::Connecting) names += (names.empty() ? "" : ", ") + s.name;
+        if (s.state == McpServerView::Connecting) add_item(names, s.name);
       if (!names.empty()) fe_->notice(Frontend::Level::Info, "still connecting to MCP servers: " + visible(names));
     }
   } else if (mcp_) {
@@ -124,28 +135,20 @@ bool Agent::prepare_tools() {
     if (!prepare_automation(tools_.items_mut())) return false;
   } else {
     Array defs = tool_definitions().items();
-    if (cfg_.policy)  // a child agent: only what its role allows
-      defs.erase(std::remove_if(defs.begin(), defs.end(), [&](const Value& t) { return !cfg_.policy->tools.count(t["name"].as_str()); }),
+    const auto drop_unless = [&defs](auto keep) {
+      defs.erase(std::remove_if(defs.begin(), defs.end(), [&](const Value& t) { return !keep(t["name"].as_str()); }),
                  defs.end());
+    };
+    // A child agent gets only what its role allows.
+    if (cfg_.policy) drop_unless([&](const std::string& name) { return cfg_.policy->tools.count(name) > 0; });
     // Exec-primary (--tools exec): search/read_file/bash run as exec host calls, not native tools,
     // so only apply_patch stays eager beside exec and the loader. Needs exec; without it, core mode.
     const bool exec_primary = cfg_.exec_tools && offers_exec(cfg_);
-    if (exec_primary)
-      defs.erase(std::remove_if(defs.begin(), defs.end(),
-                                [](const Value& t) { return t["name"].as_str() != "apply_patch"; }),
-                 defs.end());
+    if (exec_primary) drop_unless([](const std::string& name) { return name == "apply_patch"; });
     if (!prepare_automation(defs)) return false;
     if (offers_exec(cfg_)) defs.push_back(exec_tool_definition(cfg_));
     // On-demand tools ride the `tools` loader instead of every request (see tools.hpp).
-    std::vector<std::string> lazy;
-    for (const char* name : {"search", "read_file", "bash", "write_file", "edit_file", "process", "web_search",
-                             "web_fetch"}) {
-      const bool core = name == std::string("search") || name == std::string("read_file") || name == std::string("bash");
-      if (core && !exec_primary) continue;  // eager in core mode
-      if (is_web_tool(name) && !cfg_.web) continue;
-      if (cfg_.policy && !cfg_.policy->tools.count(name)) continue;
-      lazy.emplace_back(name);
-    }
+    const std::vector<std::string> lazy = lazy_tools(cfg_, exec_primary);
     if (!lazy.empty()) defs.push_back(loader_tool_definition(lazy, exec_primary));
     if (mcp_on_demand_) defs.push_back(mcp_tool_definition());
     if (wakes_) defs.push_back(WakeHub::tool_definition());
@@ -164,7 +167,7 @@ std::string Agent::mcp_news() {
   if (mcp_)
     for (const auto& f : mcp_->failures())
       if (reported_mcp_.insert(f).second) fe_->notice(Frontend::Level::Warn, "MCP server " + visible(f));
-  const McpText catalog = mcp_catalog(mcp_ ? mcp_->view() : std::vector<McpServerView>());
+  const McpText catalog = mcp_catalog(views(mcp_));
   known_mcp_.unread.insert(catalog.defined.begin(), catalog.defined.end());
   return tagged(kToolsTag, catalog.text);
 }
@@ -179,7 +182,7 @@ std::string Agent::check_mcp(const std::string& name, const Value& input) {
     return "Not run: \"tool\" must be an MCP tool's full name, mcp__<server>__<tool>, and \"input\" must be an object";
   }
   if (!mcp_on_demand_ || name.rfind("mcp__", 0) != 0) return "";
-  if (mcp_ && !mcp_->wait([this] { return cancel_->load() || send_now(); }, name.substr(5, name.find("__", 5) - 5)))
+  if (mcp_ && !mcp_->wait([this] { return cancel_->load() || send_now(); }, server_of(name)))
     return "Not run: the user interrupted while its server was connecting.";
   const McpTool* tool = mcp_ ? mcp_->find(name) : nullptr;
   if (!tool) return "Not run: there is no MCP tool " + name + " now. Search for one with the mcp tool.";
@@ -196,7 +199,7 @@ ToolResult Agent::find_mcp(const Value& input) {
   if (input["action"].as_str() == "describe") {
     const std::string& name = input["tool"].as_str();
     if (mcp_ && name.rfind("mcp__", 0) == 0)
-      mcp_->wait([this] { return cancel_->load() || send_now(); }, name.substr(5, name.find("__", 5) - 5));
+      mcp_->wait([this] { return cancel_->load() || send_now(); }, server_of(name));
     const McpTool* tool = mcp_ ? mcp_->find(name) : nullptr;
     if (!tool) return {"There is no MCP tool " + name + " now. Search for one instead.", true, Value()};
     known_mcp_.unread.insert(name);
@@ -208,7 +211,7 @@ ToolResult Agent::find_mcp(const Value& input) {
     mcp_->wait([&] {
       return cancel_->load() || send_now() || (server.empty() && std::chrono::steady_clock::now() >= end);
     }, server);
-  const McpText found = mcp_search(mcp_ ? mcp_->view() : std::vector<McpServerView>(), input["query"].as_str(), server);
+  const McpText found = mcp_search(views(mcp_), input["query"].as_str(), server);
   known_mcp_.unread.insert(found.defined.begin(), found.defined.end());
   return {found.text, false, Value()};
 }
@@ -233,7 +236,7 @@ Value Agent::call_from_command(const Value& call) {
   if (!unwrap_mcp("mcp", Value(Object{{"action", "call"}, {"tool", call["tool"]}, {"input", call["input"]}}), name, input))
     return refuse("its name must be an MCP tool's full name, mcp__<server>__<tool>, and its input an object");
   if (const std::string why = stopped(); !why.empty()) return refuse(why);
-  if (mcp_ && !mcp_->wait([this] { return cancel_->load() || send_now(); }, name.substr(5, name.find("__", 5) - 5)))
+  if (mcp_ && !mcp_->wait([this] { return cancel_->load() || send_now(); }, server_of(name)))
     return refuse("the user interrupted while its server was connecting");
   const McpTool* tool = mcp_ ? mcp_->find(name) : nullptr;
   if (!tool) return refuse("there is no tool with that name now");
@@ -331,7 +334,7 @@ std::string Agent::report_calls() {
     if (!tool) continue;
     const std::string definition = mcp_definition(*tool) + "\n";
     if (!definitions.empty() && definitions.size() + definition.size() > kMaxDefinitions) {
-      left += (left.empty() ? "" : ", ") + name;
+      add_item(left, name);
       continue;
     }
     definitions += definition;
@@ -383,23 +386,22 @@ void Agent::check_saved_tools(const Array& mcp_tools) {
   std::map<std::string, const Value*> now;
   for (const Value& t : mcp_tools) now[t["name"].as_str()] = &t;
   std::string gone, changed, added;
-  auto list = [](std::string& names, const std::string& name) { names += (names.empty() ? "" : ", ") + name; };
   for (const Value& t : tools_.items()) {
     const std::string& name = t["name"].as_str();
     if (name.rfind("mcp__", 0) != 0) continue;
     const auto it = now.find(name);
     if (it == now.end()) {
-      list(gone, name);
+      add_item(gone, name);
       broken_[name] = "Not run: " + name + " isn't available now. Its MCP server isn't running, or no longer has it.";
     } else if (!same(t, *it->second)) {
-      list(changed, name);
+      add_item(changed, name);
       broken_[name] = "Not run: " + name + " has changed since this conversation started, so it can't be used here. "
                       "The user can start a new conversation to use it.";
     }
     if (it != now.end()) now.erase(it);
   }
   for (const auto& entry : now) {
-    list(added, entry.first);
+    add_item(added, entry.first);
     broken_[entry.first] = "Not run: " + entry.first + " was added after this conversation started, so it can't be used here.";
   }
   if (!gone.empty())

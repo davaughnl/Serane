@@ -1,26 +1,16 @@
 # Changelog
 
-All notable changes to Serane are recorded here.
+All notable changes to Serane are recorded here, by release version and date.
 
 ## 1.0.0 (2026-12-25)
 
-- Version 1.0.0. Approval modes are `auto`, `ask`, `read` and `sudo`
-  (`--sudo`, `-y`, `--approvals sudo`, `$SERANE_APPROVALS`, `/approvals`).
-- Serane identity: lowercase `serane` wordmark with a teal cursor bar;
-  text-only interface.
-- Command is `serane`; provider selection is `-s` / `--provider`
-  (for example `serane -s openai`). The old `-p` provider flag is gone.
-- Configuration in `~/.serane` (including `~/.serane/models.json`);
-  environment variables use the `SERANE_` prefix, including
-  `SERANE_MODELS_FILE`. No old names are read as a fallback.
-- Multi-provider support with ChatGPT-plan sign-in or API keys, local
-  models, team/subagent modes, undo/restore, SSH sessions, Exa web
-  search, MCP, ACP, and optional browser/computer use.
-- Node.js SDK in `sdk/` (not published to npm yet; it will be
-  published only when it is ready for customers).
-- Public documentation: Homebrew, install script, releases, and the
-  SDK in `sdk/`.
-- Trust documentation: [SECURITY.md](SECURITY.md) and
-  [docs/privacy.md](docs/privacy.md).
-
-Releases are listed here with their version numbers and dates.
+- Approval modes: `auto`, `ask`, `read` and `sudo` (`--sudo`, `-y`, `--approvals sudo`, `$SERANE_APPROVALS`, `/approvals`).
+- Serane identity: a lowercase `serane` wordmark with a teal cursor bar, and a text-only interface.
+- The command is `serane`, and `-s` / `--provider` picks the provider (`serane -s openai`). The old `-p` flag is gone.
+- Configuration lives in `~/.serane` (including `~/.serane/models.json`), and environment variables start with `SERANE_`
+  (including `SERANE_MODELS_FILE`). No old names are read as a fallback.
+- Multiple providers (ChatGPT-plan sign-in, API keys or local models), team/subagent modes, undo/restore, SSH sessions, Exa
+  web search, MCP, ACP, and optional browser and computer use.
+- Node.js SDK in `sdk/`. It is not on npm yet, and will be published only when it is ready for customers.
+- Public documentation: Homebrew, the install script, releases, and the SDK in `sdk/`.
+- Trust documentation: [SECURITY.md](SECURITY.md) and [docs/privacy.md](docs/privacy.md).

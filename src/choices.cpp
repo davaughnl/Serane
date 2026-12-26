@@ -1,10 +1,9 @@
 #include "choices.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cerrno>
-#include <sstream>
 #include <poll.h>
+#include <sstream>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -15,30 +14,169 @@
 namespace ax {
 
 namespace {
-// One byte, or false at the end of input or on Ctrl-C, which sets `interrupted`.
+
+// One byte; false at the end of input or on Ctrl-C, which sets `interrupted`.
 bool read_byte(char& c, bool* interrupted = nullptr) {
   for (;;) {
     const ssize_t n = ::read(STDIN_FILENO, &c, 1);
     if (n == 1) return true;
-    if (n < 0 && errno == EINTR) {
-      if (!g_cancel.exchange(false)) continue;
-      if (interrupted) *interrupted = true;
-    }
+    if (n >= 0 || errno != EINTR) return false;
+    if (!g_cancel.exchange(false)) continue;
+    if (interrupted) *interrupted = true;
     return false;
   }
-}
-
-// Code points, which is columns for most text typed at a prompt.
-size_t columns(const std::string& s) {
-  size_t n = 0;
-  for (const char c : s) n += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
-  return n;
 }
 
 bool ready(int ms) {
   pollfd p{STDIN_FILENO, POLLIN, 0};
   return poll(&p, 1, ms) > 0;
 }
+
+bool continuation(char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; }
+
+void erase_last(std::string& s) {
+  while (!s.empty() && continuation(s.back())) s.pop_back();
+  if (!s.empty()) s.pop_back();
+}
+
+// The list on screen: a few rows of items, then a hint line, which keeps the cursor and what is typed.
+class Picker {
+ public:
+  Picker(Term& term, const Choices& choices)
+      : term_(term),
+        choices_(choices),
+        count_(choices.items.size()),
+        rows_(std::min<size_t>(8, count_)),
+        selected_(std::min(choices.selected, count_ - 1)),
+        typing_(choices.typed >= 0 && static_cast<size_t>(choices.typed) < count_),
+        found_(matching(choices.items, "")) {
+    winsize size{};
+    ioctl(STDOUT_FILENO, TIOCGWINSZ, &size);
+    width_ = size.ws_col > 8 ? size.ws_col - 4 : 76;
+  }
+
+  Picked run() {
+    term_.out(choices_.title + "\n");
+    draw_items(false);
+    term_.out("  ↑↓ move · enter select" + (count_ <= 9 ? " · 1-" + std::to_string(count_) : "") + " · esc cancel" +
+              (typing_ ? " · " + choices_.typed_prompt : choices_.search ? " · type to search: " : ""));
+    for (char c = 0; read_byte(c, &result_.interrupted);) {
+      if (c == 3) result_.interrupted = true;
+      if (c == 3 || c == 4 || !key(c)) break;
+    }
+    term_.out("\n");
+    return result_;
+  }
+
+ private:
+  // False once the question is answered or dropped.
+  bool key(char c) {
+    const bool enter = c == '\r' || c == '\n';
+    const bool erase = c == 0x7f || c == '\b';
+    const bool printable = static_cast<unsigned char>(c) >= 0x20 && c != 0x7f;
+    if (typing_ && (!text_.empty() || (printable && shortcut(c) < 0))) return type(c, enter, erase, printable);
+    if (choices_.search && ((printable && shortcut(c) < 0) || (erase && !text_.empty()))) {
+      retype([&] { erase ? erase_last(text_) : void(text_.push_back(c)); });
+      found_ = matching(choices_.items, text_);
+      if (!text_.empty() || position() == found_.size()) selected_ = found_.empty() ? count_ : found_[0];
+      redraw();
+      return true;
+    }
+    long pick = shortcut(c);
+    if (enter) pick = found_.empty() ? -1 : static_cast<long>(selected_);
+    if (pick >= 0) {
+      if (typing_ && pick == choices_.typed) return select(static_cast<size_t>(pick)), true;  // needs some text first
+      result_.command = choices_.items[static_cast<size_t>(pick)].command;
+      // "y" and Enter typed together are one answer, so the Enter isn't left for whatever reads next.
+      if (!enter && ready(250)) read_byte(c);
+      return false;
+    }
+    return c != '\x1b' || arrow();
+  }
+
+  // What to do instead of the items, as a line of text for one of them.
+  bool type(char c, bool enter, bool erase, bool printable) {
+    if (enter) {
+      result_ = {choices_.items[static_cast<size_t>(choices_.typed)].command, text_};
+      return false;
+    }
+    retype([&] {
+      if (erase) erase_last(text_);
+      else if (c == '\x1b') {
+        text_.clear();
+        while (ready(10)) read_byte(c);  // the rest of an arrow key's sequence
+      } else if (printable) text_.push_back(c);
+    });
+    if (selected_ != static_cast<size_t>(choices_.typed)) select(static_cast<size_t>(choices_.typed));
+    return true;
+  }
+
+  // After an Esc: false if it was pressed by itself.
+  bool arrow() {
+    if (!ready(40)) return false;
+    char first = 0, second = 0;
+    if (!read_byte(first) || !ready(40) || !read_byte(second)) return false;
+    const size_t n = found_.size();
+    if ((first == '[' || first == 'O') && n && (second == 'A' || second == 'B'))
+      select(found_[(position() + (second == 'A' ? n - 1 : 1)) % n]);
+    return true;
+  }
+
+  // The item a key chooses at once, by number or its own key, or -1.
+  long shortcut(char c) const {
+    if (choices_.search && !text_.empty()) return -1;
+    if (c >= '1' && c <= '9' && static_cast<size_t>(c - '1') < count_) return c - '1';
+    for (size_t i = 0; i < count_; ++i)
+      if (choices_.items[i].key && choices_.items[i].key == c) return static_cast<long>(i);
+    return -1;
+  }
+
+  // Changes the typed text and shows it again. Columns are counted in code points.
+  template <class Change>
+  void retype(Change change) {
+    const std::string before = visible(text_);
+    const auto columns = std::count_if(before.begin(), before.end(), [](char c) { return !continuation(c); });
+    change();
+    if (columns) term_.control("\x1b[" + std::to_string(columns) + "D\x1b[K");
+    term_.out(visible(text_));
+  }
+
+  size_t position() const { return static_cast<size_t>(std::find(found_.begin(), found_.end(), selected_) - found_.begin()); }
+  void select(size_t item) { selected_ = item, redraw(); }
+
+  void redraw() {
+    term_.control("\x1b" "7\x1b[" + std::to_string(rows_) + "A");
+    draw_items(true);
+    term_.control("\x1b" "8");
+  }
+
+  void draw_items(bool again) {
+    const size_t at = position(), n = found_.size();
+    const size_t start = std::min(at >= rows_ ? at - rows_ + 1 : 0, n > rows_ ? n - rows_ : 0);
+    for (size_t row = start; row < start + rows_; ++row) {
+      if (again || row >= n) term_.control("\r\x1b[2K");  // blank rows keep the hint line where it is
+      if (row >= n) {
+        term_.out("\n");
+        continue;
+      }
+      const size_t i = found_[row];
+      const Choice& item = choices_.items[i];
+      const std::string label = std::to_string(i + 1) + ". " + item.label + (item.detail.empty() ? "" : "  " + item.detail);
+      term_.out((i == selected_ ? "› " : "  ") + clip_text(visible(label), width_) + "\n");
+    }
+  }
+
+  Term& term_;
+  const Choices& choices_;
+  const size_t count_, rows_;
+  size_t selected_;  // an item, always one of found_ unless none is
+  const bool typing_;
+  std::vector<size_t> found_;
+  size_t width_ = 76;
+  std::string text_;
+  Picked result_;
+};
+
 }  // namespace
 
 std::vector<size_t> matching(const std::vector<Choice>& items, const std::string& query) {
@@ -48,138 +186,21 @@ std::vector<size_t> matching(const std::vector<Choice>& items, const std::string
   std::vector<size_t> out;
   for (size_t i = 0; i < items.size(); ++i) {
     const std::string text = lowered(items[i].label + " " + items[i].detail);
-    if (items[i].pinned || std::all_of(words.begin(), words.end(), [&](const std::string& w) { return text.find(w) != std::string::npos; }))
-      out.push_back(i);
+    const auto found = [&](const std::string& w) { return text.find(w) != std::string::npos; };
+    if (items[i].pinned || std::all_of(words.begin(), words.end(), found)) out.push_back(i);
   }
   return out;
 }
 
 Picked pick_in_terminal(Term& term, const Choices& choices) {
-  if (choices.items.empty()) return {};
   termios saved{};
-  if (tcgetattr(STDIN_FILENO, &saved) != 0) return {};
+  if (choices.items.empty() || tcgetattr(STDIN_FILENO, &saved) != 0) return {};
   termios raw = saved;
   raw.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
   raw.c_cc[VMIN] = 1;
   raw.c_cc[VTIME] = 0;
   if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) != 0) return {};
-
-  const size_t count = choices.items.size();
-  size_t selected = std::min(choices.selected, count - 1);
-  constexpr size_t max_rows = 8;
-  const size_t rows = std::min(max_rows, count);
-  winsize size{};
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &size);
-  const size_t width = size.ws_col > 8 ? size.ws_col - 4 : 76;
-  const bool typing_ok = choices.typed >= 0 && static_cast<size_t>(choices.typed) < count;
-  term.out(choices.title + "\n");
-  // The last line says which keys work, and is where typed text goes.
-  const std::string hint = "  ↑↓ move · enter select" + std::string(count <= 9 ? " · 1-" + std::to_string(count) : "") +
-                           " · esc cancel" + (typing_ok ? " · " + choices.typed_prompt : choices.search ? " · type to search: " : "");
-  std::string text;
-  std::vector<size_t> found = matching(choices.items, "");  // `selected` is an item, and always one of these
-  auto draw_items = [&](bool again) {
-    const size_t at = static_cast<size_t>(std::find(found.begin(), found.end(), selected) - found.begin());
-    const size_t start = std::min(at >= rows ? at - rows + 1 : 0, found.size() > rows ? found.size() - rows : 0);
-    for (size_t row = start; row < start + rows; ++row) {
-      if (row >= found.size()) {  // blank, so the hint line stays where it is
-        term.control("\r\x1b[2K");
-        term.out("\n");
-        continue;
-      }
-      const size_t i = found[row];
-      const Choice& item = choices.items[i];
-      const std::string label = std::to_string(i + 1) + ". " + item.label + (item.detail.empty() ? "" : "  " + item.detail);
-      if (again) term.control("\r\x1b[2K");
-      term.out(std::string(i == selected ? "› " : "  ") + clip_text(visible(label), width) + "\n");
-    }
-  };
-  // Only the items are drawn again, above the hint line, which keeps the cursor and what is typed.
-  auto draw = [&](bool again) {
-    if (!again) {
-      draw_items(false);
-      term.out(hint);
-      return;
-    }
-    term.control("\x1b" "7\x1b[" + std::to_string(rows) + "A");
-    draw_items(true);
-    term.control("\x1b" "8");
-  };
-  draw(false);
-  Picked result;
-  // The item a key chooses at once: its number or its own key.
-  auto shortcut = [&](char c) -> long {
-    if (choices.search && !text.empty()) return -1;
-    if (c >= '1' && c <= '9' && static_cast<size_t>(c - '1') < count) return c - '1';
-    for (size_t i = 0; i < count; ++i)
-      if (choices.items[i].key && choices.items[i].key == c) return static_cast<long>(i);
-    return -1;
-  };
-  for (char c = 0; read_byte(c, &result.interrupted);) {
-    if (c == 3) result.interrupted = true;
-    if (c == 3 || c == 4) break;
-    const bool printable = static_cast<unsigned char>(c) >= 0x20 && c != 0x7f;
-    if (typing_ok && (!text.empty() || (printable && shortcut(c) < 0))) {  // what to do instead
-      if (c == '\r' || c == '\n') {
-        result = {choices.items[static_cast<size_t>(choices.typed)].command, text};
-        break;
-      }
-      const size_t shown = columns(visible(text));
-      if (c == 0x7f || c == '\b') {
-        while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
-        if (!text.empty()) text.pop_back();
-      } else if (c == '\x1b') {
-        text.clear();
-        while (ready(10)) read_byte(c);  // the rest of an arrow key's sequence
-      } else if (printable) {
-        text.push_back(c);
-      }
-      if (shown) term.control("\x1b[" + std::to_string(shown) + "D\x1b[K");  // what is typed, again
-      term.out(visible(text));
-      if (selected != static_cast<size_t>(choices.typed)) selected = static_cast<size_t>(choices.typed), draw(true);
-      continue;
-    }
-    const bool erase = c == 0x7f || c == '\b';
-    if (choices.search && ((printable && shortcut(c) < 0) || (erase && !text.empty()))) {
-      const size_t shown = columns(visible(text));
-      if (!erase) text.push_back(c);
-      else {
-        while ((static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
-        if (!text.empty()) text.pop_back();
-      }
-      if (shown) term.control("\x1b[" + std::to_string(shown) + "D\x1b[K");
-      term.out(visible(text));
-      found = matching(choices.items, text);
-      if (std::find(found.begin(), found.end(), selected) == found.end() || !text.empty()) selected = found.empty() ? count : found[0];
-      draw(true);
-      continue;
-    }
-    long pick = shortcut(c);
-    if (c == '\r' || c == '\n') pick = found.empty() ? -1 : static_cast<long>(selected);
-    if (pick >= 0) {
-      if (typing_ok && pick == choices.typed) {  // it needs some text first
-        selected = static_cast<size_t>(pick);
-        draw(true);
-        continue;
-      }
-      result.command = choices.items[static_cast<size_t>(pick)].command;
-      // "y" and Enter typed together are one answer, so the Enter isn't left for whatever reads next.
-      if (c != '\r' && c != '\n' && ready(250)) read_byte(c);
-      break;
-    }
-    if (c != '\x1b') continue;
-    if (!ready(40)) break;  // Esc by itself
-    char seq[2];
-    if (!read_byte(seq[0]) || !ready(40) || !read_byte(seq[1])) break;
-    if (seq[0] != '[' && seq[0] != 'O') continue;
-    if (found.empty()) continue;
-    const size_t at = static_cast<size_t>(std::find(found.begin(), found.end(), selected) - found.begin()), n = found.size();
-    if (seq[1] == 'A') selected = found[(at + n - 1) % n];
-    else if (seq[1] == 'B') selected = found[(at + 1) % n];
-    else continue;
-    draw(true);
-  }
-  term.out("\n");
+  const Picked result = Picker(term, choices).run();
   tcsetattr(STDIN_FILENO, TCSANOW, &saved);
   term.mark_line_start();
   return result;

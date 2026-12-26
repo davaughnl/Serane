@@ -1,5 +1,5 @@
-// The folder's files, listed in the background and kept for a little while, for offering paths as the
-// user types an @ mention. Thread-safe.
+// The folder's files, listed in the background and kept a little while, for offering paths while the user
+// types an @ mention. Thread-safe.
 #pragma once
 
 #include <atomic>
@@ -21,8 +21,8 @@ class FileIndex {
   FileIndex(const FileIndex&) = delete;
   FileIndex& operator=(const FileIndex&) = delete;
 
-  // The files as last listed, relative to the folder: null until the first listing is done. A listing
-  // older than a few seconds starts another, and `ready` is called (on its thread) when it's done.
+  // The files as last listed, relative to the folder: null until the first listing is done. An old listing
+  // starts another, and `ready` is called (on its thread) when it's done.
   Files files(const std::function<void()>& ready);
 
  private:

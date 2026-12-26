@@ -1,4 +1,4 @@
-// Team mode in the terminal: reading team.json (with trust for a project file), `serane team` and /team.
+// Team mode at the terminal: loading team.json (project files need trust), `serane team` and /team.
 #pragma once
 
 #include <optional>
@@ -12,18 +12,18 @@ class Repl;
 class Term;
 struct Config;
 
-// Loads the team.json files. A project file is used only in a trusted folder; with `may_ask`, the user is
-// asked to trust it. Prints why and returns false if a file is invalid.
+// Loads the team.json files. A project's file counts only in a trusted folder, and `may_ask` allows asking for
+// that trust. On an invalid file, prints why and returns false.
 bool load_team_files(const std::string& cwd, Term& term, bool may_ask, TeamConfig& team);
-// Turns team mode on in `cfg` if `flag`, SERANE_TEAM or the files say so, after checking every role's provider.
-// Call it once the main provider is set. Prints why and returns false on a problem. `lenient`, for sessions where the user
-// can fix it: roles that aren't ready are left out, with a warning.
+// Enables team mode in `cfg` if `flag`, SERANE_TEAM or the files ask for it, once every role's provider checks
+// out. The main provider must already be set. Prints why and returns false on a problem. With `lenient` (the
+// user can fix things in the session), roles that aren't ready are dropped with a warning instead.
 bool apply_team(Config& cfg, TeamConfig team, std::optional<bool> flag, Term& term, bool lenient = false);
-// `serane team`: the roles and whether each is ready.
+// `serane team`: each role and whether it is ready.
 void print_team(Term& term, const TeamConfig& team, const Config& cfg, bool on);
-// /team, /team on, /team off. Returns false if `input` is something else.
+// Handles /team, /team on and /team off; false for any other input.
 bool team_command(const std::string& input, Repl& repl);
-// Shows the team, and lets the user change it. Needs repl.dialog. In team_dialog.cpp.
+// The interactive team editor (team_dialog.cpp). Needs repl.dialog.
 void edit_team(Repl& repl);
 
 }  // namespace ax

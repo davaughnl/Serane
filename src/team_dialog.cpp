@@ -1,4 +1,4 @@
-// /team in an interactive session: who is on the team, what each of them runs on, and adding or changing them.
+// The interactive /team editor: the roster, what each member runs on, and adding or changing members.
 #include <algorithm>
 #include <memory>
 
@@ -13,6 +13,7 @@ namespace ax {
 
 namespace {
 
+// A ready-made teammate offered when adding one.
 struct Template {
   const char *name, *about, *instructions;
   bool edits;
@@ -33,6 +34,19 @@ const std::vector<Template>& templates() {
   };
   return t;
 }
+
+// No model, provider or agent of its own.
+bool follows_lead(const Role& role) { return role.agent.empty() && role.provider.empty() && role.model.empty(); }
+
+// An emptied answer removes the field.
+json::Value or_null(const std::string& s) { return s.empty() ? json::Value() : json::Value(s); }
+
+void add_item(Choices& c, const std::string& selected, std::string label, std::string detail, std::string command) {
+  if (command == selected) c.selected = c.items.size();
+  c.items.push_back({std::move(label), std::move(detail), std::move(command)});
+}
+
+constexpr const char* kAboutHint = "The lead reads this to decide which tasks to give it.";
 
 class TeamDialog {
  public:
@@ -97,23 +111,18 @@ class TeamDialog {
   std::string where(const Role& role) {
     std::string problem;
     if (!role_ready(role, cfg(), problem)) return "not ready: " + problem;
-    return (role.agent.empty() && role.provider.empty() && role.model.empty() ? "same as the lead" : role_runs_on(role)) +
-           (writes(role) ? " · can edit files" : " · read-only");
+    return (follows_lead(role) ? "same as the lead" : role_runs_on(role)) + (writes(role) ? " · can edit files" : " · read-only");
   }
 
   Choices overview(const std::string& selected) {
     Choices c{"Your team"};
     c.subtitle = on_ ? "The lead splits up your request, teammates work at the same time, and the lead checks the result."
                      : "Teammates that work at the same time, each on the model or agent you choose. It's off now.";
-    auto item = [&](std::string label, std::string detail, std::string command) {
-      if (command == selected) c.selected = c.items.size();
-      c.items.push_back({std::move(label), std::move(detail), std::move(command)});
-    };
-    item("Team mode", on_ ? "on" : "off", "switch");
-    item("lead", lead() + " · the model you talk to", "lead");
+    add_item(c, selected, "Team mode", on_ ? "on" : "off", "switch");
+    add_item(c, selected, "lead", lead() + " · the model you talk to", "lead");
     for (const Role& r : team_.roles)
-      if (r.name != "orchestrator") item(r.name, where(r), "role:" + r.name);
-    item("+ Add a teammate", "", "add");
+      if (r.name != "orchestrator") add_item(c, selected, r.name, where(r), "role:" + r.name);
+    add_item(c, selected, "+ Add a teammate", "", "add");
     return c;
   }
 
@@ -137,7 +146,7 @@ class TeamDialog {
         if (current && now) c.selected = c.items.size(), c.current = static_cast<long>(c.items.size());
         c.items.push_back(std::move(choice));
       };
-      item(now && now->agent.empty() && now->provider.empty() && now->model.empty(), {"Same as the lead", lead(), "lead"});
+      item(now && follows_lead(*now), {"Same as the lead", lead(), "lead"});
       for (const AcpAgentSpec& a : acp_agents())
         if (acp_agent_installed(a)) item(now && now->agent == a.id, {a.label, "agent, with its own sign-in", "agent:" + a.id});
       for (size_t i = 0; i < models->models.size(); ++i) {
@@ -181,8 +190,7 @@ class TeamDialog {
         return "add";
       }
       const std::optional<std::string> about =
-          ui_.ask({"What is " + role.name + " for?", "The lead reads this to decide which tasks to give it.",
-                   "such as: checks changes for security problems", "", false, false});
+          ui_.ask({"What is " + role.name + " for?", kAboutHint, "such as: checks changes for security problems", "", false, false});
       if (!about) return "add";
       Choices may{"May " + role.name + " change files?"};
       may.items = {{"No, only read", "reviews, research", "no"}, {"Yes, the ones the lead gives it", "", "yes"}};
@@ -218,13 +226,10 @@ class TeamDialog {
       Choices c{role.name};
       c.subtitle = role.description;
       auto item = [&](const char* label, std::string detail, const char* command) {
-        if (selected == command) c.selected = c.items.size();
-        c.items.push_back({label, std::move(detail), command});
+        add_item(c, selected, label, std::move(detail), command);
       };
       const bool custom = role.source != "built-in", worker = role.name == "worker";
-      std::string on = role_runs_on(role);
-      if (role.agent.empty() && role.provider.empty() && role.model.empty()) on = "same as the lead";
-      item("Runs on", on, "where");
+      item("Runs on", follows_lead(role) ? "same as the lead" : role_runs_on(role), "where");
       if (!role.agent.empty()) item("Model", role.model.empty() ? "the agent's own choice" : role.model, "model");
       item("Reasoning effort", !role.effort.empty() ? role.effort : role.agent.empty() ? "same as the lead" : "the agent's own choice", "effort");
       if (!worker) item("Can edit files", writes(role) ? "yes, the ones the lead gives it" : "no, only read", "edits");
@@ -239,7 +244,7 @@ class TeamDialog {
       } else if (selected == "model") {
         const auto model = ui_.ask({"Which model should " + role.name + " use?", "The agent's name for it. Leave it empty for its own choice.",
                                     "such as opus", role.model, false, true});
-        if (model) save(role, {{"model", model->empty() ? json::Value() : json::Value(*model)}}, "");
+        if (model) save(role, {{"model", or_null(*model)}}, "");
       } else if (selected == "effort") {
         Choices e{"Reasoning effort for " + role.name};
         e.items.push_back({role.agent.empty() ? "Same as the lead" : "The agent's own choice", "", "none"});
@@ -247,15 +252,15 @@ class TeamDialog {
           if (role.effort == level) e.selected = e.items.size();
           e.items.push_back({level, "", level});
         }
-        if (const auto level = ui_.pick(std::move(e))) save(role, {{"effort", *level == "none" ? json::Value() : json::Value(*level)}}, "");
+        if (const auto level = ui_.pick(std::move(e))) save(role, {{"effort", or_null(*level == "none" ? "" : *level)}}, "");
       } else if (selected == "edits") {
         save(role, edits_fields(role, !writes(role)), "");
       } else if (selected == "about") {
-        const auto about = ui_.ask({"What is " + role.name + " for?", "The lead reads this to decide which tasks to give it.", "", role.description, false, false});
+        const auto about = ui_.ask({"What is " + role.name + " for?", kAboutHint, "", role.description, false, false});
         if (about) save(role, {{"description", *about}}, "");
       } else if (selected == "instructions") {
         const auto text = ui_.ask({"Instructions for " + role.name, "Added to every task it gets. Leave it empty for none.", "", role.instructions, false, true});
-        if (text) save(role, {{"instructionsFile", json::Value()}, {"instructions", text->empty() ? json::Value() : json::Value(*text)}}, "");
+        if (text) save(role, {{"instructionsFile", json::Value()}, {"instructions", or_null(*text)}}, "");
       } else if (selected == "remove") {
         std::string error;
         if (saved(remove_role(role_file(role), role.name, error), error, (worker ? "reset " : "removed ") + role.name)) return;

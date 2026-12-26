@@ -11,7 +11,9 @@ bool update_command(const std::string& input, Term& term) {
   const char* path = std::getenv("PATH");
   g_cancel.store(false);
   run_update(find_installation(own_path(), path ? path : ""), g_cancel, [&](const UpdateState& s) {
-    const char* style = s.phase == UpdateState::Phase::Installed ? ansi::green : s.phase == UpdateState::Phase::Failed ? ansi::yellow : ansi::dim;
+    const char* style = s.phase == UpdateState::Phase::Installed ? ansi::green
+                        : s.phase == UpdateState::Phase::Failed  ? ansi::yellow
+                                                                 : ansi::dim;
     term.styled(style, visible(describe(s)) + "\n");
   });
   g_cancel.store(false);

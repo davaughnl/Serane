@@ -2,47 +2,12 @@
 #include "agent.hpp"
 #include "agent_internal.hpp"
 
-#include <cmath>
-#include <cstdlib>
-
-#include <fcntl.h>
-#include <sys/utsname.h>
-#include <unistd.h>
-
-#include <chrono>
-#include <cstdio>
-#include <cstring>
 #include <algorithm>
-#include <condition_variable>
-#include <ctime>
-#include <filesystem>
-#include <mutex>
-#include <random>
-#include <thread>
-
-#include "calls.hpp"
-#include "fold.hpp"
-#include "mcp.hpp"
-#include "mcp_catalog.hpp"
-#include "responses.hpp"
-#include "completions.hpp"
-#include "provider.hpp"
-#include "task_group.hpp"
-#include "term_ui.hpp"
-#include "shell_policy.hpp"
+#include <cstdlib>
 
 namespace ax {
 
-using namespace agent_detail;
-
-namespace {
-
-using json::Array;
-using json::Object;
 using json::Value;
-
-
-}  // namespace
 
 namespace {
 
@@ -51,6 +16,30 @@ constexpr double kIdleChance = 0.15;                  // that the next prompt co
 constexpr double kMinSaving = 0.05;                   // dollars a refresh must save on average
 
 }  // namespace
+
+Agent::Warmer::Refresh Agent::Warmer::refresh(HttpClient& http, const std::string& url, const std::vector<std::string>& headers,
+                                              const std::string& body, const std::atomic<bool>& cancel, bool& aborted) {
+  Refresh done;
+  done.at = std::chrono::steady_clock::now();
+  std::string reply;
+  const HttpResult r = http.post_stream(url, headers, body, [&reply](std::string_view d) {
+    if (reply.size() < (1u << 20)) reply.append(d);
+  }, cancel, 60000);
+  aborted = r.aborted;
+  done.status = r.status;
+  done.bytes = body.size();
+  done.elapsed_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - done.at).count();
+  Value v;
+  if (r.aborted || !r.error.empty() || r.status != 200 || !json::try_parse(reply, v) || !v["usage"].is_object()) return done;
+  auto count = [&v](const char* field) { return static_cast<int64_t>(v["usage"][field].as_num()); };
+  done.usage.input = count("input_tokens");
+  done.usage.cache_read = count("cache_read_input_tokens");
+  done.usage.cache_write = count("cache_creation_input_tokens");
+  done.usage.output = count("output_tokens");
+  done.ok = true;
+  return done;
+}
 
 void Agent::start_warming() {
   stop_warming();
@@ -90,38 +79,20 @@ void Agent::start_warming() {
   const auto first = request_started_ + delay;
   w->thread = std::thread([wp, url = std::move(url), hdrs = std::move(hdrs), body = std::move(body), first, delay, now] {
     HttpClient http;
-    auto due = first;
-    for (;;) {
+    for (auto due = first;;) {
       {
-        std::unique_lock<std::mutex> lock(wp->mu);
+        std::unique_lock lock(wp->mu);
         if (wp->cv.wait_until(lock, due, [wp] { return wp->stop; })) return;
       }
-      const auto at = std::chrono::steady_clock::now();
-      if (at - now > kWarmIdle) return;
-      std::string reply;
-      HttpResult r = http.post_stream(url, hdrs, body, [&reply](std::string_view d) {
-        if (reply.size() < (1u << 20)) reply.append(d);
-      }, wp->cancel, 60000);
-      Warmer::Refresh done;
-      done.at = at;
-      done.status = r.status;
-      done.bytes = body.size();
-      done.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - at).count();
-      Value v;
-      if (!r.aborted && r.error.empty() && r.status == 200 && json::try_parse(reply, v) && v["usage"].is_object()) {
-        const Value& u = v["usage"];
-        done.usage.input = static_cast<int64_t>(u["input_tokens"].as_num());
-        done.usage.cache_read = static_cast<int64_t>(u["cache_read_input_tokens"].as_num());
-        done.usage.cache_write = static_cast<int64_t>(u["cache_creation_input_tokens"].as_num());
-        done.usage.output = static_cast<int64_t>(u["output_tokens"].as_num());
-        done.ok = true;
-      }
-      {
-        std::lock_guard<std::mutex> lock(wp->mu);
-        if (!r.aborted) wp->done.push_back(done);
+      if (std::chrono::steady_clock::now() - now > kWarmIdle) return;
+      bool aborted = false;
+      const Warmer::Refresh done = Warmer::refresh(http, url, hdrs, body, wp->cancel, aborted);
+      if (!aborted) {
+        std::lock_guard lock(wp->mu);
+        wp->done.push_back(done);
       }
       if (!done.ok) return;  // nothing to gain from trying again
-      due = at + delay;
+      due = done.at + delay;
     }
   });
   warmer_ = std::move(w);
@@ -130,7 +101,7 @@ void Agent::start_warming() {
 void Agent::stop_warming() {
   if (!warmer_) return;
   {
-    std::lock_guard<std::mutex> lock(warmer_->mu);
+    std::lock_guard lock(warmer_->mu);
     warmer_->stop = true;
   }
   warmer_->cancel.store(true);

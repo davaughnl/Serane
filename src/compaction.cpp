@@ -8,23 +8,19 @@ namespace ax {
 bool CompactionPolicy::parse(std::string_view text) {
   const bool share = !text.empty() && text.back() == '%';
   if (share) text.remove_suffix(1);
+  const char* const stop = text.data() + text.size();
   int64_t n = 0;
-  auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), n);
-  if (text.empty() || err != std::errc() || end != text.data() + text.size()) return false;
-  if (share) {
-    if (n < 1 || n > kMaxPercent) return false;
-    percent = static_cast<int>(n);
-    tokens = 0;
-  } else {
-    if (n < 1000) return false;
-    tokens = n;
-  }
+  const auto [end, err] = std::from_chars(text.data(), stop, n);
+  if (err != std::errc() || end != stop) return false;  // empty text is an error too
+  if (share ? n < 1 || n > kMaxPercent : n < 1000) return false;
+  if (share) percent = static_cast<int>(n);
+  tokens = share ? 0 : n;
   return true;
 }
 
 int64_t CompactionPolicy::threshold(int64_t window) const {
-  if (tokens > 0) return window > 0 ? std::min(tokens, window * kMaxPercent / 100) : tokens;
-  return window > 0 ? window * percent / 100 : kUnknownWindow;
+  if (window <= 0) return tokens > 0 ? tokens : kUnknownWindow;
+  return tokens > 0 ? std::min(tokens, window * kMaxPercent / 100) : window * percent / 100;
 }
 
 std::string CompactionPolicy::describe() const {

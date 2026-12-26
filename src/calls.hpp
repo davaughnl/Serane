@@ -49,8 +49,13 @@ class CallServer {
     int fd;
     json::Value request;
   };
+  struct Client {  // still sending its request
+    int fd;
+    std::string data;
+  };
   CallServer() = default;
   void run();
+  bool receive(Client& client);
 
   std::string path_, key_;
   std::function<void()> notify_;
