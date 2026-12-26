@@ -36,15 +36,15 @@ fs::path helper_root() {
 
 std::string find_playwright(const fs::path& root, const std::function<void()>& downloading, const std::atomic<bool>* cancel,
                             std::string& error) {
-  const fs::path bundled = root / "node_modules" / "playwright-core" / "index.mjs";
-  if (present(bundled)) return bundled.string();
   // Named by Playwright's version rather than serane's, so updating serane doesn't download it again.
   const fs::path folder = expand_home("~/.serane/playwright-" SERANE_PLAYWRIGHT_VERSION);
   const fs::path module = folder / "index.mjs";
-  if (present(module)) return module.string();
+  for (const fs::path& installed : {root / "node_modules" / "playwright-core" / "index.mjs", module})
+    if (present(installed)) return installed.string();
   downloading();
   error = fetch(folder, cancel);
-  return error.empty() ? module.string() : "";
+  if (!error.empty()) return "";
+  return module.string();
 }
 
 }  // namespace ax

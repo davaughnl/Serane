@@ -23,87 +23,119 @@ releases=${SERANE_RELEASES:-https://github.com/$repo/releases}
 
 say() { printf 'serane: %s\n' "$*"; }
 die() { printf 'serane: %s\n' "$*" >&2; exit 1; }
+has() { command -v "$1" >/dev/null 2>&1; }
+
+# Sets os and arch to the names releases use.
+detect_platform() {
+  case "$(uname -s)" in
+    Darwin) os=macos ;;
+    Linux) os=linux ;;
+    MINGW* | MSYS* | CYGWIN*) die "serane doesn't run on Windows itself; install it inside WSL: https://learn.microsoft.com/windows/wsl/install" ;;
+    *) die "this installer is for macOS and Linux" ;;
+  esac
+  case "$(uname -m)" in
+    arm64 | aarch64) arch=arm64 ;;
+    x86_64 | amd64) arch=x86_64 ;;
+    *) die "no release for $(uname -m) yet; build from source: https://github.com/$repo#build" ;;
+  esac
+  # Under Rosetta, an Apple silicon Mac reports x86_64. Install the native build.
+  if [ "$os-$arch" = macos-x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then arch=arm64; fi
+}
 
 # GNU tar knows --zstd but runs the zstd program for it; bsdtar (macOS) may have zstd built in.
-has_zstd() { command -v zstd >/dev/null 2>&1 || tar --version 2>/dev/null | grep -q libzstd; }
+has_zstd() { has zstd || tar --version 2>/dev/null | grep -q libzstd; }
+
+choose_format() {
+  case ${SERANE_INSTALL_FORMAT:-} in
+    zst) has_zstd || die "no zstd extractor on this machine; rerun with SERANE_INSTALL_FORMAT=gz"; format=zst ;;
+    gz) format=gz ;;
+    "") if has_zstd; then format=zst; else format=gz; fi ;;
+    *) die "SERANE_INSTALL_FORMAT must be zst or gz" ;;
+  esac
+}
 
 download() {
+  file=serane-$os-$arch.tar.$format
   say "downloading $file"
   curl -fsSL "$base/$file" -o "$tmp/$file"
 }
 
-sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'
-}
-
-case "$(uname -s)" in
-  Darwin) os=macos ;;
-  Linux) os=linux ;;
-  MINGW* | MSYS* | CYGWIN*) die "serane doesn't run on Windows itself; install it inside WSL: https://learn.microsoft.com/windows/wsl/install" ;;
-  *) die "this installer is for macOS and Linux" ;;
-esac
-case "$(uname -m)" in
-  arm64 | aarch64) arch=arm64 ;;
-  x86_64 | amd64) arch=x86_64 ;;
-  *) die "no release for $(uname -m) yet; build from source: https://github.com/$repo#build" ;;
-esac
-# Under Rosetta, an Apple silicon Mac reports x86_64. Install the native build.
-if [ "$os-$arch" = macos-x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then arch=arm64; fi
-
-case ${SERANE_INSTALL_FORMAT:-} in
-  zst) has_zstd || die "no zstd extractor on this machine; rerun with SERANE_INSTALL_FORMAT=gz"; format=zst ;;
-  gz) format=gz ;;
-  "") if has_zstd; then format=zst; else format=gz; fi ;;
-  *) die "SERANE_INSTALL_FORMAT must be zst or gz" ;;
-esac
-file=serane-$os-$arch.tar.$format
-
-base=$releases/latest/download
-[ -z "${SERANE_INSTALL_VERSION:-}" ] || base=$releases/download/v${SERANE_INSTALL_VERSION#v}
-
-command -v curl >/dev/null 2>&1 || die "curl is needed"
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-
-if ! download; then
+fetch_archive() {
+  download && return
   # Older releases have no .tar.zst, but every release has a .tar.gz.
   [ "$format" = zst ] || die "couldn't download $base/$file"
   format=gz
-  file=serane-$os-$arch.tar.gz
   download || die "couldn't download $base/$file"
-fi
+}
 
-curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" || die "couldn't download $base/SHA256SUMS"
-want=$(awk -v f="$file" '$2 == f || $2 == "*" f {print $1}' "$tmp/SHA256SUMS")
-[ -n "$want" ] || die "SHA256SUMS doesn't list $file"
-[ "$(sha256 "$tmp/$file")" = "$want" ] || die "$file doesn't match its checksum; not installing it"
+sha256() {
+  if has sha256sum; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'
+}
 
-if [ "$format" = gz ]; then
-  tar -xzf "$tmp/$file" -C "$tmp"
-elif command -v zstd >/dev/null 2>&1; then
-  zstd -dc "$tmp/$file" > "$tmp/serane.tar" || die "couldn't unpack $file"
-  tar -xf "$tmp/serane.tar" -C "$tmp"
-else
-  tar --zstd -xf "$tmp/$file" -C "$tmp"
-fi
+verify_archive() {
+  curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" || die "couldn't download $base/SHA256SUMS"
+  want=$(awk -v f="$file" '$2 == f || $2 == "*" f {print $1}' "$tmp/SHA256SUMS")
+  [ -n "$want" ] || die "SHA256SUMS doesn't list $file"
+  [ "$(sha256 "$tmp/$file")" = "$want" ] || die "$file doesn't match its checksum; not installing it"
+}
 
-[ -x "$tmp/serane/bin/serane" ] || die "$file doesn't hold serane/bin/serane"
-if ! version=$("$tmp/serane/bin/serane" --version 2>/dev/null | awk '{print $2}') || [ -z "$version" ]; then
-  die "the downloaded serane doesn't run on this machine"
-fi
+unpack() {
+  if [ "$format" = gz ]; then
+    tar -xzf "$tmp/$file" -C "$tmp"
+  elif has zstd; then
+    zstd -dc "$tmp/$file" > "$tmp/serane.tar" || die "couldn't unpack $file"
+    tar -xf "$tmp/serane.tar" -C "$tmp"
+  else
+    tar --zstd -xf "$tmp/$file" -C "$tmp"
+  fi
+}
+
+# Sets version to what the unpacked binary says it is.
+check_binary() {
+  [ -x "$tmp/serane/bin/serane" ] || die "$file doesn't hold serane/bin/serane"
+  if ! version=$("$tmp/serane/bin/serane" --version 2>/dev/null | awk '{print $2}') || [ -z "$version" ]; then
+    die "the downloaded serane doesn't run on this machine"
+  fi
+}
 
 # One folder per version, with `current` pointing at the one in use, so an update never overwrites files in place.
-mkdir -p "$home" "$bin_dir"
-rm -rf "${home:?}/$version"
-mv "$tmp/serane" "$home/$version"
-ln -sfn "$version" "$home/current"
-ln -sf "$home/current/bin/serane" "$bin_dir/serane"
-say "installed serane $version in $home/$version"
+install_version() {
+  mkdir -p "$home" "$bin_dir"
+  rm -rf "${home:?}/$version"
+  mv "$tmp/serane" "$home/$version"
+  ln -sfn "$version" "$home/current"
+  ln -sf "$home/current/bin/serane" "$bin_dir/serane"
+  say "installed serane $version in $home/$version"
+}
 
-case ":$PATH:" in
-  *":$bin_dir:"*) say "run: serane --help" ;;
-  *)
-    say "$bin_dir isn't on your PATH. Add it, for example:"
-    printf '    echo '\''export PATH="%s:$PATH"'\'' >> ~/.%src\n' "$bin_dir" "$(basename "${SHELL:-sh}")"
-    ;;
-esac
+next_step() {
+  case ":$PATH:" in
+    *":$bin_dir:"*) say "run: serane --help" ;;
+    *)
+      say "$bin_dir isn't on your PATH. Add it, for example:"
+      printf '    echo '\''export PATH="%s:$PATH"'\'' >> ~/.%src\n' "$bin_dir" "$(basename "${SHELL:-sh}")"
+      ;;
+  esac
+}
+
+main() {
+  detect_platform
+  choose_format
+
+  base=$releases/latest/download
+  [ -z "${SERANE_INSTALL_VERSION:-}" ] || base=$releases/download/v${SERANE_INSTALL_VERSION#v}
+
+  has curl || die "curl is needed"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+
+  fetch_archive
+  verify_archive
+  unpack
+  check_binary
+  install_version
+  next_step
+}
+
+# Last, so a script cut short while being piped to sh does nothing.
+main
