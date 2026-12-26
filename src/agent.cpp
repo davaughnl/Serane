@@ -5,6 +5,7 @@
 
 #include <sys/utsname.h>
 
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <random>

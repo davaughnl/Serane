@@ -208,9 +208,12 @@ std::map<std::string, FileStamp> guards_for(const std::string& cwd, const Snapsh
   }
   // What git lists also depends on its index and ignore rules, which move no directory stamp.
   for (const char* meta : {".git", ".git/index", ".git/info/exclude", ".git/config"}) guard(meta);
-  // Anything that moved while the snapshot was taken may not be in it: don't cache then.
+  // Anything that moved while the snapshot was taken may not be in it: don't cache then. File stamps come from
+  // a clock that can trail the real one by a tick, so a change just before the snapshot counts too: a second
+  // change within that tick would leave the stamp as it was.
+  constexpr int64_t kClockSlackNs = 50'000'000;
   for (const auto& [rel, stamp] : guards)
-    if (stamp.mtime_ns > snapshot_start_ns) return {};
+    if (stamp.mtime_ns > snapshot_start_ns - kClockSlackNs) return {};
   std::ifstream dotgit(fs::path(cwd) / ".git");  // a worktree: ".git" is a file naming the real folder
   std::string line;
   if (std::getline(dotgit, line) && line.starts_with("gitdir: ")) {

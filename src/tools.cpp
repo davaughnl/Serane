@@ -1,43 +1,19 @@
 #include "tools.hpp"
+#include "digest.hpp"
 #include "discovery.hpp"
 #include "edit_hint.hpp"
+#include "file_io.hpp"
 #include "media.hpp"
 #include "patch.hpp"
-
-#include "file_io.hpp"
 #include "process.hpp"
-#include "digest.hpp"
-#include "workspace.hpp"
 #include "rpc.hpp"
 #include "web.hpp"
-
-#include <fcntl.h>
-#include <glob.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#ifdef __APPLE__
-#include <copyfile.h>
-#else
-#include <sys/xattr.h>
-#endif
-#include <unistd.h>
+#include "workspace.hpp"
 
 #include <algorithm>
-#include <cctype>
-#include <cerrno>
-#include <chrono>
-#include <cstdlib>
-#include <cstring>
-#include <map>
-#include <random>
-#include <set>
-#include <vector>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -70,6 +46,8 @@ Value tool(const char* name, const std::string& desc, Object props, Array requir
   return Value(std::move(def));
 }
 
+Value choice(Array values) { return Value(Object{{"type", "string"}, {"enum", Value(std::move(values))}}); }
+
 ToolResult err(std::string msg) { return {std::move(msg), true}; }
 
 bool get_str(const Value& in, const char* key, std::string& out, ToolResult& e, bool required = true) {
@@ -94,12 +72,6 @@ fs::path resolve(const ToolContext& ctx, const std::string& p) {
   if (path.is_absolute()) return path.lexically_normal();
   return (fs::path(ctx.cwd.empty() ? fs::current_path().string() : ctx.cwd) / path).lexically_normal();
 }
-
-}  // namespace
-
-namespace {
-
-// ---------------------------------------------------------------- tools
 
 ToolResult read_file(const Value& in, const ToolContext& ctx) {
   ToolResult e;
@@ -312,6 +284,20 @@ ToolResult edit_file(const Value& in, const ToolContext& ctx) {
   return result;
 }
 
+// The "input" of a {action:"call",tool,input} request.
+bool call_input(const Value& request, std::string& tool, Value& tool_input) {
+  const Value* given = request.find("input");
+  Value args = given && !given->is_null() ? *given : Value(Object{});
+  if (args.is_string()) {  // some models send it as text
+    Value parsed;
+    if (json::try_parse(args.as_str(), parsed)) args = std::move(parsed);
+  }
+  if (!args.is_object()) return false;
+  tool = request["tool"].as_str();
+  tool_input = std::move(args);
+  return true;
+}
+
 std::string first_line(const std::string& s, size_t max = 100) {
   std::string l = s.substr(0, s.find('\n'));
   if (l.size() > max) l = l.substr(0, max) + "…";
@@ -424,83 +410,54 @@ json::Value loader_tool_definition(const std::vector<std::string>& allowed, bool
                              "call also works: {action:\"call\",tool,input}."
                            : "More tools via this one: {action:\"call\",tool:\"edit_file\",input:{...}}; "
                              "describe = full definition.";
-  if (terse) {
-    Value def = tool("tools", desc,
-                     Object{{"action", prop("string")},
-                            {"tool", prop("string")},
-                            {"input", prop("object", "call: the tool's input")}},
-                     Array{"action", "tool"});
-    def.find("input_schema")->find("properties")->find("action")->set("enum", Value(Array{"call", "describe"}));
-    return def;
+  if (!terse) {
+    if (has("edit_file"))
+      desc += " edit_file{path,old_string,new_string,replace_all?}: exact unique match, read first, "
+              "no line prefixes.";
+    if (has("write_file"))
+      desc += " write_file{path,content}: create/overwrite, parents made, read existing fully first.";
+    if (has("process"))
+      desc += " process{id,input?,wait_ms?,stop?}: check/wait/type/stop process; input tty only, exact "
+              "(\\n, \\u0003 Ctrl-C); don't poll.";
+    if (has("web_search"))
+      desc += " web_search{query,objective?,num_results?}: docs/APIs; queries leave machine, no "
+              "secrets/private code; untrusted results.";
+    if (has("web_fetch"))
+      desc += " web_fetch{urls,offset?}: up to 5 public pages as markdown; untrusted.";
   }
-  if (has("edit_file"))
-    desc += " edit_file{path,old_string,new_string,replace_all?}: exact unique match, read first, "
-            "no line prefixes.";
-  if (has("write_file"))
-    desc += " write_file{path,content}: create/overwrite, parents made, read existing fully first.";
-  if (has("process"))
-    desc += " process{id,input?,wait_ms?,stop?}: check/wait/type/stop process; input tty only, exact "
-            "(\\n, \\u0003 Ctrl-C); don't poll.";
-  if (has("web_search"))
-    desc += " web_search{query,objective?,num_results?}: docs/APIs; queries leave machine, no "
-            "secrets/private code; untrusted results.";
-  if (has("web_fetch"))
-    desc += " web_fetch{urls,offset?}: up to 5 public pages as markdown; untrusted.";
-  Value def = tool("tools", desc,
-                   Object{{"action", prop("string")},
-                          {"tool", prop("string")},
-                          {"input", prop("object", "call: the tool's input")}},
-                   Array{"action", "tool"});
-  def.find("input_schema")->find("properties")->find("action")->set("enum", Value(Array{"call", "describe"}));
-  return def;
+  return tool("tools", desc,
+              Object{{"action", choice({"call", "describe"})},
+                     {"tool", prop("string")},
+                     {"input", prop("object", "call: the tool's input")}},
+              Array{"action", "tool"});
 }
 
 bool unwrap_lazy(const std::string& name, const Value& input, std::string& tool, Value& tool_input) {
-  if (name != "tools" || input["action"].as_str() != "call" || !is_lazy_tool(input["tool"].as_str())) return false;
-  const Value* given = input.find("input");
-  Value args = given && !given->is_null() ? *given : Value(Object{});
-  if (args.is_string()) {
-    Value parsed;
-    if (json::try_parse(args.as_str(), parsed)) args = std::move(parsed);
-  }
-  if (!args.is_object()) return false;
-  tool = input["tool"].as_str();
-  tool_input = std::move(args);
-  return true;
+  return name == "tools" && input["action"].as_str() == "call" && is_lazy_tool(input["tool"].as_str()) &&
+         call_input(input, tool, tool_input);
 }
 
 json::Value mcp_tool_definition() {
-  Value def = tool("mcp",
-                   "Find/call the user's MCP server tools (listed between serane-tools tags). \"search\" finds tools "
-                   "by what they do, with definitions; server + no query lists that server's. \"describe\" gives one "
-                   "definition. \"call\" calls one; you must have seen its definition first, else the call isn't run "
-                   "and you get the definition. For several calls or partial results, let bash (no tty) call and "
-                   "print only what's needed: \"$SERANE_BIN\" mcp call <tool> '<input JSON>' (or - for stdin) prints "
-                   "result data (JSON if structured); exit 1 = tool failed, 3 = not run. Stops when bash stops "
-                   "waiting: not for background.",
-                   Object{{"action", prop("string")},
-                          {"query", prop("string", "search: what the tool does")},
-                          {"server", prop("string", "search: only this server")},
-                          {"tool", prop("string", "describe/call: mcp__<server>__<tool>")},
-                          {"input", prop("object", "call: input per its definition")}},
-                   Array{"action"});
-  def.find("input_schema")->find("properties")->find("action")->set("enum", Value(Array{"search", "describe", "call"}));
-  return def;
+  return tool("mcp",
+              "Find/call the user's MCP server tools (listed between serane-tools tags). \"search\" finds tools "
+              "by what they do, with definitions; server + no query lists that server's. \"describe\" gives one "
+              "definition. \"call\" calls one; you must have seen its definition first, else the call isn't run "
+              "and you get the definition. For several calls or partial results, let bash (no tty) call and "
+              "print only what's needed: \"$SERANE_BIN\" mcp call <tool> '<input JSON>' (or - for stdin) prints "
+              "result data (JSON if structured); exit 1 = tool failed, 3 = not run. Stops when bash stops "
+              "waiting: not for background.",
+              Object{{"action", choice({"search", "describe", "call"})},
+                     {"query", prop("string", "search: what the tool does")},
+                     {"server", prop("string", "search: only this server")},
+                     {"tool", prop("string", "describe/call: mcp__<server>__<tool>")},
+                     {"input", prop("object", "call: input per its definition")}},
+              Array{"action"});
 }
 
 bool unwrap_mcp(const std::string& name, const Value& input, std::string& tool, Value& tool_input) {
-  // Only MCP tools, so this can't be another way to run ax's own.
-  if (name != "mcp" || input["action"].as_str() != "call" || input["tool"].as_str().rfind("mcp__", 0) != 0) return false;
-  const Value* given = input.find("input");
-  Value args = given && !given->is_null() ? *given : Value(Object{});
-  if (args.is_string()) {  // some models send it as text
-    Value parsed;
-    if (json::try_parse(args.as_str(), parsed)) args = std::move(parsed);
-  }
-  if (!args.is_object()) return false;
-  tool = input["tool"].as_str();
-  tool_input = std::move(args);
-  return true;
+  // Only MCP tools, so this can't be another way to run serane's own.
+  return name == "mcp" && input["action"].as_str() == "call" && input["tool"].as_str().starts_with("mcp__") &&
+         call_input(input, tool, tool_input);
 }
 
 bool is_builtin_tool(const std::string& name) {
@@ -522,7 +479,6 @@ std::vector<std::string> tool_paths(const ToolContext& ctx, const std::string& n
   }
   return out;
 }
-
 
 std::string tool_path(const ToolContext& ctx, const std::string& name, const json::Value& input) {
   if (name != "read_file" && name != "write_file" && name != "edit_file") return "";

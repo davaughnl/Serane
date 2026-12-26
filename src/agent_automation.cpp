@@ -1,6 +1,7 @@
 // The first-party browser and computer helpers. They are MCP servers, but their names, lifetime and approval
 // rules belong to the agent, apart from any server a project provides.
 #include <cmath>
+#include <cstdlib>
 #include <set>
 
 #include "agent.hpp"

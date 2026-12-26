@@ -3,11 +3,13 @@
 #include "image_context.hpp"
 #include "agent_internal.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <cstring>
 
 #include "responses.hpp"

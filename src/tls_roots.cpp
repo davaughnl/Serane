@@ -1,6 +1,7 @@
 #include "tls_roots.hpp"
 
 #ifdef SERANE_EMBEDDED_CA
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
