@@ -396,6 +396,38 @@ def test_slow():
           "a server that failed is reported once, and its error isn't sent to the model", out)
 
 
+def test_http_error_status():
+    """A failed HTTP status is a failure, even if the body also carries a "result"."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def do_POST(self):
+            m = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            method, status = m["method"], 200
+            reply = {"jsonrpc": "2.0", "id": m.get("id")}
+            if method == "initialize": reply["result"] = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}}}
+            elif method == "tools/list": reply["result"] = {"tools": [tool("boom", "Fails.")]}
+            elif method == "tools/call":
+                status = 500
+                reply.update(result=None, error={"code": -32000, "message": "boom"})
+            else: reply["error"] = {"code": -32601, "message": "no"}
+            out = json.dumps(reply).encode() if "id" in m else b""
+            self.send_response(status if "id" in m else 202)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    os.makedirs(f"{home}/.serane", exist_ok=True)
+    write_json(f"{home}/.serane/mcp.json", {"mcpServers": {"web": {"url": f"http://127.0.0.1:{server.server_port}/"}}})
+    api, out, _ = run([[call("mcp__web__boom")], [call("mcp__web__boom")], "done"], "-y", "--no-save")
+    check("MCP error -32000: boom" in api.results()[0], "an HTTP error status is reported as an error", out + str(api.results()))
+    server.shutdown()
+
+
 def test_names():
     long = "x" * 90
     servers(**{"a": [tool("b__c", "first"), tool("_d", "under"), tool(long + "1"), tool(long + "2"), tool("p.q"), tool("p_q")],
@@ -577,7 +609,7 @@ with tempfile.TemporaryDirectory() as base:
     base = os.path.realpath(base)
     tests = [test_small, test_large, test_definitions_must_be_seen, test_only_mcp_tools, test_approvals, test_gx_app, test_editors,
              test_resume, test_slow, test_names, test_untrusted_text, test_large_results, test_many_blocks,
-             test_large_schema, test_tool_previews, test_undo]
+             test_large_schema, test_tool_previews, test_undo, test_http_error_status]
     for test in tests:
         if len(sys.argv) > 2 and test.__name__ not in sys.argv[2:]:
             continue

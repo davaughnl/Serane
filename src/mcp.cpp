@@ -176,7 +176,10 @@ void read_failure(const HttpResult& res, RpcPeer::Reply& reply) {
         ": the server needs authorization (OAuth is not supported yet; set an Authorization header in the server's "
         "\"headers\")";
   } else if (Value body; json::try_parse(res.error_body, body) && body["error"].is_object()) {
-    read_response(body, reply);
+    // Only the error: a "result" alongside it mustn't turn a failed status into a success.
+    reply.code = static_cast<int>(body["error"]["code"].as_num());
+    reply.message = body["error"]["message"].as_str();
+    reply.data = body["error"]["data"];
   }
 }
 
