@@ -53,6 +53,6 @@ run recorded in `RESULTS.md`, failures included.
 ## What this does not prove
 
 Task quality, wall-clock per task, and cost per task need model access and a
-separate harness benchmark (see `../README.md` and the feedback eval). This
+separate harness benchmark. This
 package covers size, startup, fixed token overhead, and search latency —
 the numbers that can be reproduced by anyone, for free, in minutes.
