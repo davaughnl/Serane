@@ -813,8 +813,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 Building needs CMake 3.20+, a C++20 compiler and libcurl. The pixel interface's library,
-AXTUI, is used from a checkout next to this folder as `../AXTUI`, from
-`-DSERANE_AXTUI_DIR=<path>`, or fetched from `-DSERANE_AXTUI_URL=<url>` when that is set.
+AXTUI, is vendored in `third_party/axtui` (override with `-DSERANE_AXTUI_DIR=<path>` or
+`-DSERANE_AXTUI_URL=<url>`).
 On Linux it also needs FreeType, HarfBuzz and Fontconfig
 development packages (`SERANE_PIXEL_UI=AUTO`, the default, falls back to the text interface without them;
 `=ON` fails loudly, `=OFF` builds text alone). The release Linux binary is the static text build below.

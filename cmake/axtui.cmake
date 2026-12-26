@@ -1,6 +1,6 @@
 # The pixel interface uses AXTUI, a C++ library that draws terminal apps with
-# the kitty graphics protocol. A checkout next to this repository or at SERANE_AXTUI_DIR is used if there is one;
-# otherwise SERANE_AXTUI_URL is fetched when set. On macOS it uses Core Text/ImageIO; on Linux the portable
+# the kitty graphics protocol. It is vendored in third_party/axtui; SERANE_AXTUI_DIR can point at
+# another checkout instead, or SERANE_AXTUI_URL can fetch an archive when set. On macOS it uses Core Text/ImageIO; on Linux the portable
 # FreeType/HarfBuzz/Fontconfig + stb backend, when those libraries are present.
 # SERANE_PIXEL_UI: AUTO (default; build it when the platform deps are there, text interface otherwise),
 # ON (require it; configure fails without the deps), OFF (text interface alone).
@@ -9,7 +9,7 @@ set(SERANE_EXTRACT_TIMESTAMP "")
 if(NOT CMAKE_VERSION VERSION_LESS 3.24)
   set(SERANE_EXTRACT_TIMESTAMP DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 endif()
-set(SERANE_AXTUI_DIR "${CMAKE_SOURCE_DIR}/../AXTUI" CACHE PATH "AXTUI's source folder")
+set(SERANE_AXTUI_DIR "${CMAKE_SOURCE_DIR}/third_party/axtui" CACHE PATH "AXTUI's source folder (vendored by default)")
 set(SERANE_PIXEL_UI "AUTO" CACHE STRING "Pixel interface: AUTO, ON or OFF")
 set_property(CACHE SERANE_PIXEL_UI PROPERTY STRINGS AUTO ON OFF)
 option(SERANE_FETCH_AXTUI "Fetch AXTUI from SERANE_AXTUI_URL when SERANE_AXTUI_DIR has no checkout" ON)
