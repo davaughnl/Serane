@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <string>
 
+#include "private_keys.hpp"
 #include "chatgpt.hpp"
 #include "composer.hpp"
 #include "http.hpp"
@@ -1153,6 +1154,18 @@ static std::string flat(const std::vector<DiffLine>& lines) {
 }
 
 // Approvals show everything, and text can't hide part of itself.
+// What only mentions a key is left alone, and a serialized request stays well-formed.
+static void test_private_keys_left_alone() {
+  for (const std::string text : {"look for -----BEGIN PRIVATE KEY----- in the file", "id_rsa: see the docs",
+                                 "~/.ssh/id_ed25519.pub: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJjzq7lUL4kZp5wXn0mQ2yVb",
+                                 "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1234567890\n-----END PUBLIC KEY-----"})
+    CHECK(ax::without_private_keys(text) == text);
+  const std::string run(64, 'A');
+  const std::string request = "{\"text\":\"-----BEGIN RSA PRIVATE KEY-----\\n" + run + "\\n\",\"type\":\"text\"}";
+  const std::string clean = ax::without_private_keys(request);
+  CHECK(clean.find(run) == std::string::npos && ax::json::parse(clean)["type"].as_str() == "text");
+}
+
 // The timeout holds for a program that prints faster than it is read.
 static void test_timeout_under_output() {
   using Clock = std::chrono::steady_clock;
@@ -1805,6 +1818,7 @@ int main() {
   test_feedback();
   test_mcp_config();
   test_mcp_catalog();
+  test_private_keys_left_alone();
   test_timeout_under_output();
   test_bash_rules();
   test_compaction_stream();

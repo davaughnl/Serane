@@ -32,7 +32,7 @@ serane_sources(agent agent_automation agent_context agent_mcp agent_request agen
 serane_sources(tools edit_hint patch script discovery regex_search read_batch file_io file_index read_ledger diff
                run_process process process_control process_os process_text mcp mcp_catalog defaults digest)
 # approvals and safety
-serane_sources(path_policy shell_policy change_commands danger read_only_commands approvals)
+serane_sources(path_policy private_keys shell_policy change_commands danger read_only_commands approvals)
 # watching, checking and undoing changes
 serane_sources(git_changes change_observer snapshot_update workspace syntax_checks feedback feedback_state
                verification undo_queue undo undo_scan undo_actions)

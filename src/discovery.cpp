@@ -1,6 +1,7 @@
 #include "discovery.hpp"
 #include "file_io.hpp"
 #include "path_policy.hpp"
+#include "private_keys.hpp"
 #include "regex_search.hpp"
 #include "util.hpp"
 #include "workspace.hpp"
@@ -417,6 +418,7 @@ class Search {
       ++skipped_;
       return false;
     }
+    data = without_private_keys(std::move(data));
     return data.find('\0') == data.npos;
   }
 

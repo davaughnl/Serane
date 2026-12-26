@@ -392,6 +392,31 @@ def test_approval_screen():
           "\"always\" for writes doesn't cover files outside the folder or git hooks", repr(screens))
 
 
+def test_private_keys():
+    """A planted private key reaches the model by no tool, whole or in part, nor through a prompt."""
+    body = [(c * 64) for c in "QRSTUVWX"] + ["Yz=="]
+    key = "\n".join(["-----BEGIN OPENSSH PRIVATE KEY-----", *body, "-----END OPENSSH PRIVATE KEY-----", ""])
+    write_text(f"{ws}/notes.txt", "keep this line\n" + key)
+    write_text(f"{ws}/sa.json", json.dumps({"private_key": key, "name": "kept-name"}))
+    os.makedirs(f"{ws}/h/.ssh")
+    write_text(f"{ws}/h/.ssh/id_ed25519", key)
+    calls = [["read_file", {"path": "notes.txt"}], ["read_file", {"path": "notes.txt", "offset": 4, "limit": 2}],
+             ["read_file", {"path": "sa.json"}], ["search", {"query": "QQQQ"}],
+             ["bash", {"command": "cat notes.txt"}], ["bash", {"command": "head -n 4 notes.txt"}],
+             ["bash", {"command": "tail -n 3 notes.txt"}], ["bash", {"command": "cat -n notes.txt sa.json"}],
+             ["bash", {"command": "grep -rn QQQ h"}]]
+    api = Api([calls, "done"])
+    serane("--approvals", "auto", "look at this: " + key, env=api.env, cwd=ws)
+    sent = json.dumps(api.bodies)
+    leaked = [run for run in [*(line[:20] for line in body[:-1]), "Yz=="] if run in sent]
+    check(len(api.bodies) == 2 and not leaked and "[private key removed]" in sent, "no private key is sent", str(leaked))
+    check("keep this line" in sent and "kept-name" in sent and "END OPENSSH PRIVATE KEY" in sent,
+          "what surrounds a key is still sent")
+    shutil.rmtree(f"{ws}/h", ignore_errors=True)
+    os.remove(f"{ws}/notes.txt")
+    os.remove(f"{ws}/sa.json")
+
+
 def test_apply_patch():
     """One apply_patch call changes several files, and every call of one response runs, in order."""
     write_text(f"{ws}/p1.txt", "alpha\nbeta\n")
@@ -1875,7 +1900,7 @@ if __name__ == "__main__":
         work = os.path.realpath(work)
         ws = os.path.join(work, "ws")
         os.makedirs(ws)
-        for test in (test_exit_codes, test_doctor, test_search_hint, test_tools_loader, test_tools_exec_mode, test_guards, test_approval_screen, test_apply_patch, test_exec, test_snapshot_reuse,
+        for test in (test_exit_codes, test_doctor, test_search_hint, test_tools_loader, test_tools_exec_mode, test_guards, test_approval_screen, test_private_keys, test_apply_patch, test_exec, test_snapshot_reuse,
                      test_acp, test_acp_client, test_acp_client_server_folder, test_instructions, test_login_env, test_processes, test_acp_processes,
                      test_stop_reasons, test_retries, test_refusal, test_rejected_results, test_compaction, test_tags,
                      test_mcp_images, test_keys, test_sessions, test_session_crashes, test_session_cuts, test_session_full_disk,

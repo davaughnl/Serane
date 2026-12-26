@@ -5,6 +5,7 @@
 #include "file_io.hpp"
 #include "media.hpp"
 #include "patch.hpp"
+#include "private_keys.hpp"
 #include "process.hpp"
 #include "rpc.hpp"
 #include "web.hpp"
@@ -147,6 +148,8 @@ ToolResult read_file(const Value& in, const ToolContext& ctx) {
   if (std::string_view(data).substr(0, 8192).find('\0') != std::string_view::npos)
     return err("binary file, not shown: " + path);
   if (data.empty()) return {"(empty file)", false};
+  const std::string digest = sha256(data);  // of the file itself, for later edits
+  data = without_private_keys(std::move(data));  // before offset can cut a key off from its first line
 
   const bool outline = in["outline"].as_bool();
   if (outline || in.find("symbol")) {
@@ -155,7 +158,7 @@ ToolResult read_file(const Value& in, const ToolContext& ctx) {
     if (selection.is_error || outline) return selection;
   }
   ToolResult result;
-  result.file_digest = sha256(data);
+  result.file_digest = digest;
   Listing listing(offset, limit, result);
   // A newline at the very end doesn't start another line.
   for (std::string_view rest = data; !rest.empty();) {

@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "private_keys.hpp"
 #include "responses.hpp"
 #include "completions.hpp"
 #include "provider.hpp"
@@ -504,24 +505,27 @@ bool Agent::wants_summaries() const {
 }
 
 std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
-  const std::string kept = retention();
-  const int configured_limit = configured_output_limit(cfg_.provider, cfg_.model, cfg_.max_tokens);
-  const int output_limit = configured_limit ? configured_limit : cfg_.max_tokens;
-  if (cfg_.api == Api::OpenAICompletions)
-    return completions_payload(cfg_, request_effort(), output_limit, compact_now, system_, tools_, messages_, count);
-  if (cfg_.api == Api::OpenAIResponses) {
-    ResponsesRequest req = responses_request(cfg_, info_, request_effort(), session_, kept, compact_now);
-    req.summaries = wants_summaries() && !compact_now;
-    return responses_payload(req, system_, tools_,
-                             configured_limit ? std::optional<int>(output_limit) : std::nullopt, messages_, count,
-                             info_.effort_updates);
-  }
-  Object head = messages_head(cfg_, request_effort(), output_limit, kept, info_.cache.long_value, warm);
-  head.emplace_back("system", system_);
-  head.emplace_back("tools", tools_);
-  if (fallbacks()) head.emplace_back("fallbacks", "default");
-  if (compact_now) head.emplace_back("compaction", Value(Object{{"type", "summarize"}}));
-  return with_messages(std::move(head), [&](std::string& s) { append_messages(s, count); });
+  const auto build = [&]() -> std::string {
+    const std::string kept = retention();
+    const int configured_limit = configured_output_limit(cfg_.provider, cfg_.model, cfg_.max_tokens);
+    const int output_limit = configured_limit ? configured_limit : cfg_.max_tokens;
+    if (cfg_.api == Api::OpenAICompletions)
+      return completions_payload(cfg_, request_effort(), output_limit, compact_now, system_, tools_, messages_, count);
+    if (cfg_.api == Api::OpenAIResponses) {
+      ResponsesRequest req = responses_request(cfg_, info_, request_effort(), session_, kept, compact_now);
+      req.summaries = wants_summaries() && !compact_now;
+      return responses_payload(req, system_, tools_,
+                               configured_limit ? std::optional<int>(output_limit) : std::nullopt, messages_, count,
+                               info_.effort_updates);
+    }
+    Object head = messages_head(cfg_, request_effort(), output_limit, kept, info_.cache.long_value, warm);
+    head.emplace_back("system", system_);
+    head.emplace_back("tools", tools_);
+    if (fallbacks()) head.emplace_back("fallbacks", "default");
+    if (compact_now) head.emplace_back("compaction", Value(Object{{"type", "summarize"}}));
+    return with_messages(std::move(head), [&](std::string& s) { append_messages(s, count); });
+  };
+  return without_private_keys(build());  // every model request is built here
 }
 
 bool Agent::headers(bool compact_now, const std::string& rejected_token, std::vector<std::string>& out, std::string& token,
