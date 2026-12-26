@@ -8,14 +8,10 @@
 
 namespace ax {
 
-namespace {
-constexpr long kListMs = 10000;
-}
-
 ModelList connected_models(const Config& base, const std::string& only) {
+  constexpr long kTimeoutMs = 10000;
   std::vector<const Provider*> ready = ready_providers();
-  if (!only.empty())
-    ready.erase(std::remove_if(ready.begin(), ready.end(), [&](const Provider* p) { return p->id != only; }), ready.end());
+  if (!only.empty()) std::erase_if(ready, [&](const Provider* p) { return p->id != only; });
   std::stable_partition(ready.begin(), ready.end(), [&](const Provider* p) { return p->id == base.provider; });
 
   struct Reply {
@@ -23,27 +19,29 @@ ModelList connected_models(const Config& base, const std::string& only) {
     std::string error;
   };
   std::vector<Reply> replies(ready.size());
-  std::vector<std::thread> threads;
-  for (size_t i = 0; i < ready.size(); ++i)
-    threads.emplace_back([&, i] {
-      Config cfg = base;
-      Reply& r = replies[i];
-      const bool ok = ready[i]->id == base.provider || set_provider(cfg, ready[i]->id, ready[i]->models[0].id, r.error);
-      if (ok) list_models(cfg, r.ids, r.error, kListMs);
-    });
-  for (std::thread& t : threads) t.join();
+  {
+    std::vector<std::jthread> threads;
+    for (size_t i = 0; i < ready.size(); ++i)
+      threads.emplace_back([&, i] {
+        Config cfg = base;
+        const Provider& p = *ready[i];
+        Reply& r = replies[i];
+        if (p.id == base.provider || set_provider(cfg, p.id, p.models[0].id, r.error))
+          list_models(cfg, r.ids, r.error, kTimeoutMs);
+      });
+  }
 
   ModelList out;
   for (size_t i = 0; i < ready.size(); ++i) {
     const Provider& p = *ready[i];
-    for (std::string id : replies[i].ids) {
-      std::string note;
+    const Reply& r = replies[i];
+    for (std::string id : r.ids) {
+      std::string note;  // follows the id after two spaces, in parentheses
       if (const size_t at = id.find("  ("); at != std::string::npos) note = id.substr(at + 2), id.resize(at);
-      out.models.push_back({p.id, id, note});
+      out.models.push_back({p.id, std::move(id), std::move(note)});
     }
-    if (!replies[i].ids.empty()) continue;
-    const std::string why = replies[i].error.empty() ? "it listed no models" : replies[i].error;
-    out.problems.push_back(p.label + ": " + why);
+    if (!r.ids.empty()) continue;
+    out.problems.push_back(p.label + ": " + (r.error.empty() ? "it listed no models" : r.error));
     for (const ProviderModel& m : p.models) out.models.push_back({p.id, m.id, "suggested; the list couldn't be loaded"});
   }
   return out;

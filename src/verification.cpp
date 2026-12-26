@@ -16,9 +16,9 @@ bool compiler_error(std::string_view s) {
   for (std::string_view mark : {": error:", ": fatal error:"}) {
     const auto i = s.find(mark);
     if (i == s.npos) continue;
-    const auto prefix = s.substr(0, i);
-    const auto colon = prefix.rfind(':');
-    if (colon != s.npos && colon != 0 && digits(prefix.substr(colon + 1))) return true;
+    const auto location = s.substr(0, i);  // file:line or file:line:column
+    const auto colon = location.rfind(':');
+    if (colon != s.npos && colon != 0 && digits(location.substr(colon + 1))) return true;
   }
   return false;
 }
@@ -83,9 +83,8 @@ std::string VerificationHistory::report(const std::string& command, int exit_cod
   if (output.findings_.empty() && output.tests_.empty() && old == previous_.end()) return "";
   std::string note = "[serane verification] Exit " + std::to_string(exit_code);
   if (!output.tests_.empty()) note += "; CTest: " + output.tests_;
-  if (!output.findings_.empty()) {
-    note += "; " + std::string(output.capped_ ? "at least " : "") + std::to_string(output.findings_.size()) + " distinct findings";
-  }
+  if (!output.findings_.empty())
+    note += std::string(output.capped_ ? "; at least " : "; ") + std::to_string(output.findings_.size()) + " distinct findings";
   if (old != previous_.end() && !output.capped_ && !old->second.capped) {
     size_t added = 0, absent = 0;
     for (const auto& s : output.findings_) added += !old->second.findings.contains(s);

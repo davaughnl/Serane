@@ -1,4 +1,4 @@
-// The text side of plugins: Markdown headers, commands' arguments, and what the model is told about skills.
+// Plugin text: front matter, command arguments and the skill catalog.
 #include <algorithm>
 #include <cctype>
 #include <sstream>
@@ -11,12 +11,26 @@ namespace ax {
 
 namespace {
 
-constexpr size_t kMaxDescription = 500;  // bytes of a skill's, in the catalog
+constexpr size_t kMaxDescription = 500;  // bytes per skill in the catalog
 constexpr size_t kMaxCatalog = 12000;
 
 std::string one_line(std::string s) {
   std::replace_if(s.begin(), s.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
   return s;
+}
+
+// The command `text` starts with, among those a server answers (`answered`) or those sent to the model.
+const PluginCommand* typed(const std::vector<Plugin>& plugins, const std::string& text, bool answered, std::string& arguments) {
+  if (text.empty() || text[0] != '/') return nullptr;
+  const size_t end = text.find_first_of(" \t\n");
+  const std::string name = text.substr(0, end);
+  for (const Plugin& p : plugins)
+    for (const PluginCommand& c : p.commands)
+      if (c.name == name && c.server.empty() != answered) {
+        arguments = end == text.npos ? "" : trimmed(text.substr(end));
+        return &c;
+      }
+  return nullptr;
 }
 
 }  // namespace
@@ -31,13 +45,15 @@ FrontMatter parse_front_matter(const std::string& text) {
   FrontMatter out;
   std::istringstream in(text);
   std::string line;
-  if (!std::getline(in, line) || trimmed(line) != "---") return out.body = text, out;
-  bool closed = false;
-  while (!closed && std::getline(in, line)) {
+  if (!std::getline(in, line) || trimmed(line) != "---") return {{}, text};
+  while (std::getline(in, line)) {
     if (trimmed(line) == "---") {
-      closed = true;
+      std::ostringstream rest;
+      rest << in.rdbuf();
+      out.body = rest.str();
+      return out;
     } else if (!line.empty() && std::isspace(static_cast<unsigned char>(line[0]))) {
-      // More of the value above, as for `description: >`.
+      // An indented line continues the value above, as after `description: >`.
       if (!out.fields.empty() && !trimmed(line).empty()) {
         std::string& value = out.fields.back().second;
         value += (value.empty() ? "" : " ") + trimmed(line);
@@ -49,11 +65,7 @@ FrontMatter parse_front_matter(const std::string& text) {
       out.fields.emplace_back(trimmed(line.substr(0, colon)), value);
     }
   }
-  if (!closed) return {{}, text};
-  std::ostringstream rest;
-  rest << in.rdbuf();
-  out.body = rest.str();
-  return out;
+  return {{}, text};  // never closed, so it wasn't a header
 }
 
 std::string fill_arguments(const std::string& body, const std::string& args) {
@@ -81,22 +93,6 @@ std::string fill_arguments(const std::string& body, const std::string& args) {
   out = trimmed(out);
   return used || args.empty() ? out : out + "\n\n" + args;
 }
-
-namespace {
-// The command that `text` starts with, if `server` says who does it: a server, or the model.
-const PluginCommand* typed(const std::vector<Plugin>& plugins, const std::string& text, bool server, std::string& arguments) {
-  if (text.empty() || text[0] != '/') return nullptr;
-  const size_t end = text.find_first_of(" \t\n");
-  const std::string name = text.substr(0, end);
-  for (const Plugin& p : plugins)
-    for (const PluginCommand& c : p.commands)
-      if (c.name == name && c.server.empty() != server) {
-        arguments = end == text.npos ? "" : trimmed(text.substr(end));
-        return &c;
-      }
-  return nullptr;
-}
-}  // namespace
 
 std::string PluginSet::expand(const std::string& text) const {
   std::string arguments;

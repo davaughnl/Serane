@@ -1,47 +1,21 @@
 // Keeping the conversation within the context window: compaction and folding old results.
-#include "agent.hpp"
-#include "image_context.hpp"
-#include "agent_internal.hpp"
-
-#include <cmath>
+#include <algorithm>
 #include <cstdlib>
 
-#include <fcntl.h>
-#include <sys/utsname.h>
-#include <unistd.h>
-
-#include <chrono>
-#include <cstdio>
-#include <cstring>
-#include <algorithm>
-#include <condition_variable>
-#include <ctime>
-#include <filesystem>
-#include <mutex>
-#include <random>
-#include <thread>
-
-#include "calls.hpp"
+#include "agent.hpp"
+#include "agent_internal.hpp"
 #include "fold.hpp"
-#include "mcp.hpp"
-#include "mcp_catalog.hpp"
-#include "responses.hpp"
-#include "completions.hpp"
-#include "provider.hpp"
-#include "task_group.hpp"
-#include "term_ui.hpp"
-#include "shell_policy.hpp"
+#include "image_context.hpp"
 #include "tags.hpp"
+#include "term_ui.hpp"
 
 namespace ax {
-
-using namespace agent_detail;
-
-namespace {
 
 using json::Array;
 using json::Object;
 using json::Value;
+
+namespace {
 
 constexpr int64_t kCompactRetryStep = 50000;  // how much more to wait for after it fails
 
@@ -53,6 +27,41 @@ int64_t estimate_tokens(const Value& v) {
   for (const Value& x : v.items()) n += estimate_tokens(x);
   for (const auto& [k, x] : v.members()) n += estimate_tokens(x);
   return n;
+}
+
+// The summary that replaces what it covers, exactly as the model returned it.
+Value summary_message(const StreamAccumulator& acc) {
+  return Value(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}});
+}
+
+// Splits a tool result into its own text and the instructions that came with it. serane's notes are dropped:
+// they are stale by now, but instructions must stay whole. `tags` are the openings and closings of the two.
+void split_result(const std::string& text, const std::string& note_open, const std::string& note_close,
+                  const std::string& ins_open, const std::string& ins_close, std::string& body, std::string& instructions) {
+  for (size_t pos = 0; pos < text.size();) {
+    const size_t note = text.find(note_open, pos), ins = text.find(ins_open, pos);
+    const size_t at = std::min(note, ins);
+    body.append(text, pos, at == std::string::npos ? std::string::npos : at - pos);
+    if (at == std::string::npos) break;
+    const std::string& close = at == note ? note_close : ins_close;
+    size_t end = text.find(close, at);
+    end = end == std::string::npos ? text.size() : end + close.size();
+    if (at == ins) instructions += "\n" + text.substr(at, end - at);
+    pos = end;
+  }
+}
+
+// What a tool result says, if it is all text.
+bool result_text(const Value& content, std::string& text) {
+  if (content.is_string()) {
+    text = content.as_str();
+    return true;
+  }
+  for (const Value& c : content.items()) {
+    if (c["type"].as_str() != "text") return false;
+    text += (text.empty() ? "" : "\n") + c["text"].as_str();
+  }
+  return content.size() > 0;
 }
 
 }  // namespace
@@ -70,7 +79,7 @@ bool Agent::compact() {
   if (!summarized(acc)) return false;
   // The summary replaces everything it covered and goes first, exactly as returned.
   context_tokens_ = 0;
-  change(0, messages_.size(), {Value(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}})});
+  change(0, messages_.size(), {summary_message(acc)});
   forget_context();
   compact_at_ = compact_threshold();
   return true;
@@ -114,15 +123,17 @@ void Agent::fold_old_results() {
       for (size_t j = 0; j < messages_[i]["content"].size(); ++j)
         if (messages_[i]["content"].at(j)["type"].as_str() == "tool_result") results.emplace_back(i, j);
   if (results.size() <= kKeepRecent) return;
+  auto open_tag = [this](const char* tag) { return std::string("<") + tag + " " + code_ + ">"; };
+  auto close_tag = [this](const char* tag) { return std::string("</") + tag + " " + code_ + ">"; };
+  const std::string note_open = open_tag(kNoteTag), note_close = close_tag(kNoteTag);
+  const std::string ins_open = open_tag(kInstructionsTag), ins_close = close_tag(kInstructionsTag);
+  const std::string repeat_note = note_open + "\n[serane] Not shown again: ";
   // A "Not shown again" note points back at an earlier read_file result, which must then stay.
-  const std::string repeat_note = std::string("<") + kNoteTag + " " + code_ + ">\n[serane] Not shown again: ";
   size_t last_repeat = 0;  // message index + 1
   for (const auto& [i, j] : results)
     if (messages_[i]["content"].at(j)["content"].as_str().rfind(repeat_note, 0) == 0) last_repeat = i + 1;
   results.resize(results.size() - kKeepRecent);
 
-  const std::string note_open = std::string("<") + kNoteTag + " " + code_ + ">", note_close = std::string("</") + kNoteTag + " " + code_ + ">";
-  const std::string ins_open = std::string("<") + kInstructionsTag + " " + code_ + ">", ins_close = std::string("</") + kInstructionsTag + " " + code_ + ">";
   struct Fold {
     size_t msg, block;
     std::string body, folded, read_path;  // read_path: a read_file's, to read again
@@ -134,34 +145,13 @@ void Agent::fold_old_results() {
   for (const auto& [i, j] : results) {
     const Value& block = messages_[i]["content"].at(j);
     if (block["tool_use_id"].as_str().empty()) continue;
-    const Value& content = block["content"];
     std::string text;
-    if (content.is_string()) {
-      text = content.as_str();
-    } else {
-      bool text_only = content.size() > 0;
-      for (const Value& c : content.items()) {
-        text_only = text_only && c["type"].as_str() == "text";
-        text += (text.empty() ? "" : "\n") + c["text"].as_str();
-      }
-      if (!text_only) continue;  // images and such stay as they are
-    }
-    if (text.size() < kMinBytes || text.rfind(kFoldedMark, 0) == 0) continue;
+    // Images and such stay as they are.
+    if (!result_text(block["content"], text) || text.size() < kMinBytes || text.starts_with(kFoldedMark)) continue;
     ++costs.candidates;
 
-    // Notes from serane are stale by now; instructions must stay whole.
     std::string body, instructions;
-    for (size_t pos = 0; pos < text.size();) {
-      const size_t note = text.find(note_open, pos), ins = text.find(ins_open, pos);
-      const size_t at = std::min(note, ins);
-      body.append(text, pos, at == std::string::npos ? std::string::npos : at - pos);
-      if (at == std::string::npos) break;
-      const std::string& close = at == note ? note_close : ins_close;
-      size_t end = text.find(close, at);
-      end = end == std::string::npos ? text.size() : end + close.size();
-      if (at == ins) instructions += "\n" + text.substr(at, end - at);
-      pos = end;
-    }
+    split_result(text, note_open, note_close, ins_open, ins_close, body, instructions);
     Fold f{i, j, body, "", ""};
     const auto it = calls.find(block["tool_use_id"].as_str());
     const std::string name = it == calls.end() ? "" : (*it->second)["name"].as_str();
@@ -206,8 +196,7 @@ void Agent::fold_old_results() {
       const size_t at = f.folded.find("{path}]");
       f.folded.replace(at, 7, path.empty() ? "gone; run it again if you need it]" : path + "]");
     }
-    auto [it, fresh] = changed.try_emplace(f.msg, messages_[f.msg]);
-    (void)fresh;
+    const auto it = changed.try_emplace(f.msg, messages_[f.msg]).first;
     Value& block = it->second.find("content")->items_mut()[f.block];
     block.set("content", f.folded);
   }
@@ -248,7 +237,7 @@ bool Agent::compact_earlier() {
     }
   }
   context_tokens_ = 0;
-  change(0, cut, {Value(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}})});
+  change(0, cut, {summary_message(acc)});
   forget_context();
   compact_at_ = compact_threshold();
 

@@ -36,7 +36,6 @@ void on_resize(int) {
   errno = saved;
 }
 
-
 bool window_size(int& rows, int& cols) {
   winsize ws{};
   if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0) return false;
@@ -56,38 +55,28 @@ std::string one_line(const std::string& s) {
   return out;
 }
 
-// The start or the end of `s` that fits in `width` columns. Wide characters take two, and
-// some others are counted as two to be safe.
+// The start or the end of `s` that fits in `width` columns, with an ellipsis for the rest. Wide characters
+// take two, and some others are counted as two to be safe.
 std::string fit(const std::string& s, int width, bool keep_end) {
-  std::vector<std::string> chars;
-  std::vector<int> widths;
-  int total = 0;
-  for (size_t i = 0; i < s.size();) {
-    size_t n = 1;
-    while (i + n < s.size() && (static_cast<unsigned char>(s[i + n]) & 0xC0) == 0x80) ++n;
-    chars.push_back(s.substr(i, n));
+  const auto next = [&](size_t i) {
+    for (++i; i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80;) ++i;
+    return i;
+  };
+  // U+1100 and up, except for the punctuation and symbols in U+2000-U+2E7F.
+  const auto wide = [&](size_t i) {
     const unsigned char lead = static_cast<unsigned char>(s[i]);
-    // U+1100 and up, except for the punctuation and symbols in U+2000-U+2E7F.
-    widths.push_back(lead >= 0xE3 || lead == 0xE1 ? 2 : 1);
-    total += widths.back();
-    i += n;
-  }
+    return lead >= 0xE3 || lead == 0xE1 ? 2 : 1;
+  };
+  int total = 0;
+  for (size_t i = 0; i < s.size(); i = next(i)) total += wide(i);
   if (total <= width) return s;
-  std::string out;
-  int used = 1;  // for the ellipsis
+  size_t i = 0;
   if (keep_end) {
-    size_t i = chars.size();
-    while (i > 0 && used + widths[i - 1] <= width) used += widths[--i];
-    out = "…";
-    for (; i < chars.size(); ++i) out += chars[i];
-  } else {
-    for (size_t i = 0; i < chars.size() && used + widths[i] <= width; ++i) {
-      out += chars[i];
-      used += widths[i];
-    }
-    out += "…";
+    for (; i < s.size() && total + 1 > width; i = next(i)) total -= wide(i);
+    return "…" + s.substr(i);
   }
-  return out;
+  for (int used = 1; i < s.size() && used + wide(i) <= width; i = next(i)) used += wide(i);
+  return s.substr(0, i) + "…";
 }
 
 // Removes the box, keeping the output's cursor where it is.
@@ -95,9 +84,14 @@ std::string remove_box(int rows) {
   return "\x1b" "7\x1b[r\x1b[" + std::to_string(rows - kBoxRows + 1) + ";1H\x1b[0m\x1b[J\x1b" "8\x1b[?2004l\x1b[?25h";
 }
 
-}  // namespace
+// A backslash before Enter continues the message on another line.
+bool continue_line(std::string& draft) {
+  if (draft.empty() || draft.back() != '\\') return false;
+  draft.back() = '\n';
+  return true;
+}
 
-// --- DraftEditor
+}  // namespace
 
 DraftEditor::Key DraftEditor::feed(char ch) {
   const unsigned char c = static_cast<unsigned char>(ch);
@@ -126,9 +120,8 @@ DraftEditor::Key DraftEditor::feed(char ch) {
   }
   if (pasting_) {
     if (c == '\r') ch = '\n';
-    if ((c >= 0x20 && c != 0x7f) || ch == '\n' || ch == '\t') {
-      if (draft.size() < kMaxDraft) draft.push_back(ch);
-    }
+    const bool text = (c >= 0x20 && c != 0x7f) || ch == '\n' || ch == '\t';
+    if (text && draft.size() < kMaxDraft) draft.push_back(ch);
     return Key::None;
   }
   switch (c) {
@@ -165,10 +158,6 @@ DraftEditor::Key DraftEditor::csi(char last) {
   return Key::None;
 }
 
-void DraftEditor::escape_timeout() { state_ = State::Text; }
-
-// --- Composer: the terminal
-
 bool Composer::enter_terminal(bool signals) {
   const char* name = std::getenv("TERM");
   int rows = 0, cols = 0;
@@ -180,7 +169,7 @@ bool Composer::enter_terminal(bool signals) {
     for (int fd : wake_) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
   }
   {
-    std::lock_guard<std::mutex> g(g_mu);
+    const std::lock_guard<std::mutex> g(g_mu);
     if (tcgetattr(STDIN_FILENO, &g_saved) != 0) return false;
     termios t = g_saved;
     t.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO | IEXTEN);
@@ -214,7 +203,7 @@ void Composer::leave_terminal() {
   g_resize_fd = -1;
   int rows = 0, cols = 0;
   window_size(rows, cols);
-  std::lock_guard<std::mutex> g(g_mu);
+  const std::lock_guard<std::mutex> g(g_mu);
   if (!g_changed) return;
   term_.control(remove_box(rows > kBoxRows ? rows : rows_));
   tcsetattr(STDIN_FILENO, TCSADRAIN, &g_saved);
@@ -222,7 +211,7 @@ void Composer::leave_terminal() {
 }
 
 void restore_terminal() {
-  std::lock_guard<std::mutex> g(g_mu);
+  const std::lock_guard<std::mutex> g(g_mu);
   if (!g_changed) return;
   int rows = 0, cols = 0;
   window_size(rows, cols);
@@ -273,7 +262,7 @@ void Composer::draw() {
 }
 
 void Composer::set_activity(const std::string& what) {
-  std::lock_guard<std::mutex> g(mu_);
+  const std::lock_guard<std::mutex> g(mu_);
   if (activity_ == what) return;
   const bool same_wake = activity_changed_;
   activity_ = what;
@@ -285,21 +274,19 @@ void Composer::set_activity(const std::string& what) {
 void Composer::suspend() {
   const bool signals = signals_;
   {
-    std::lock_guard<std::mutex> g(mu_);
+    const std::lock_guard<std::mutex> g(mu_);
     leave_terminal();
   }
   kill(0, SIGTSTP);  // what Ctrl-Z would have done; continues here after `fg`
-  std::lock_guard<std::mutex> g(mu_);
+  const std::lock_guard<std::mutex> g(mu_);
   enter_terminal(signals);
 }
 
-// --- Composer: input
-
-DraftEditor::Key Composer::read_key(int wake_fd) {
+DraftEditor::Key Composer::read_key() {
   using Key = DraftEditor::Key;
   for (;;) {
     {
-      std::lock_guard<std::mutex> g(mu_);
+      const std::lock_guard<std::mutex> g(mu_);
       size_t used = 0;
       Key key = Key::None;
       while (used < pending_.size() && key == Key::None) key = editor_.feed(pending_[used++]);
@@ -309,7 +296,7 @@ DraftEditor::Key Composer::read_key(int wake_fd) {
       activity_changed_ = false;
       draw();
     }
-    pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {wake_fd, POLLIN, 0}};
+    pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {wake_[0], POLLIN, 0}};
     const int n = poll(fds, 2, editor_.in_escape() ? kEscapeMs : -1);
     if (n < 0) {
       if (errno != EINTR) return Key::Eof;
@@ -317,14 +304,14 @@ DraftEditor::Key Composer::read_key(int wake_fd) {
       continue;
     }
     if (n == 0) {
-      std::lock_guard<std::mutex> g(mu_);
+      const std::lock_guard<std::mutex> g(mu_);
       editor_.escape_timeout();
       continue;
     }
     char buf[4096];
     if (fds[1].revents) {
       bool stop = false;
-      for (ssize_t r; (r = read(wake_fd, buf, sizeof buf)) > 0;)
+      for (ssize_t r; (r = read(wake_[0], buf, sizeof buf)) > 0;)
         for (ssize_t i = 0; i < r; ++i) stop = stop || buf[i] == 'q';
       if (stop) return Key::None;
       continue;
@@ -339,14 +326,14 @@ void Composer::run() {
   using Key = DraftEditor::Key;
   block_sigint();
   for (;;) {
-    const Key key = read_key(wake_[0]);
+    const Key key = read_key();
     if (key == Key::None || key == Key::Eof) return;
     if (key == Key::Suspend) {
       suspend();
       if (!open_) return;
       continue;
     }
-    std::lock_guard<std::mutex> g(mu_);
+    const std::lock_guard<std::mutex> g(mu_);
     if (key == Key::Enter) submit(false);
     else if (key == Key::SendNow) submit(true);
     else if (key == Key::TakeBack) take_back();
@@ -355,7 +342,7 @@ void Composer::run() {
 
 void Composer::open() {
   if (thread_.joinable()) return;
-  std::lock_guard<std::mutex> g(mu_);
+  const std::lock_guard<std::mutex> g(mu_);
   if (!enter_terminal(true)) return;
   try {
     thread_ = std::thread([this] { run(); });
@@ -371,16 +358,13 @@ void Composer::close() {
     char buf[64];
     while (read(wake_[0], buf, sizeof buf) > 0) {}  // if it had already ended by itself
   }
-  std::lock_guard<std::mutex> g(mu_);
+  const std::lock_guard<std::mutex> g(mu_);
   leave_terminal();
 }
 
 void Composer::submit(bool now) {
   std::string& draft = editor_.draft;
-  if (!now && !draft.empty() && draft.back() == '\\') {
-    draft.back() = '\n';
-    return;
-  }
+  if (!now && continue_line(draft)) return;
   if (!blank(draft)) queue_.push_back(std::move(draft));
   draft.clear();
   if (now && !queue_.empty() && !is_command_(queue_.front())) send_now = true;
@@ -396,7 +380,7 @@ void Composer::take_back() {
 }
 
 std::vector<std::string> Composer::take() {
-  std::lock_guard<std::mutex> g(mu_);
+  const std::lock_guard<std::mutex> g(mu_);
   send_now = false;
   std::vector<std::string> out;
   while (!queue_.empty() && !is_command_(queue_.front())) {
@@ -408,7 +392,7 @@ std::vector<std::string> Composer::take() {
 }
 
 bool Composer::next(std::string& out) {
-  std::lock_guard<std::mutex> g(mu_);
+  const std::lock_guard<std::mutex> g(mu_);
   send_now = false;
   out.clear();
   while (!queue_.empty()) {
@@ -422,38 +406,31 @@ bool Composer::next(std::string& out) {
 }
 
 void Composer::stopped() {
-  std::lock_guard<std::mutex> g(mu_);
+  const std::lock_guard<std::mutex> g(mu_);
   take_back();
 }
 
 bool Composer::finish_draft(std::string& out, ReadResult& result) {
   using Key = DraftEditor::Key;
   {
-    std::lock_guard<std::mutex> g(mu_);
-    if (blank(editor_.draft)) {
-      editor_.draft.clear();
-      return false;
-    }
-    if (!enter_terminal(false)) {
-      term_.styled(ansi::yellow, "not sent: " + editor_.draft + "\n");
+    const std::lock_guard<std::mutex> g(mu_);
+    const bool empty = blank(editor_.draft);
+    if (empty || !enter_terminal(false)) {
+      if (!empty) term_.styled(ansi::yellow, "not sent: " + editor_.draft + "\n");
       editor_.draft.clear();
       return false;
     }
   }
   for (;;) {
-    const Key key = read_key(wake_[0]);
+    const Key key = read_key();
     if (key == Key::None) continue;
     if (key == Key::Suspend) {
       suspend();
       if (open_) continue;
     }
-    std::lock_guard<std::mutex> g(mu_);
+    const std::lock_guard<std::mutex> g(mu_);
     std::string& draft = editor_.draft;
-    if (key == Key::Enter && !draft.empty() && draft.back() == '\\') {
-      draft.back() = '\n';
-      continue;
-    }
-    if (key == Key::TakeBack) continue;
+    if (key == Key::TakeBack || (key == Key::Enter && continue_line(draft))) continue;
     leave_terminal();
     result = key == Key::Enter || key == Key::SendNow ? ReadResult::Line
              : key == Key::Eof                        ? ReadResult::Eof

@@ -1,4 +1,4 @@
-// The models of every provider that is connected, for choosing one of them.
+// The models of all connected providers, to choose one from.
 #pragma once
 
 #include <string>
@@ -10,15 +10,15 @@ struct Config;
 
 struct ListedModel {
   std::string provider, id;
-  std::string note;  // such as that the provider couldn't be asked, or ""
+  std::string note;  // e.g. that the provider couldn't be asked, or ""
 };
 
 struct ModelList {
-  std::vector<ListedModel> models;    // by provider: the one in use first, then in the order of providers()
+  std::vector<ListedModel> models;    // by provider: the one in use first, then in providers() order
   std::vector<std::string> problems;  // providers that couldn't be asked; their built-in suggestions are listed
 };
 
-// Asks them all at once, so one that is slow or down doesn't hold up the others for long. `only`: just this provider.
+// Asks all providers at once, so a slow one doesn't hold up the rest. `only` limits it to that provider.
 ModelList connected_models(const Config& base, const std::string& only = "");
 
 }  // namespace ax

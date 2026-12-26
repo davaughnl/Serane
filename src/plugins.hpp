@@ -1,9 +1,6 @@
-// Plugins: folders that add to serane without being built into it. Each has a plugin.json, and may bring
-// skills (skills/<name>/SKILL.md), commands (commands/<name>.md, or "commands" in plugin.json), MCP servers ("mcpServers") and
-// hooks that those servers answer ("hooks", see hooks.hpp).
-// Code runs only in those servers' own processes, never in this one. See docs/plugins.md.
-//
-// To add a kind of contribution: a field in Plugin, and a loader in kLoaders (plugins.cpp).
+// Plugins are folders with a plugin.json that may bring skills, commands, MCP servers and hooks those servers answer.
+// Their code runs only in the servers' processes. See docs/plugins.md. A new kind of contribution needs a field in
+// Plugin and a loader in kLoaders (plugins.cpp).
 #pragma once
 
 #include <functional>
@@ -16,13 +13,13 @@
 
 namespace ax {
 
-// Instructions for one kind of task. The model is told its name and description, and reads the file when it needs it.
+// The model sees a skill's name and description, and reads the file when a task needs it.
 struct Skill {
   std::string name, description;
   std::string path;  // of its SKILL.md, links resolved
 };
 
-// Something the user types: it sends a prompt (`body`), or one of the plugin's servers answers it, without the model.
+// A slash command: sends `body` as a prompt, or a plugin server answers it without the model.
 struct PluginCommand {
   std::string name;  // with the slash
   std::string about, body;
@@ -39,7 +36,7 @@ struct Plugin {
   std::vector<Hook> hooks;  // answered by one of the servers
 };
 
-// The plugins a session uses. It doesn't change once loaded, so agents on other threads can share it.
+// Immutable once loaded, so agents on other threads can share it.
 class PluginSet {
  public:
   explicit PluginSet(std::vector<Plugin> plugins) : plugins_(std::move(plugins)) {}

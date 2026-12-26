@@ -1,8 +1,5 @@
-// What serane tells the terminal it runs in, beyond what it draws: what it is doing, and how to start it again.
-// A terminal shows that where it likes (tabs, a list of sessions). Nothing else here depends on which one it is:
-// the rest of serane uses SessionStatus, which uses a TerminalHost.
-//
-// Rex takes both as escape sequences: the Program Status Protocol (OSC 7501) and the Program Resume Protocol
+// Tells the terminal what serane is doing and how to start it again, for its tabs or session list. The rest of
+// serane goes through SessionStatus. Rex takes both as escape sequences: the Program Status Protocol (OSC 7501) and the Program Resume Protocol
 // (OSC 7577), https://www.superlogical.com/rex/docs/build/program-status and .../program-resume.
 #pragma once
 
@@ -46,8 +43,8 @@ class TerminalHost {
 using EnvLookup = std::function<const char*(const char*)>;
 using TerminalWriter = std::function<void(const std::string&)>;
 
-// The terminal's secret for OSC 7577, taken out of the environment so that no command serane runs can use it to
-// have the terminal run something later. Call before any thread or process starts.
+// Takes the OSC 7577 secret out of the environment so no command serane runs can use it to have the terminal
+// run something later. Call before any thread or process starts.
 std::string take_resume_token();
 
 // The host for this terminal; one that does nothing if it isn't known to take any of this. `token` is what

@@ -1,9 +1,8 @@
-// A private copy of the project for an agent whose own tools serane can't limit (see agent_task.hpp).
-// It works in the copy, and only changes to the files its task was given are taken back.
+// A private copy of the project for an agent whose own tools serane can't limit (see agent_task.hpp). It works
+// there, and only changes to the files its task names are taken back.
 //
-// The copy is a git clone that shares the project's objects, has no remote, and holds the files as they are
-// now, uncommitted changes included. Ignored files, such as .env and node_modules, aren't copied. This keeps
-// changes apart; it isn't a sandbox: a program that names a path outside the copy can still reach it.
+// The copy is a git clone sharing the project's objects, without a remote, holding the files as they are now,
+// uncommitted changes included, ignored files excluded. It keeps changes apart but is no sandbox: a program naming a path outside the copy still reaches it.
 #pragma once
 
 #include <atomic>
@@ -22,9 +21,9 @@ class ProjectCopy {
   ProjectCopy(const ProjectCopy&) = delete;
   ProjectCopy& operator=(const ProjectCopy&) = delete;
 
-  // Copies the git repository that `cwd` is in.
+  // Copies the git repository `cwd` is in.
   bool create(const std::string& cwd, const std::atomic<bool>& cancel, std::string& error);
-  const std::string& cwd() const { return cwd_; }  // the folder in the copy that stands for the project's cwd
+  const std::string& cwd() const { return cwd_; }  // the copy's counterpart of the project's cwd
   const std::string& root() const { return copy_; }
 
   struct Change {
@@ -33,8 +32,8 @@ class ProjectCopy {
     bool deleted = false, executable = false;
     std::string problem;         // why it can't be taken back, or ""
   };
-  // What changed in the copy: in `files` (canonical absolute project paths; a folder covers what is in it), and the
-  // paths of what changed elsewhere, relative to the repository.
+  // Splits what changed in the copy: inside `files` (canonical absolute project paths, folders covering their
+  // contents) into `in`, and elsewhere into `outside`, relative to the repository.
   bool changes(const std::vector<std::string>& files, std::vector<Change>& in, std::vector<std::string>& outside,
                std::string& error) const;
   // Makes one change in the project, unless the file there has changed since it was copied.
@@ -46,6 +45,7 @@ class ProjectCopy {
     uintmax_t size = 0;  // and as it was right after copying, to see cheaply what changed
     std::filesystem::file_time_type time;
   };
+  // Whether `now` holds what was copied for `rel`; for a file that wasn't there, that it still isn't.
   bool same_as_copied(const std::string& rel, const std::filesystem::path& now) const;
 
   std::string root_, copy_, cwd_, temp_;

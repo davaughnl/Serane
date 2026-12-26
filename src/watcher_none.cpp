@@ -1,4 +1,4 @@
-// Platforms without a watcher backend yet (Linux: inotify is planned): full snapshots, as before.
+// No watcher backend here (inotify is planned for Linux), so every snapshot is a full one.
 #include "watcher.hpp"
 
 namespace ax {

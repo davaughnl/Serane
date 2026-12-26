@@ -22,17 +22,16 @@ using json::Value;
 namespace {
 
 constexpr size_t kMaxFiles = 20000;
-constexpr uintmax_t kMaxBytes = 64u << 20;  // hashed at every start, for a project's plugin
+constexpr uintmax_t kMaxBytes = 64u << 20;  // a project's plugin is hashed at every start
 
-
-// A regular file in the plugin, links resolved, or "" if there is none. A link must not lead to the user's other files.
+// A plugin file's resolved path, or "". A link may not lead out to the user's other files.
 std::string own_file(const fs::path& path, const Plugin& p) {
   std::error_code ec;
   const fs::path real = fs::canonical(path, ec);
   return !ec && fs::is_regular_file(real, ec) && path_inside(real, p.dir) ? real.string() : "";
 }
 
-// What is in dir/<sub>, in order. A folder can't be read is the same as one that isn't there.
+// Sorted entries; none for a folder that can't be read.
 std::vector<fs::path> listing(const fs::path& dir) {
   std::vector<fs::path> out;
   std::error_code ec;
@@ -44,8 +43,6 @@ std::vector<fs::path> listing(const fs::path& dir) {
 bool word_name(const std::string& s) {
   return !s.empty() && s.size() <= 64 && s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == s.npos;
 }
-
-// ---- what a plugin can bring
 
 struct Source {
   const Value& manifest;
@@ -64,7 +61,7 @@ void load_servers(const Source& from, Plugin& p) {
     if (s.name != p.name) s.name = p.name + "-" + s.name;
     s.plugin = true;
     if (s.type != "stdio") continue;
-    // It starts in the plugin's folder, so its files can be named from there.
+    // Its files can be named relative to the plugin's folder.
     s.cwd = (fs::path(p.dir) / s.cwd).lexically_normal().string();
     if (s.command.find('/') != s.command.npos && s.command[0] != '/' && s.command[0] != '~')
       s.command = (fs::path(p.dir) / s.command).lexically_normal().string();
@@ -131,9 +128,7 @@ void load_hooks(const Source& from, Plugin& p) {  // after its servers
 
 constexpr void (*kLoaders[])(const Source&, Plugin&) = {load_servers, load_skills, load_commands, load_answered_commands, load_hooks};
 
-// ---- the user's approvals of project plugins
-
-// One line for each approval: a digest of where the plugin is and what was in it. Any change needs another.
+// An approval is a digest of the plugin's location and contents, one per line.
 std::string approval_line(const Plugin& p, const std::string& digest) { return hex_encode(sha256(p.dir + '\0' + digest)); }
 std::string approvals_file() { return expand_home("~/.serane/trusted-plugins"); }
 

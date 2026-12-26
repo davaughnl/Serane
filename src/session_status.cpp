@@ -1,5 +1,7 @@
 #include "session_status.hpp"
 
+#include <utility>
+
 #include "tools.hpp"
 
 namespace ax {
@@ -8,6 +10,8 @@ using State = ProgramStatus::State;
 
 namespace {
 constexpr const char* kTasks = "team";  // the record above those of child agents
+
+std::string task_record(const std::string& id) { return std::string(kTasks) + "/" + id; }
 
 std::string describe(const std::string& name, const json::Value& input) {
   const std::string what = tool_summary(name, input);
@@ -27,15 +31,14 @@ void SessionStatus::report(ProgramStatus status) {
   last_ = std::move(status);
 }
 
-void SessionStatus::waiting() {
-  report({State::Idle});
+void SessionStatus::report_and_save(ProgramStatus status) {
+  report(std::move(status));
   saved();
 }
 
-void SessionStatus::turn_started() {
-  report({State::Working});
-  saved();
-}
+void SessionStatus::waiting() { report_and_save({State::Idle}); }
+
+void SessionStatus::turn_started() { report_and_save({State::Working}); }
 
 void SessionStatus::turn_ended(const std::string& stop, const std::string& reply) {
   if (std::exchange(tasks_, false)) host_->clear_status(kTasks);
@@ -43,26 +46,24 @@ void SessionStatus::turn_ended(const std::string& stop, const std::string& reply
   if (stop == "end_turn") s.state = State::Done, s.message = without_heading(reply);
   else if (stop == "cancelled" || stop == "denied") s.state = State::Idle;  // the user's own doing
   else s.state = State::Error, s.message = stop == "error" ? "Stopped by an error" : "Stopped: " + stop;
-  report(std::move(s));
-  saved();
+  report_and_save(std::move(s));
 }
 
 void SessionStatus::tool_started(const std::string& name, const json::Value& input) {
   ProgramStatus s{State::Working};
   s.message = describe(name, input);
-  report(std::move(s));
-  saved();
+  report_and_save(std::move(s));
 }
 
 void SessionStatus::task_started(const std::string& id, const std::string& title) {
   tasks_ = true;
   ProgramStatus s{State::Working};
-  s.id = std::string(kTasks) + "/" + id;
+  s.id = task_record(id);
   s.title = title.empty() ? id : title;
   host_->status(s);
 }
 
-void SessionStatus::task_ended(const std::string& id) { host_->clear_status(std::string(kTasks) + "/" + id); }
+void SessionStatus::task_ended(const std::string& id) { host_->clear_status(task_record(id)); }
 
 void SessionStatus::saved() {
   if (!resume_) return;
@@ -90,8 +91,7 @@ SessionStatus::Asking::Asking(SessionStatus* status, ProgramStatus::Kind kind, c
   if (status_->last_ && status_->last_->state == State::Working) before_ = *status_->last_;
   ProgramStatus s{State::Blocked, kind};
   s.message = question;
-  status_->report(std::move(s));
-  status_->saved();
+  status_->report_and_save(std::move(s));
 }
 
 SessionStatus::Asking::~Asking() {

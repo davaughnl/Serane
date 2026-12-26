@@ -39,19 +39,20 @@ std::string find_root(const std::string& cwd) {
 
 // Adds one file. Returns false if there is nothing at `path`.
 bool add_file(const std::string& path, const std::string& scope, Instructions::Loaded& out) {
+  const auto skip = [&](const char* why) {
+    out.warnings.push_back("skipped " + path + ": " + why);
+    return true;
+  };
   // O_NONBLOCK: opening a named pipe must not hang.
   const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
   if (fd < 0) {
-    if (errno == ENOENT || errno == ENOTDIR) return false;
-    out.warnings.push_back("skipped " + path + ": it can't be read");
-    return true;
+    return errno != ENOENT && errno != ENOTDIR && skip("it can't be read");
   }
   struct stat st {};
   std::string text;
   if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
     close(fd);
-    out.warnings.push_back("skipped " + path + ": not a regular file");
-    return true;
+    return skip("not a regular file");
   }
   char buf[8192];
   ssize_t n = 0;
@@ -60,16 +61,12 @@ bool add_file(const std::string& path, const std::string& scope, Instructions::L
     else if (errno != EINTR) break;
   }
   close(fd);
-  if (n < 0 || text.find('\0') != std::string::npos) {
-    out.warnings.push_back("skipped " + path + (n < 0 ? ": it can't be read" : ": not a text file"));
-    return true;
-  }
+  if (n < 0 || text.find('\0') != std::string::npos) return skip(n < 0 ? "it can't be read" : "not a text file");
   if (text.find_first_not_of(" \t\r\n") == std::string::npos) return true;
 
   if (out.text.size() >= kMaxLoad) {
-    out.warnings.push_back("skipped " + path + ": there are too many instructions to include");
     out.text += "\n\n[serane] Not included (too long): " + path + ". Read it before working in " + scope + ".";
-    return true;
+    return skip("there are too many instructions to include");
   }
   const size_t limit = std::min(kMaxFile, kMaxLoad - out.text.size());
   if (text.size() > limit) {

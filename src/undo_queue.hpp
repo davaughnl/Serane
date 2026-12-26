@@ -1,5 +1,5 @@
-// Saves a project's files for undo on a thread of its own, so the model doesn't wait for it. One save at a time:
-// nothing else may use the Undo until wait() has returned.
+// Snapshots a project for undo on its own thread, so the model doesn't wait. One save runs at a time, and nothing
+// else may touch the Undo until wait() has returned.
 #pragma once
 
 #include <future>
@@ -14,7 +14,7 @@ namespace ax {
 struct SaveResult {
   bool ok = false;
   std::string error;
-  std::set<std::string> changed;  // files that differ from the save before
+  std::set<std::string> changed;  // files that differ from the previous save
 };
 
 class UndoQueue {
@@ -24,8 +24,8 @@ class UndoQueue {
   UndoQueue(const UndoQueue&) = delete;
   UndoQueue& operator=(const UndoQueue&) = delete;
 
-  void start(Undo::Mark mark);       // after wait()
-  std::optional<SaveResult> wait();  // for the save started last; nothing if its result has been given already
+  void start(Undo::Mark mark);       // only after wait()
+  std::optional<SaveResult> wait();  // the last save's result, given once
 
  private:
   Undo& undo_;

@@ -2,15 +2,15 @@
 // steps (write files, then build, then test) cost one model round trip instead of one each. Each step goes
 // through run_call like a call the model made itself: refusals, approval, undo, feedback and the user's view.
 
+#include <set>
+
 #include "agent.hpp"
 #include "agent_internal.hpp"
 #include "hooks.hpp"
-#include "script.hpp"
 #include "read_batch.hpp"
+#include "script.hpp"
 #include "tags.hpp"
 #include "task_group.hpp"
-
-#include <algorithm>
 
 namespace ax {
 
@@ -107,34 +107,26 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   if (code.empty()) return {"\"code\" must be a script", true, Value()};
 
   ScriptHost host;
+  std::set<std::string> offered;
+  auto add_tool = [&](const Value& t) {
+    const std::string& name = t["name"].as_str();
+    offered.insert(name);
+    host.tools.push_back({name, t["description"].as_str().substr(0, 200), primary_parameter(name)});
+  };
+  auto permitted = [this](const std::string& name) { return !cfg_.policy || cfg_.policy->tools.count(name) > 0; };
   for (const Value& t : tools_.items()) {
     const std::string& name = t["name"].as_str();
-    if (name == "exec" || name == "task" || name == "tools") continue;  // no scripts inside scripts
-    host.tools.push_back({name, t["description"].as_str().substr(0, 200), primary_parameter(name)});
+    if (name != "exec" && name != "task" && name != "tools") add_tool(t);  // no scripts inside scripts
   }
-  // Core tools missing from tools_ (exec-primary mode) are host calls too, policy permitting.
-  {
-    std::vector<std::string> have;
-    for (const auto& t : host.tools) have.push_back(t.name);
-    const Value core = tool_definitions();
-    for (const Value& t : core.items()) {
-      const std::string& name = t["name"].as_str();
-      if (std::find(have.begin(), have.end(), name) != have.end()) continue;
-      if (cfg_.policy && !cfg_.policy->tools.count(name)) continue;
-      host.tools.push_back({name, t["description"].as_str().substr(0, 200), primary_parameter(name)});
-    }
-  }
-  // On-demand tools aren't in tools_ (that keeps the prefix small), but scripts can call them.
-  const Value lazy = lazy_tool_definitions();
-  for (const Value& t : lazy.items()) {
-    const std::string& name = t["name"].as_str();
-    if (cfg_.policy && !cfg_.policy->tools.count(name)) continue;
-    host.tools.push_back({name, t["description"].as_str().substr(0, 200), primary_parameter(name)});
-  }
-  if (cfg_.web && (!cfg_.policy || cfg_.policy->tools.count("web_search")))
-    for (const Value& t : web_tool_definitions())
-      host.tools.push_back({t["name"].as_str(), t["description"].as_str().substr(0, 200),
-                            primary_parameter(t["name"].as_str())});
+  // Core tools missing from tools_ (exec-primary mode) are host calls too, policy permitting. So are
+  // on-demand tools, which tools_ leaves out to keep the prefix small.
+  const Value core = tool_definitions(), lazy = lazy_tool_definitions();
+  for (const Value& t : core.items())
+    if (const std::string& name = t["name"].as_str(); !offered.count(name) && permitted(name)) add_tool(t);
+  for (const Value& t : lazy.items())
+    if (permitted(t["name"].as_str())) add_tool(t);
+  if (cfg_.web && permitted("web_search"))
+    for (const Value& t : web_tool_definitions()) add_tool(t);
   host.aliases = {{"exec_command", "bash"}};  // the name some models know from other harnesses
   host.store = &script_store_;
   host.cancelled = [this] { return cancel_->load(); };

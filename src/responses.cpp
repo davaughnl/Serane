@@ -48,15 +48,7 @@ Value custom_tool(const Value& t, const Value& parameter) {
                       {"format", Value(Object{{"type", "text"}})}});
 }
 
-}  // namespace
-
-std::string_view freeform_parameter(std::string_view tool) {
-  if (tool == "apply_patch") return "patch";
-  if (tool == "exec") return "code";
-  return "";
-}
-
-static Array tool_defs(const ResponsesRequest& req, const Value& tools) {
+Array tool_defs(const ResponsesRequest& req, const Value& tools) {
   Array defs;
   for (const Value& t : tools.items()) {
     const std::string_view free = req.custom_tools ? freeform_parameter(t["name"].as_str()) : "";
@@ -66,17 +58,24 @@ static Array tool_defs(const ResponsesRequest& req, const Value& tools) {
   return defs;
 }
 
+}  // namespace
+
+std::string_view freeform_parameter(std::string_view tool) {
+  if (tool == "apply_patch") return "patch";
+  if (tool == "exec") return "code";
+  return "";
+}
+
 Value responses_body(const ResponsesRequest& req, const std::string& instructions, const Value& tools) {
   Object body{{"model", req.model},
               {"stream", true},
               {"store", false},
               {"include", Value(Array{Value("reasoning.encrypted_content")})}};
   if (!instructions_in_input(req.model)) body.emplace_back("instructions", instructions);
-  const bool any_tools = !tools.items().empty();
   if (!req.lite) body.emplace_back("tools", Value(tool_defs(req, tools)));
   if (req.summarize) body.emplace_back("tool_choice", "none");
   const bool extra_sets = std::any_of(req.extra.begin(), req.extra.end(), [](const auto& kv) { return kv.first == "parallel_tool_calls"; });
-  if (any_tools && !req.summarize && !extra_sets) {
+  if (!tools.items().empty() && !req.summarize && !extra_sets) {
     // Independent calls in one response save a round trip each; ChatGPT's backend wants it asked for. Lite
     // requests take one call per response, as Codex asks for them.
     body.emplace_back("parallel_tool_calls", !req.lite);

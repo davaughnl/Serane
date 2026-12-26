@@ -2,7 +2,6 @@
 #pragma once
 
 #include <functional>
-
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -35,19 +34,16 @@ struct IdleWait {
   std::function<long()> timeout;  // milliseconds until something is due, or -1
   std::function<bool()> ready;    // whether to stop waiting: read_prompt then returns Woken
 };
-// Reads one line from stdin; a SIGINT returns Interrupted (and clears g_cancel).
+// Reads a line of stdin. SIGINT returns Interrupted and clears g_cancel.
 // With `wait`, a line not started yet can be cut short: returns Woken when wait->ready() says so.
 ReadResult read_line(std::string& out, const IdleWait* wait = nullptr);
-// Reads a prompt: trailing-backslash continuation, and on a terminal, lines that
-// arrive together (a multi-line paste) stay one prompt.
+// A prompt may continue after a trailing backslash, or span lines pasted together.
 ReadResult read_prompt(std::string& out, class Term& term, const IdleWait* wait = nullptr);
-// Approval prompts read only what the user types after the question: drop any
-// typed-ahead or pasted input first.
+// Drops typed-ahead or pasted input, so only what follows a question can answer it.
 void discard_pending_input();
-// Approvals need a person at a terminal.
 bool can_ask_user();
 
-// Thread-safe printer that tracks whether the cursor is at a line start.
+// Thread-safe printer that knows whether the cursor is at a line start.
 class Term {
  public:
   explicit Term(bool color) : color_(color) {}
@@ -107,7 +103,6 @@ class TerminalFrontend : public Frontend {
 
  private:
   void end_thinking();
-  void end_reply();
   void notify(const std::string& what);  // if the user has had time to look elsewhere
   TermMarkdown markdown_;
   std::chrono::steady_clock::time_point asked_ = std::chrono::steady_clock::now();  // when the user last did something

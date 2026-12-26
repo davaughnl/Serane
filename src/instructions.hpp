@@ -1,8 +1,6 @@
-// Project instructions: AGENTS.md files (or CLAUDE.md, in a folder without one).
-// The user's file and those from the repository root down to cwd go with a
-// message at the start of a conversation and again after compaction, which
-// drops that message. Deeper ones go with the first file tool result from their
-// folder. They are only ever added to new messages, so earlier history never changes.
+// Project instructions from AGENTS.md, or CLAUDE.md in a folder without one. The user's file and those from
+// the repository root down to cwd go with the first message, and again after compaction drops it. Deeper
+// ones go with the first file tool result from their folder. Earlier history is never changed.
 #pragma once
 
 #include <set>

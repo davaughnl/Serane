@@ -1,4 +1,4 @@
-// Programs, and their options, that only read: what runs without asking in every mode.
+// The programs and options known only to read, which run without asking in every mode.
 #pragma once
 
 #include <string>
@@ -6,9 +6,9 @@
 
 namespace ax {
 
-// Whether one command's words (no pipes or chaining; see shell_policy.cpp) only read: a known program with only
-// options known to be safe, read-only git subcommands, sed scripts that only print, and cd (whose target the caller
-// checks). An option that isn't listed asks, so one we don't know about can never run a program or write a file.
+// Takes the words of a single command (shell_policy.cpp splits pipes and chains). True only for a listed program,
+// read-only git subcommand, print-only sed script or cd (the caller checks its target). Anything unlisted asks,
+// so an unknown option can never run a program or write a file.
 bool read_only_segment(const std::vector<std::string>& words);
 
 }  // namespace ax

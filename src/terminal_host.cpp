@@ -11,6 +11,7 @@
 #include "digest.hpp"
 #include "media.hpp"  // base64
 #include "tools.hpp"  // visible, clip_text
+#include "util.hpp"
 
 namespace ax {
 
@@ -44,36 +45,12 @@ bool has_control(std::string_view s) {
   return false;
 }
 
-const char* name(ProgramStatus::State s) {
-  switch (s) {
-    case ProgramStatus::State::Idle: return "idle";
-    case ProgramStatus::State::Working: return "working";
-    case ProgramStatus::State::Done: return "done";
-    case ProgramStatus::State::Blocked: return "blocked";
-    case ProgramStatus::State::Error: return "error";
-  }
-  return "idle";
-}
-
-const char* name(ProgramStatus::Kind k) {
-  switch (k) {
-    case ProgramStatus::Kind::None: return "";
-    case ProgramStatus::Kind::Permission: return "permission";
-    case ProgramStatus::Kind::Question: return "question";
-    case ProgramStatus::Kind::Auth: return "auth";
-  }
-  return "";
-}
+constexpr const char* kStates[] = {"idle", "working", "done", "blocked", "error"};  // as ProgramStatus::State
+constexpr const char* kKinds[] = {"", "permission", "question", "auth"};           // as ProgramStatus::Kind
 
 // OSC 7577 with the hash that shows it comes from a program this terminal started.
 std::string sealed(const std::string& body, const std::string& token) {
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string hex;
-  for (const char c : sha256(body + ":" + token)) {
-    hex += kHex[static_cast<unsigned char>(c) >> 4];
-    hex += kHex[static_cast<unsigned char>(c) & 15];
-  }
-  return "\x1b]7577;" + body + ":mac=" + hex + "\x1b\\";
+  return "\x1b]7577;" + body + ":mac=" + hex_encode(sha256(body + ":" + token)) + "\x1b\\";
 }
 
 std::string owner(long pid, int64_t time) { return "pid=" + std::to_string(pid) + ":time=" + std::to_string(time); }
@@ -141,9 +118,9 @@ std::string program_to_resume(const std::string& argv0, const std::string& cwd) 
 }
 
 std::string status_sequence(const ProgramStatus& s) {
-  std::string out = "\x1b]7501;state=" + std::string(name(s.state));
+  std::string out = "\x1b]7501;state=" + std::string(kStates[static_cast<int>(s.state)]);
   if (!s.id.empty()) out += ":id=" + s.id;
-  if (s.state == ProgramStatus::State::Blocked && s.kind != ProgramStatus::Kind::None) out += ":kind=" + std::string(name(s.kind));
+  if (s.state == ProgramStatus::State::Blocked && s.kind != ProgramStatus::Kind::None) out += ":kind=" + std::string(kKinds[static_cast<int>(s.kind)]);
   out += ":app=" + std::string(kApp);
   if (const std::string title = one_line(s.title, kMaxTitle); !title.empty()) out += ":title=" + base64(title);
   if (const std::string message = one_line(s.message, kMaxMessage); !message.empty()) out += ":msg=" + base64(message);

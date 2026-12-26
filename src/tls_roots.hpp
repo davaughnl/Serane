@@ -4,10 +4,10 @@
 
 namespace ax {
 
-// Tells a curl handle where the trusted root certificates are. A system libcurl already knows its
-// distribution's bundle, so this does nothing there. The static build (SERANE_STATIC) has no compiled-in
-// path: it uses $SSL_CERT_FILE, $SSL_CERT_DIR, or the first bundle found at the usual Linux locations, and
-// the Mozilla bundle it was built with when there is none (a bare container). Call it after curl_easy_reset.
+// Points a curl handle at the trusted root certificates; call it after curl_easy_reset. Only the static
+// build (SERANE_STATIC) needs this, as a system libcurl knows its distribution's bundle. It uses
+// $SSL_CERT_FILE, $SSL_CERT_DIR or the first bundle in the usual Linux places, else (a bare container)
+// the Mozilla bundle built into it.
 void apply_tls_roots(CURL* curl);
 
 }  // namespace ax

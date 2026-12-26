@@ -4,34 +4,15 @@
 #include "mentions.hpp"
 #include "read_batch.hpp"
 
-#include <cmath>
 
-#include <fcntl.h>
-#include <sys/utsname.h>
 #include <unistd.h>
 
-#include <chrono>
-#include <cstdio>
 #include <cstring>
-#include <algorithm>
-#include <condition_variable>
-#include <ctime>
-#include <filesystem>
-#include <mutex>
-#include <random>
-#include <thread>
 
-#include "calls.hpp"
-#include "fold.hpp"
-#include "hooks.hpp"
 #include "mcp.hpp"
-#include "mcp_catalog.hpp"
-#include "responses.hpp"
-#include "completions.hpp"
 #include "plugins.hpp"
 #include "provider.hpp"
 #include "task_group.hpp"
-#include "term_ui.hpp"
 #include "shell_policy.hpp"
 #include "tags.hpp"
 

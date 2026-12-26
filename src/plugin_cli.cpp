@@ -56,7 +56,7 @@ void describe(Term& term, const Plugin& p) {
   for (const Skill& s : p.skills) term.out("  skill " + visible(s.name) + ": " + visible(clip_text(s.description, 200)) + "\n");
 }
 
-// A folder that is deleted unless what is in it was moved away.
+// Removed on scope exit unless `path` was cleared.
 struct Staging {
   std::string path;
   ~Staging() {
@@ -72,7 +72,7 @@ bool fetch(const std::string& source, const std::string& to, Term& term, std::st
   if (hash != source.npos) argv.push_back("--branch=" + source.substr(hash + 1));
   argv.insert(argv.end(), {"--", url, to});
   term.styled(ansi::dim, "fetching " + visible(url) + "\n");
-  // Only transports that fetch: git also has one that runs a command.
+  // Fetching transports only: git also has one that runs a command.
   const ProcResult r = run_process(argv, "/", kCloneMs, &g_cancel, {{"GIT_ALLOW_PROTOCOL", "https:ssh:file"}, {"GIT_TERMINAL_PROMPT", "0"}});
   if (r.spawn_error.empty() && r.code == 0) return true;
   error = "git couldn't fetch it" + (r.timed_out ? " in time" : r.spawn_error.empty() ? ": " + r.output : ": " + r.spawn_error);
@@ -142,8 +142,8 @@ int remove(const std::string& name, Term& term) {
 }  // namespace
 
 void print_plugins(Term& term, const PluginSet* plugins) {
-  if (!plugins) term.out("no plugins (serane plugin add <folder or git URL> installs one)\n");
-  else for (const Plugin& p : plugins->plugins()) describe(term, p);
+  if (!plugins) return term.out("no plugins (serane plugin add <folder or git URL> installs one)\n");
+  for (const Plugin& p : plugins->plugins()) describe(term, p);
 }
 
 std::shared_ptr<const PluginSet> load_session_plugins(const std::string& cwd, Term& term, bool may_ask) {

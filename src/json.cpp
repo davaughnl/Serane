@@ -5,211 +5,50 @@
 #include <cstdlib>
 
 namespace ax::json {
-
 namespace {
+
 const Value kNull;
-const std::string kEmptyStr;
-const Array kEmptyArr;
-const Object kEmptyObj;
-}  // namespace
+const std::string kNoString;
+const Array kNoItems;
+const Object kNoMembers;
 
-const std::string& Value::as_str() const { return is_string() ? s_ : kEmptyStr; }
-
-std::string& Value::str_mut() {
-  if (!is_string()) {
-    *this = Value(std::string());
-  }
-  return s_;
+bool continuation_in(char c, unsigned lo, unsigned hi) {
+  const unsigned u = static_cast<unsigned char>(c);
+  return u >= lo && u <= hi;
 }
 
-const Array& Value::items() const { return is_array() ? arr_ : kEmptyArr; }
-
-Array& Value::items_mut() {
-  if (!is_array()) *this = Value(Array{});
-  return arr_;
+// The length of the UTF-8 sequence of two to four bytes at the start of `s`, or 0 if there is no valid one
+// (overlong forms and surrogates aren't).
+size_t utf8_length(std::string_view s) {
+  const unsigned char first = static_cast<unsigned char>(s[0]);
+  const size_t length = first < 0xC2 || first > 0xF4 ? 0 : first < 0xE0 ? 2 : first < 0xF0 ? 3 : 4;
+  if (!length || length > s.size()) return 0;
+  // Some lead bytes narrow the range of the second one.
+  const unsigned lo = first == 0xE0 ? 0xA0 : first == 0xF0 ? 0x90 : 0x80;
+  const unsigned hi = first == 0xED ? 0x9F : first == 0xF4 ? 0x8F : 0xBF;
+  if (!continuation_in(s[1], lo, hi)) return 0;
+  for (size_t k = 2; k < length; ++k)
+    if (!continuation_in(s[k], 0x80, 0xBF)) return 0;
+  return length;
 }
-
-const Object& Value::members() const { return is_object() ? obj_ : kEmptyObj; }
-
-const Value* Value::find(std::string_view key) const {
-  if (!is_object()) return nullptr;
-  for (const auto& [k, v] : obj_)
-    if (k == key) return &v;
-  return nullptr;
-}
-
-Value* Value::find(std::string_view key) {
-  if (!is_object()) return nullptr;
-  for (auto& [k, v] : obj_)
-    if (k == key) return &v;
-  return nullptr;
-}
-
-const Value& Value::operator[](std::string_view key) const {
-  const Value* v = find(key);
-  return v ? *v : kNull;
-}
-
-const Value& Value::at(size_t i) const {
-  return (is_array() && i < arr_.size()) ? arr_[i] : kNull;
-}
-
-Value& Value::set(std::string_view key, Value v) {
-  if (!is_object()) *this = Value(Object{});
-  for (auto& [k, existing] : obj_) {
-    if (k == key) {
-      existing = std::move(v);
-      return existing;
-    }
-  }
-  obj_.emplace_back(std::string(key), std::move(v));
-  return obj_.back().second;
-}
-
-void Value::push(Value v) { items_mut().push_back(std::move(v)); }
-
-size_t Value::size() const {
-  if (is_array()) return arr_.size();
-  if (is_object()) return obj_.size();
-  return 0;
-}
-
-// ---------------------------------------------------------------- output
-
-void escape_to(std::string& out, std::string_view s) {
-  static const char* hex = "0123456789abcdef";
-  out.push_back('"');
-  const size_t n = s.size();
-  size_t i = 0;
-  while (i < n) {
-    // Fast path: copy a run of plain printable ASCII.
-    size_t j = i;
-    while (j < n) {
-      unsigned char c = static_cast<unsigned char>(s[j]);
-      if (c < 0x20 || c == '"' || c == '\\' || c >= 0x80) break;
-      ++j;
-    }
-    out.append(s.data() + i, j - i);
-    i = j;
-    if (i >= n) break;
-
-    unsigned char c = static_cast<unsigned char>(s[i]);
-    if (c < 0x80) {
-      switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        default:
-          out += "\\u00";
-          out.push_back(hex[c >> 4]);
-          out.push_back(hex[c & 0xF]);
-      }
-      ++i;
-      continue;
-    }
-
-    // Validate one UTF-8 sequence (rejects overlongs and surrogates).
-    size_t len = 0;
-    unsigned char lo = 0x80, hi = 0xBF;
-    if (c >= 0xC2 && c <= 0xDF) {
-      len = 2;
-    } else if (c >= 0xE0 && c <= 0xEF) {
-      len = 3;
-      if (c == 0xE0) lo = 0xA0;
-      if (c == 0xED) hi = 0x9F;
-    } else if (c >= 0xF0 && c <= 0xF4) {
-      len = 4;
-      if (c == 0xF0) lo = 0x90;
-      if (c == 0xF4) hi = 0x8F;
-    }
-    bool ok = len > 0 && i + len <= n;
-    for (size_t k = 1; ok && k < len; ++k) {
-      unsigned char cc = static_cast<unsigned char>(s[i + k]);
-      unsigned char l = (k == 1) ? lo : 0x80, h = (k == 1) ? hi : 0xBF;
-      if (cc < l || cc > h) ok = false;
-    }
-    if (ok) {
-      out.append(s.data() + i, len);
-      i += len;
-    } else {
-      out += "\xEF\xBF\xBD";
-      ++i;
-    }
-  }
-  out.push_back('"');
-}
-
-void Value::dump_to(std::string& out) const {
-  switch (type_) {
-    case Type::Null: out += "null"; break;
-    case Type::Bool: out += b_ ? "true" : "false"; break;
-    case Type::Number: {
-      if (!std::isfinite(n_)) {
-        out += "null";
-      } else if (n_ == std::floor(n_) && std::fabs(n_) < 1e15) {
-        out += std::to_string(static_cast<long long>(n_));
-      } else {
-        char buf[32];
-        std::snprintf(buf, sizeof buf, "%.17g", n_);
-        out += buf;
-      }
-      break;
-    }
-    case Type::String: escape_to(out, s_); break;
-    case Type::Array: {
-      out.push_back('[');
-      for (size_t i = 0; i < arr_.size(); ++i) {
-        if (i) out.push_back(',');
-        arr_[i].dump_to(out);
-      }
-      out.push_back(']');
-      break;
-    }
-    case Type::Object: {
-      out.push_back('{');
-      bool first = true;
-      for (const auto& [k, v] : obj_) {
-        if (!first) out.push_back(',');
-        first = false;
-        escape_to(out, k);
-        out.push_back(':');
-        v.dump_to(out);
-      }
-      out.push_back('}');
-      break;
-    }
-  }
-}
-
-std::string Value::dump() const {
-  std::string out;
-  dump_to(out);
-  return out;
-}
-
-// ---------------------------------------------------------------- parsing
-
-namespace {
 
 void append_utf8(std::string& out, uint32_t cp) {
+  const auto put = [&](uint32_t byte) { out.push_back(static_cast<char>(byte)); };
+  const auto tail = [&](int shift) { put(0x80 | ((cp >> shift) & 0x3F)); };
   if (cp < 0x80) {
-    out.push_back(static_cast<char>(cp));
+    put(cp);
   } else if (cp < 0x800) {
-    out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    put(0xC0 | (cp >> 6));
+    tail(0);
   } else if (cp < 0x10000) {
-    out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    put(0xE0 | (cp >> 12));
+    tail(6);
+    tail(0);
   } else {
-    out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-    out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    put(0xF0 | (cp >> 18));
+    tail(12);
+    tail(6);
+    tail(0);
   }
 }
 
@@ -220,10 +59,14 @@ struct Parser {
   size_t i = 0;
   int depth = 0;
 
-  [[noreturn]] void fail(const char* msg) {
-    throw ParseError(std::string(msg) + " at offset " + std::to_string(i));
-  }
+  [[noreturn]] void fail(const char* message) { throw ParseError(std::string(message) + " at offset " + std::to_string(i)); }
 
+  bool peek(char c) const { return i < s.size() && s[i] == c; }
+  bool eat(char c) {
+    if (!peek(c)) return false;
+    ++i;
+    return true;
+  }
   void ws() {
     while (i < s.size() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) ++i;
   }
@@ -231,8 +74,7 @@ struct Parser {
   Value value() {
     ws();
     if (i >= s.size()) fail("unexpected end of input");
-    char c = s[i];
-    switch (c) {
+    switch (s[i]) {
       case '{': return object();
       case '[': return array();
       case '"': return Value(string());
@@ -240,49 +82,41 @@ struct Parser {
       case 'f': literal("false"); return Value(false);
       case 'n': literal("null"); return Value();
       default:
-        if (c == '-' || is_digit(c)) return number();
-        fail("unexpected character");
+        if (s[i] != '-' && !is_digit(s[i])) fail("unexpected character");
+        return number();
     }
   }
 
-  void literal(std::string_view w) {
-    if (s.substr(i, w.size()) != w) fail("invalid literal");
-    i += w.size();
+  void literal(std::string_view word) {
+    if (s.substr(i, word.size()) != word) fail("invalid literal");
+    i += word.size();
+  }
+
+  void digits() {
+    if (i >= s.size() || !is_digit(s[i])) fail("invalid number");
+    while (i < s.size() && is_digit(s[i])) ++i;
   }
 
   Value number() {
-    size_t start = i;
-    if (s[i] == '-') ++i;
-    if (i >= s.size()) fail("invalid number");
-    if (s[i] == '0') {
-      ++i;
-    } else if (is_digit(s[i])) {
-      while (i < s.size() && is_digit(s[i])) ++i;
-    } else {
-      fail("invalid number");
+    const size_t start = i;
+    eat('-');
+    if (!eat('0')) digits();  // no leading zeros
+    if (eat('.')) digits();
+    if (eat('e') || eat('E')) {
+      if (!eat('+')) eat('-');
+      digits();
     }
-    if (i < s.size() && s[i] == '.') {
-      ++i;
-      if (i >= s.size() || !is_digit(s[i])) fail("invalid number");
-      while (i < s.size() && is_digit(s[i])) ++i;
-    }
-    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
-      ++i;
-      if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
-      if (i >= s.size() || !is_digit(s[i])) fail("invalid number");
-      while (i < s.size() && is_digit(s[i])) ++i;
-    }
-    std::string tmp(s.substr(start, i - start));
-    return Value(std::strtod(tmp.c_str(), nullptr));
+    const std::string text(s.substr(start, i - start));
+    return Value(std::strtod(text.c_str(), nullptr));
   }
 
   uint32_t hex4() {
     if (i + 4 > s.size()) fail("truncated \\u escape");
     uint32_t v = 0;
     for (int k = 0; k < 4; ++k) {
-      char c = s[i++];
+      const char c = s[i++];
       v <<= 4;
-      if (c >= '0' && c <= '9') v |= c - '0';
+      if (is_digit(c)) v |= c - '0';
       else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10;
       else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10;
       else fail("invalid \\u escape");
@@ -290,117 +124,196 @@ struct Parser {
     return v;
   }
 
+  // What follows "\u": one code point, from two escapes for a surrogate pair. A lone surrogate is U+FFFD.
+  uint32_t code_point() {
+    const uint32_t high = hex4();
+    if (high < 0xD800 || high > 0xDFFF) return high;
+    if (high <= 0xDBFF && s.substr(i, 2) == "\\u") {
+      const size_t next = i;
+      i += 2;
+      const uint32_t low = hex4();
+      if (low >= 0xDC00 && low <= 0xDFFF) return 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+      i = next;  // an escape of its own
+    }
+    return 0xFFFD;
+  }
+
   std::string string() {
     ++i;  // opening quote
     std::string out;
     for (;;) {
-      size_t j = i;
-      while (j < s.size()) {
-        unsigned char c = static_cast<unsigned char>(s[j]);
-        if (c == '"' || c == '\\' || c < 0x20) break;
-        ++j;
-      }
-      out.append(s.data() + i, j - i);
-      i = j;
+      const size_t run = i;
+      while (i < s.size() && s[i] != '"' && s[i] != '\\' && static_cast<unsigned char>(s[i]) >= 0x20) ++i;
+      out.append(s.substr(run, i - run));
       if (i >= s.size()) fail("unterminated string");
-      unsigned char c = static_cast<unsigned char>(s[i++]);
-      if (c == '"') return out;
-      if (c < 0x20) {
-        --i;
-        fail("control character in string");
-      }
-      // backslash escape
+      if (eat('"')) return out;
+      if (!eat('\\')) fail("control character in string");
       if (i >= s.size()) fail("unterminated escape");
-      char e = s[i++];
-      switch (e) {
-        case '"': out.push_back('"'); break;
-        case '\\': out.push_back('\\'); break;
-        case '/': out.push_back('/'); break;
-        case 'b': out.push_back('\b'); break;
-        case 'f': out.push_back('\f'); break;
-        case 'n': out.push_back('\n'); break;
-        case 'r': out.push_back('\r'); break;
-        case 't': out.push_back('\t'); break;
-        case 'u': {
-          uint32_t cp = hex4();
-          if (cp >= 0xD800 && cp <= 0xDBFF) {
-            if (i + 1 < s.size() && s[i] == '\\' && s[i + 1] == 'u') {
-              size_t save = i;
-              i += 2;
-              uint32_t lo = hex4();
-              if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-              } else {
-                i = save;
-                cp = 0xFFFD;
-              }
-            } else {
-              cp = 0xFFFD;
-            }
-          } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
-            cp = 0xFFFD;
-          }
-          append_utf8(out, cp);
-          break;
-        }
-        default: fail("invalid escape");
+      const char escape = s[i++];
+      if (escape == 'u') {
+        append_utf8(out, code_point());
+      } else {
+        const size_t k = std::string_view("\"\\/bfnrt").find(escape);
+        if (k == std::string_view::npos) fail("invalid escape");
+        out.push_back("\"\\/\b\f\n\r\t"[k]);
       }
     }
   }
 
-  Value array() {
+  // The comma-separated elements of an array or object, from its opening bracket to `close`.
+  template <class Element>
+  void elements(char close, const char* unterminated, const char* expected, Element element) {
     if (++depth > 512) fail("nesting too deep");
     ++i;
-    Array a;
     ws();
-    if (i < s.size() && s[i] == ']') {
-      ++i;
-      --depth;
-      return Value(std::move(a));
-    }
-    for (;;) {
-      a.push_back(value());
-      ws();
-      if (i >= s.size()) fail("unterminated array");
-      if (s[i] == ',') { ++i; continue; }
-      if (s[i] == ']') { ++i; break; }
-      fail("expected ',' or ']'");
+    if (!eat(close)) {
+      for (;;) {
+        element();
+        ws();
+        if (i >= s.size()) fail(unterminated);
+        if (eat(close)) break;
+        if (!eat(',')) fail(expected);
+      }
     }
     --depth;
+  }
+
+  Value array() {
+    Array a;
+    elements(']', "unterminated array", "expected ',' or ']'", [&] { a.push_back(value()); });
     return Value(std::move(a));
   }
 
   Value object() {
-    if (++depth > 512) fail("nesting too deep");
-    ++i;
     Object o;
-    ws();
-    if (i < s.size() && s[i] == '}') {
-      ++i;
-      --depth;
-      return Value(std::move(o));
-    }
-    for (;;) {
+    elements('}', "unterminated object", "expected ',' or '}'", [&] {
       ws();
-      if (i >= s.size() || s[i] != '"') fail("expected object key");
+      if (!peek('"')) fail("expected object key");
       std::string key = string();
       ws();
-      if (i >= s.size() || s[i] != ':') fail("expected ':'");
-      ++i;
+      if (!eat(':')) fail("expected ':'");
       Value v = value();
       o.emplace_back(std::move(key), std::move(v));
-      ws();
-      if (i >= s.size()) fail("unterminated object");
-      if (s[i] == ',') { ++i; continue; }
-      if (s[i] == '}') { ++i; break; }
-      fail("expected ',' or '}'");
-    }
-    --depth;
+    });
     return Value(std::move(o));
   }
 };
 
 }  // namespace
+
+const std::string& Value::as_str() const { return is_string() ? s_ : kNoString; }
+
+std::string& Value::str_mut() {
+  if (!is_string()) *this = Value(std::string());
+  return s_;
+}
+
+const Array& Value::items() const { return is_array() ? arr_ : kNoItems; }
+
+Array& Value::items_mut() {
+  if (!is_array()) *this = Value(Array{});
+  return arr_;
+}
+
+const Object& Value::members() const { return is_object() ? obj_ : kNoMembers; }
+
+const Value* Value::find(std::string_view key) const {
+  for (const auto& [k, v] : members())
+    if (k == key) return &v;
+  return nullptr;
+}
+
+Value* Value::find(std::string_view key) { return const_cast<Value*>(std::as_const(*this).find(key)); }
+
+const Value& Value::operator[](std::string_view key) const {
+  const Value* v = find(key);
+  return v ? *v : kNull;
+}
+
+const Value& Value::at(size_t i) const { return i < items().size() ? arr_[i] : kNull; }
+
+Value& Value::set(std::string_view key, Value v) {
+  if (!is_object()) *this = Value(Object{});
+  if (Value* existing = find(key)) return *existing = std::move(v);
+  return obj_.emplace_back(std::string(key), std::move(v)).second;
+}
+
+void Value::push(Value v) { items_mut().push_back(std::move(v)); }
+
+size_t Value::size() const { return is_array() ? arr_.size() : members().size(); }
+
+void escape_to(std::string& out, std::string_view s) {
+  constexpr std::string_view hex = "0123456789abcdef";
+  const auto plain = [](unsigned char c) { return c >= 0x20 && c < 0x80 && c != '"' && c != '\\'; };
+  out.push_back('"');
+  for (size_t i = 0; i < s.size();) {
+    const size_t run = i;  // most text is copied as it is, a run at a time
+    while (i < s.size() && plain(static_cast<unsigned char>(s[i]))) ++i;
+    out.append(s.substr(run, i - run));
+    if (i >= s.size()) break;
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c >= 0x80) {
+      const size_t length = utf8_length(s.substr(i));
+      if (length) out.append(s.substr(i, length));
+      else out += "\xEF\xBF\xBD";
+      i += length ? length : 1;
+      continue;
+    }
+    if (const size_t k = std::string_view("\"\\\n\r\t\b\f").find(s[i]); k != std::string_view::npos) {
+      out.push_back('\\');
+      out.push_back("\"\\nrtbf"[k]);
+    } else {
+      out += "\\u00";
+      out.push_back(hex[c >> 4]);
+      out.push_back(hex[c & 0xF]);
+    }
+    ++i;
+  }
+  out.push_back('"');
+}
+
+void Value::dump_to(std::string& out) const {
+  switch (type_) {
+    case Type::Null: out += "null"; break;
+    case Type::Bool: out += b_ ? "true" : "false"; break;
+    case Type::Number:
+      if (!std::isfinite(n_)) {
+        out += "null";
+      } else if (n_ == std::floor(n_) && std::fabs(n_) < 1e15) {
+        out += std::to_string(static_cast<long long>(n_));
+      } else {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%.17g", n_);
+        out += buf;
+      }
+      break;
+    case Type::String: escape_to(out, s_); break;
+    case Type::Array:
+      out.push_back('[');
+      for (size_t i = 0; i < arr_.size(); ++i) {
+        if (i) out.push_back(',');
+        arr_[i].dump_to(out);
+      }
+      out.push_back(']');
+      break;
+    case Type::Object:
+      out.push_back('{');
+      for (size_t i = 0; i < obj_.size(); ++i) {
+        if (i) out.push_back(',');
+        escape_to(out, obj_[i].first);
+        out.push_back(':');
+        obj_[i].second.dump_to(out);
+      }
+      out.push_back('}');
+      break;
+  }
+}
+
+std::string Value::dump() const {
+  std::string out;
+  dump_to(out);
+  return out;
+}
 
 Value parse(std::string_view text) {
   Parser p{text};

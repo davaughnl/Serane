@@ -194,27 +194,19 @@ void Term::preview(const std::string& text, bool error, int max_lines) {
   ensure_newline();
   style(error ? ansi::red : ansi::dim);
   size_t pos = 0;
-  int shown = 0;
-  while (pos < text.size() && shown < max_lines) {
-    size_t nl = text.find('\n', pos);
-    std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+  for (int shown = 0; pos < text.size() && shown < max_lines; ++shown) {
+    const size_t nl = std::min(text.find('\n', pos), text.size());
+    std::string line = text.substr(pos, nl - pos);
     if (line.size() > 160) line = line.substr(0, 160) + "…";
     out((shown == 0 ? "  ⎿ " : "    ") + line + "\n");
-    ++shown;
-    if (nl == std::string::npos) {
-      pos = text.size();
-      break;
-    }
     pos = nl + 1;
   }
-  if (pos < text.size() && shown == max_lines) out("    …\n");
+  if (pos < text.size()) out("    …\n");
   style(ansi::reset);
 }
 
 TerminalFrontend::TerminalFrontend(Term& term, bool show_thinking)
     : markdown_(markdown_on(term)), t_(term), show_thinking_(show_thinking) {}
-
-void TerminalFrontend::end_reply() { markdown_.finish(); }
 
 void TerminalFrontend::notify(const std::string& what) {
   if (!composer_) return;  // a single prompt: whoever runs it is waiting for it, or isn't a person
@@ -266,25 +258,24 @@ void TerminalFrontend::block_stop(const json::Value& b) {
   if (type == "compaction") {
     t_.styled(ansi::dim, b["content"].is_null() ? "[compaction skipped]\n" : "[context compacted]\n");
   } else if (type == "thinking" && in_thinking_) {
-    t_.style(ansi::reset);
-    in_thinking_ = false;
+    end_thinking();
     t_.ensure_newline();
   } else if (type == "text") {
-    end_reply();
+    markdown_.finish();
     t_.ensure_newline();
   }
 }
 
 void TerminalFrontend::reply_discarded() {
   end_thinking();
-  end_reply();
+  markdown_.finish();
   t_.ensure_newline();
   t_.styled(ansi::yellow, "[the reply was cut off; ignore it, serane is asking again]\n");
 }
 
 void TerminalFrontend::tool_start(const std::string&, const std::string& name, const json::Value& input) {
   if (composer_) composer_->set_activity("");
-  end_reply();
+  markdown_.finish();
   t_.ensure_newline();
   t_.styled(ansi::cyan, "● ");
   t_.styled(ansi::bold, name);
@@ -348,14 +339,15 @@ void TerminalFrontend::notice(Level level, const std::string& message) {
 }
 
 void TerminalFrontend::end_thinking() {
-  if (in_thinking_) t_.style(ansi::reset);
+  if (!in_thinking_) return;
+  t_.style(ansi::reset);
   in_thinking_ = false;
 }
 
 std::vector<std::string> TerminalFrontend::take_messages() {
   if (!composer_) return {};
   std::vector<std::string> out = composer_->take();
-  if (!out.empty()) end_thinking(), end_reply(), turn_started();
+  if (!out.empty()) end_thinking(), markdown_.finish(), turn_started();
   for (const auto& m : out) t_.prompt(m);
   return out;
 }
@@ -370,7 +362,7 @@ const std::atomic<bool>* TerminalFrontend::send_now() const { return composer_ ?
 void TerminalFrontend::turn_end(const TurnStats& s) {
   if (composer_) composer_->set_activity("");
   end_thinking();
-  end_reply();
+  markdown_.finish();
   t_.ensure_newline();
   if (s.stop_reason == "cancelled") t_.styled(ansi::yellow, "[interrupted]\n");
   else if (s.stop_reason == "max_tokens") t_.styled(ansi::yellow, "[response hit max_tokens]\n");

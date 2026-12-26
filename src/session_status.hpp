@@ -1,5 +1,4 @@
-// What an interactive session, or a single prompt, tells the terminal about itself (see terminal_host.hpp).
-// Whoever shows the agent's work calls this as things happen. Used on the agent's thread.
+// What a session tells the terminal about itself (see terminal_host.hpp), called on the agent's thread.
 #pragma once
 
 #include <functional>
@@ -45,7 +44,8 @@ class SessionStatus {
   };
 
  private:
-  void report(ProgramStatus status);
+  void report(ProgramStatus status);  // unless it is what was last reported
+  void report_and_save(ProgramStatus status);
 
   std::unique_ptr<TerminalHost> host_ = std::make_unique<TerminalHost>();
   std::function<ResumeCommand()> resume_;

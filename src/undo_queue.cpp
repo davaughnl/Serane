@@ -8,19 +8,18 @@ namespace ax {
 
 void UndoQueue::start(Undo::Mark mark) {
   auto save = [this, mark = std::move(mark)] {
-    SaveResult r;
-    r.ok = undo_.save(mark, r.error, nullptr, &r.changed);
-    return r;
+    SaveResult result;
+    result.ok = undo_.save(mark, result.error, nullptr, &result.changed);
+    return result;
   };
   try {
     running_ = std::async(std::launch::async, [save] {
       block_sigint();
       return save();
     });
-  } catch (const std::system_error&) {  // no thread to be had: do it now
-    std::promise<SaveResult> done;
-    done.set_value(save());
-    running_ = done.get_future();
+  } catch (const std::system_error&) {  // no thread: save here, before anything changes the files
+    running_ = std::async(std::launch::deferred, save);
+    running_.wait();
   }
 }
 

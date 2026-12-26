@@ -112,6 +112,13 @@ HttpResult ResponsesSocket::stream(const std::string& url, const std::vector<std
     result = {};
   }
 
+  // A write that fails ends the connection.
+  const auto send = [&](const std::string& message_text) {
+    if (ws_.send_text(message_text, result.error)) return true;
+    reset();
+    return false;
+  };
+
   const std::string settings = settings_of(body);
   const Array& input = body["input"].items();
   auto message = [&](const Array* rest) {
@@ -126,16 +133,11 @@ HttpResult ResponsesSocket::stream(const std::string& url, const std::vector<std
   };
   Array rest;
   incremental_ = continuation(input, settings, rest);
-  std::string error;
-  if (!ws_.send_text(message(incremental_ ? &rest : nullptr), error)) {
-    reset();
-    result.error = error;
-    return result;
-  }
+  if (!send(message(incremental_ ? &rest : nullptr))) return result;
   last_id_.clear();  // until this reply completes
 
   for (;;) {
-    std::string text;
+    std::string text, error;
     bool aborted = false;
     if (!ws_.receive(text, cancel, cancel_too, kQuietMs, error, aborted)) {
       reset();  // a reply cut off mid-stream leaves the connection in an unknown state
@@ -154,11 +156,7 @@ HttpResult ResponsesSocket::stream(const std::string& url, const std::vector<std
       const Value& e = ev["error"];
       if (incremental_ && e["code"].as_str() == "previous_response_not_found") {
         incremental_ = false;  // the server lost that reply: send everything
-        if (!ws_.send_text(message(nullptr), error)) {
-          reset();
-          result.error = error;
-          return result;
-        }
+        if (!send(message(nullptr))) return result;
         continue;
       }
       result.status = static_cast<long>(ev["status"].as_num());
