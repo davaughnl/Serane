@@ -28,6 +28,25 @@ def tool_names(body):
     return [t["name"] for t in body.get("tools", [])]
 
 
+def in_workspace(name):
+    return pathlib.Path(fixture.ws, name)
+
+
+def text_of(name):
+    path = in_workspace(name)
+    return path.read_text() if path.exists() else None
+
+
+def serane(*args, env):
+    """Runs a serane command in the project; returns its exit code and output."""
+    p = subprocess.run([fixture.AX, *args], cwd=fixture.ws, env=env, capture_output=True, text=True, timeout=30)
+    return p.returncode, p.stdout + p.stderr
+
+
+def git(*args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=fixture.ws, check=True, capture_output=True)
+
+
 class Script:
     """Answers the orchestrator and each child by what the request is, since children run at the same time."""
 
@@ -80,7 +99,7 @@ def test_off_by_default():
 def test_parallel_group():
     write_team({"maxParallel": 4, "roles": {"reviewer": {"description": "Reviews finished work.", "tools": ["read_file"],
                                                          "instructions": "Be strict about edge cases."}}})
-    pathlib.Path(fixture.ws, "shared.txt").write_text("contract")
+    in_workspace("shared.txt").write_text("contract")
     script = Script(
         {"action": "run", "title": "two files", "contract": "each file holds its own letter",
          "tasks": [{"id": "alpha", "role": "worker", "prompt": "write a.txt", "files": ["a.txt"]},
@@ -95,9 +114,9 @@ def test_parallel_group():
     t0 = time.time()
     code, out, api = run(script, "-y", "--team", env={"SERANE_USAGE_LOG": str(usage)})
     check(code == 0, "the turn finishes", out)
-    check(pathlib.Path(fixture.ws, "a.txt").read_text() == "A" and pathlib.Path(fixture.ws, "out/b.txt").read_text() == "B",
+    check(in_workspace("a.txt").read_text() == "A" and in_workspace("out/b.txt").read_text() == "B",
           "each child wrote its own file", out)
-    check(not pathlib.Path(fixture.ws, "x.txt").exists(), "a read-only role can't write")
+    check(not in_workspace("x.txt").exists(), "a read-only role can't write")
     starts = sorted(script.started.values())
     check(starts[-1] - starts[0] < 0.9 and time.time() - t0 < 10, "children start together, not one after another")
 
@@ -151,7 +170,7 @@ def test_bad_config():
 
 def test_project_file_needs_trust():
     write_team({})
-    write_team({"enabled": True}, pathlib.Path(fixture.ws, ".serane"))
+    write_team({"enabled": True}, in_workspace(".serane"))
     code, out, api = run(lambda body: "hi", "-y")
     check(code == 0 and "not trusted" in out and "task" not in tool_names(api.bodies[0]), "an untrusted project file is skipped",
           out)
@@ -171,35 +190,21 @@ def test_approvals_relayed():
     code, screens, api = fixture.on_terminal([script], ["y"], args=("--no-save", "--no-undo", "hi"))
     check(code == 0 and len(screens) == 1 and "task solo (worker, anthropic/" in screens[0], "a child's approval names its task",
           "\n".join(screens))
-    check(pathlib.Path(fixture.ws, "s.txt").read_text() == "S", "and the approved write happens")
+    check(in_workspace("s.txt").read_text() == "S", "and the approved write happens")
 
 
 def test_undo():
     write_team({})
-    pathlib.Path(fixture.ws, "keep.txt").write_text("before")
+    in_workspace("keep.txt").write_text("before")
     script = Script({"action": "run", "tasks": [{"id": "one", "role": "worker", "prompt": "p", "files": ["keep.txt"]},
                                                 {"id": "two", "role": "worker", "prompt": "q", "files": ["new.txt"]}]},
                     {"one": [[["read_file", {"path": "keep.txt"}]], [["write_file", {"path": "keep.txt", "content": "after"}]], "ok"],
                      "two": [[["write_file", {"path": "new.txt", "content": "N"}]], "ok"]})
     code, out, api = run(script, "-y", "--team", undo=True)
-    check(code == 0 and pathlib.Path(fixture.ws, "keep.txt").read_text() == "after", "the children changed the files", out)
+    check(code == 0 and in_workspace("keep.txt").read_text() == "after", "the children changed the files", out)
     code, out = serane("undo", "-y", env=api.env)
     check(code == 0 and text_of("keep.txt") == "before" and text_of("new.txt") is None,
           "serane undo puts back what the whole group changed", out)
-
-
-def in_workspace(name):
-    return pathlib.Path(fixture.ws, name)
-
-
-def serane(*args, env):
-    """Runs a serane command in the project; returns its exit code and output."""
-    p = subprocess.run([fixture.AX, *args], cwd=fixture.ws, env=env, capture_output=True, text=True, timeout=30)
-    return p.returncode, p.stdout + p.stderr
-
-
-def git(*args):
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=fixture.ws, check=True, capture_output=True)
 
 
 def agent_setup(roles=None, env=None):
@@ -232,11 +237,6 @@ def one_task(steps, *args, env=None, undo=False, **task):
     return code, out, json.dumps(results(api.bodies[-1]), ensure_ascii=False)
 
 
-def text_of(name):
-    path = pathlib.Path(fixture.ws, name)
-    return path.read_text() if path.exists() else None
-
-
 def test_agent_beside_provider():
     seen = agent_setup()
     steps = [["say", "let me look"], ["tool", "Look around"], ["sh", "cat mine.txt new.txt; ls -A; git status --short; git remote; git log --oneline"],
@@ -252,7 +252,7 @@ def test_agent_beside_provider():
           "one group runs another agent and an API provider", out + told)
     check("let me look" not in told and "Mock Agent, 0.25 USD" in told, "the report is its last message, with what it cost", told)
     check(text_of("mine.txt") == "agent" and text_of("ours.txt") == "O" and text_of("gone.txt") is None and
-          os.access(pathlib.Path(fixture.ws, "tools/run.sh"), os.X_OK), "changes to its files are brought back", told)
+          os.access(in_workspace("tools/run.sh"), os.X_OK), "changes to its files are brought back", told)
     check(text_of("other.txt") == "theirs" and "Changed outside the task's files, so discarded: other.txt" in told,
           "changes to other files aren't, even with -y", told)
     look = seen("out")[0]
@@ -285,7 +285,7 @@ def test_agent_approvals():
     code, out, told = one_task(steps, files=["mine.txt"], env={"SERANE_APPROVALS": "auto"})
     check(seen("answer") == ["ok", "no", "ok", "no"], "work in the copy goes ahead; leaving it and risky commands are asked about", str(seen("answer")))
     check("The user declined: Edit it" in told and "rm -rf /" in told and text_of("mine.txt") == "agent", "auto mode keeps ordinary edits", told)
-    pathlib.Path(fixture.ws, "mine.txt").write_text("uncommitted")
+    in_workspace("mine.txt").write_text("uncommitted")
     code, out, told = one_task([["write", "mine.txt", "agent"], ["say", "ok"]], files=["mine.txt"], env={"SERANE_APPROVALS": "ask"})
     check(text_of("mine.txt") == "uncommitted" and "Not kept: mine.txt, because the user declined it" in told, "ask mode asks before a change is kept", told)
 
@@ -299,7 +299,7 @@ def test_agent_conflicts():
     check(text_of("mine.txt") == "meanwhile" and "it changed in the project meanwhile" in told, "a file that changed meanwhile isn't overwritten", told)
     pathlib.Path(fixture.work, "elsewhere").mkdir()
     code, out, told = one_task([["link", "sub/out", fixture.work + "/elsewhere"], ["write", "sub/out/x", "X"], ["say", "ok"]], "-y", files=["sub"])
-    check("Not kept: sub/out, because it isn't an ordinary file" in told and not pathlib.Path(fixture.ws, "sub/out").exists(), "links aren't brought back", told)
+    check("Not kept: sub/out, because it isn't an ordinary file" in told and not in_workspace("sub/out").exists(), "links aren't brought back", told)
 
 
 def test_agent_problems():
@@ -330,7 +330,7 @@ def test_agent_for_one_task():
 
 def test_agent_needs_git():
     agent_setup()
-    subprocess.run(["rm", "-rf", str(pathlib.Path(fixture.ws, ".git"))], check=True)
+    subprocess.run(["rm", "-rf", str(in_workspace(".git"))], check=True)
     code, out, told = one_task([], "-y")
     check("needs a git repository" in told, "without git it says why it can't run", told)
 

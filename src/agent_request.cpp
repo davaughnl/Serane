@@ -438,19 +438,6 @@ Resend without_results(const ToolResults& results, const std::string& problem, S
 
 // ---- usage log ----
 
-template <class Metrics>
-void add_feedback(Value& line, const Metrics& checks, bool watching) {
-  line.set("feedback_ms", checks.elapsed_ms + checks.observation_ms);
-  line.set("feedback_check_ms", checks.elapsed_ms);
-  line.set("feedback_checks", checks.checks);
-  line.set("feedback_skipped", checks.skipped);
-  line.set("feedback_timed_out", checks.timed_out);
-  line.set("watch", watching);
-  line.set("full_snapshots", checks.full_snapshots);
-  line.set("incremental_snapshots", checks.incremental_snapshots);
-  line.set("watch_fallbacks", checks.watch_fallbacks);
-}
-
 // When the first of each thing arrived.
 template <class Timing>
 void add_timing(Value& line, const Timing& timing) {
@@ -690,6 +677,7 @@ void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, si
   if (cost) cost_ += *cost;
   if (cfg_.usage_log.empty() || (!prompt && !u.output && ok)) return;
   // Numbers only, never content: so that where the tokens went can be worked out afterwards.
+  const auto& checks = feedback_.metrics();
   Value line(Object{{"time", static_cast<double>(std::time(nullptr))},
                     {"session", session_},
                     {"provider", cfg_.provider},
@@ -702,17 +690,25 @@ void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, si
                     {"cache_retention", retention()},
                     {"tool_previews", cfg_.tool_previews},
                     {"feedback", cfg_.feedback},
-                    {"woken", woken_}});
-  add_feedback(line, feedback_.metrics(), cfg_.feedback && cfg_.watch);
-  line.set("tool_ms", tool_ms_);
-  line.set("parallel_reads", parallel_reads_);
-  line.set("tool_attempts", tool_attempts_);
-  line.set("tool_executions", tool_executions_);
-  line.set("input", u.input);
-  line.set("cache_read", u.cache_read);
-  line.set("cache_write", u.cache_write);
-  line.set("output", u.output);
-  line.set("reasoning", u.reasoning);
+                    {"woken", woken_},
+                    {"feedback_ms", checks.elapsed_ms + checks.observation_ms},
+                    {"feedback_check_ms", checks.elapsed_ms},
+                    {"feedback_checks", checks.checks},
+                    {"feedback_skipped", checks.skipped},
+                    {"feedback_timed_out", checks.timed_out},
+                    {"watch", cfg_.feedback && cfg_.watch},
+                    {"full_snapshots", checks.full_snapshots},
+                    {"incremental_snapshots", checks.incremental_snapshots},
+                    {"watch_fallbacks", checks.watch_fallbacks},
+                    {"tool_ms", tool_ms_},
+                    {"parallel_reads", parallel_reads_},
+                    {"tool_attempts", tool_attempts_},
+                    {"tool_executions", tool_executions_},
+                    {"input", u.input},
+                    {"cache_read", u.cache_read},
+                    {"cache_write", u.cache_write},
+                    {"output", u.output},
+                    {"reasoning", u.reasoning}});
   if (std::string_view(kind) == "reply") {
     add_timing(line, timing_);
     line.set("transport", transport_);

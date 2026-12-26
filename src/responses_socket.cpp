@@ -1,8 +1,9 @@
 #include "responses_socket.hpp"
 
-#include <cctype>
 #include <chrono>
 #include <cstdlib>
+
+#include "util.hpp"
 
 namespace ax {
 
@@ -31,9 +32,7 @@ bool starts_turn(const Array& input) {
 // The turn-state token among headers given as a JSON object, or "".
 std::string turn_state_in(const Value& headers) {
   for (const auto& [k, v] : headers.members()) {
-    std::string name = k;
-    for (char& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    if (name == kTurnStateHeader && v.is_string()) return v.as_str();
+    if (lowered(k) == kTurnStateHeader && v.is_string()) return v.as_str();
   }
   return "";
 }
