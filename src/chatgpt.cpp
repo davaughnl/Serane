@@ -1,6 +1,5 @@
 #include "chatgpt.hpp"
 #include "digest.hpp"
-#include "media.hpp"
 #include "util.hpp"
 
 #include <arpa/inet.h>
@@ -417,7 +416,7 @@ class CallbackServer {
   int port_ = 0;
 };
 
-// --- RS256, to check the ID token. Only public values are involved, so this doesn't need to run in constant time.
+// -------------------------------------------------------------- RS256
 
 using Big = std::vector<uint32_t>;  // little-endian, always the same length as the modulus
 
@@ -428,74 +427,41 @@ Big to_big(const std::string& bytes, size_t words) {
   return out;
 }
 
-std::string to_bytes(const Big& value, size_t len) {
-  std::string out(len, '\0');
-  for (size_t i = 0; i < len; ++i) out[len - 1 - i] = static_cast<char>(value[i / 4] >> (8 * (i % 4)) & 0xFF);
+bool less(const Big& a, const Big& b) {
+  for (size_t i = a.size(); i-- > 0;)
+    if (a[i] != b[i]) return a[i] < b[i];
+  return false;
+}
+
+// a = a + b mod n, for a and b below n.
+void add_mod(Big& a, const Big& b, const Big& n) {
+  uint64_t carry = 0;
+  for (size_t i = 0; i < a.size(); ++i) {
+    carry += static_cast<uint64_t>(a[i]) + b[i];
+    a[i] = static_cast<uint32_t>(carry);
+    carry >>= 32;
+  }
+  if (!carry && less(a, n)) return;
+  uint64_t borrow = 0;
+  for (size_t i = 0; i < a.size(); ++i) {
+    const uint64_t d = static_cast<uint64_t>(a[i]) - n[i] - borrow;
+    a[i] = static_cast<uint32_t>(d);
+    borrow = d >> 63;
+  }
+}
+
+Big mul_mod(const Big& a, const Big& b, const Big& n) {
+  Big out(n.size(), 0);
+  for (size_t i = n.size() * 32; i-- > 0;) {
+    add_mod(out, Big(out), n);
+    if (b[i / 32] >> (i % 32) & 1) add_mod(out, a, n);
+  }
   return out;
 }
 
-bool less(const Big& a, const Big& b) {
-  return std::lexicographical_compare(a.rbegin(), a.rend(), b.rbegin(), b.rend());
-}
-
-// Arithmetic modulo n, on numbers below n.
-class Modulus {
- public:
-  explicit Modulus(const Big& n) : n_(n) {}
-
-  // base to the power e, for e of at least 1: from the top bit down, square, and multiply where the bit is set.
-  Big power(const Big& base, uint32_t e) const {
-    Big out = base;
-    int bit = 31;
-    while (!(e >> bit & 1)) --bit;
-    while (bit-- > 0) {
-      out = multiply(out, out);
-      if (e >> bit & 1) out = multiply(out, base);
-    }
-    return out;
-  }
-
- private:
-  Big multiply(const Big& a, const Big& b) const {
-    Big out(n_.size(), 0);
-    for (size_t i = n_.size() * 32; i-- > 0;) {
-      add(out, Big(out));
-      if (b[i / 32] >> (i % 32) & 1) add(out, a);
-    }
-    return out;
-  }
-
-  void add(Big& a, const Big& b) const {
-    uint64_t carry = 0;
-    for (size_t i = 0; i < a.size(); ++i) {
-      carry += static_cast<uint64_t>(a[i]) + b[i];
-      a[i] = static_cast<uint32_t>(carry);
-      carry >>= 32;
-    }
-    if (carry || !less(a, n_)) subtract_n(a);
-  }
-
-  void subtract_n(Big& a) const {
-    uint64_t borrow = 0;
-    for (size_t i = 0; i < a.size(); ++i) {
-      const uint64_t d = static_cast<uint64_t>(a[i]) - n_[i] - borrow;
-      a[i] = static_cast<uint32_t>(d);
-      borrow = d >> 63;
-    }
-  }
-
-  Big n_;
-};
-
-// PKCS #1 v1.5: what a signature of `signed_text` has to decrypt to, `len` bytes, padding included.
-std::string padded_digest(const std::string& signed_text, size_t len) {
-  const std::string info("\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20", 19);
-  const std::string tail = std::string(1, '\0') + info + sha256(signed_text);
-  return std::string("\x00\x01", 2) + std::string(len - 2 - tail.size(), '\xff') + tail;
-}
-
+// Only public values are involved, so this doesn't need to run in constant time.
 bool rsa_sha256_ok(std::string n_bytes, const std::string& e_bytes, const std::string& sig, const std::string& signed_text) {
-  n_bytes.erase(0, n_bytes.find_first_not_of('\0'));
+  while (!n_bytes.empty() && n_bytes[0] == 0) n_bytes.erase(0, 1);
   const size_t len = n_bytes.size();
   if (len < 256 || len > 1024 || sig.size() != len || e_bytes.empty() || e_bytes.size() > 4) return false;
   if (!(static_cast<unsigned char>(n_bytes.back()) & 1)) return false;
@@ -504,42 +470,21 @@ bool rsa_sha256_ok(std::string n_bytes, const std::string& e_bytes, const std::s
   uint32_t e = 0;
   for (unsigned char c : e_bytes) e = e << 8 | c;
   if (e < 3 || !(e & 1) || !less(s, n)) return false;
-  return to_bytes(Modulus(n).power(s, e), len) == padded_digest(signed_text, len);
-}
+  Big m = s;
+  int bit = 31;
+  while (!(e >> bit & 1)) --bit;
+  while (bit-- > 0) {
+    m = mul_mod(m, m, n);
+    if (e >> bit & 1) m = mul_mod(m, s, n);
+  }
+  std::string got(len, '\0');
+  for (size_t i = 0; i < len; ++i) got[len - 1 - i] = static_cast<char>(m[i / 4] >> (8 * (i % 4)) & 0xFF);
 
-// --- ID tokens
-
-// header.payload.signature, each decoded.
-struct Jwt {
-  Value header;
-  std::string signed_text, signature;
-};
-
-bool read_jwt(const std::string& token, Jwt& out, Value& claims) {
-  const size_t a = token.find('.'), b = a == std::string::npos ? a : token.find('.', a + 1);
-  if (b == std::string::npos) return false;
-  std::string header, payload;
-  if (!base64url_decode(token.substr(0, a), header) || !base64url_decode(token.substr(a + 1, b - a - 1), payload) ||
-      !base64url_decode(token.substr(b + 1), out.signature) || !json::try_parse(header, out.header) ||
-      !json::try_parse(payload, claims))
-    return false;
-  out.signed_text = token.substr(0, b);
-  return true;
-}
-
-bool signed_by(const Jwt& jwt, const Value& key) {
-  if (jwt.header["alg"].as_str() != "RS256" || key["kty"].as_str() != "RSA" ||
-      key["kid"].as_str() != jwt.header["kid"].as_str() || (key["use"].is_string() && key["use"].as_str() != "sig"))
-    return false;
-  std::string n, e;
-  return base64url_decode(key["n"].as_str(), n) && base64url_decode(key["e"].as_str(), e) &&
-         rsa_sha256_ok(n, e, jwt.signature, jwt.signed_text);
-}
-
-// The audience is one id or a list of them.
-bool meant_for(const Value& aud, const std::string& client_id) {
-  if (aud.as_str() == client_id) return true;
-  return std::ranges::any_of(aud.items(), [&](const Value& one) { return one.as_str() == client_id; });
+  // PKCS #1 v1.5: the whole block has to match, padding included.
+  const std::string info("\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20", 19);
+  const std::string tail = std::string(1, '\0') + info + sha256(signed_text);
+  const std::string want = std::string("\x00\x01", 2) + std::string(len - 2 - tail.size(), '\xff') + tail;
+  return got == want;
 }
 
 }  // namespace
@@ -547,10 +492,14 @@ bool meant_for(const Value& aud, const std::string& client_id) {
 static const char kBase64Url[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 std::string base64url(std::string_view data) {
-  std::string out = base64(data);
-  std::erase(out, '=');
-  std::ranges::replace(out, '+', '-');
-  std::ranges::replace(out, '/', '_');
+  std::string out;
+  uint32_t buf = 0;
+  int bits = 0;
+  for (unsigned char c : data) {
+    buf = (buf << 8 | c) & 0xFFFF;
+    for (bits += 8; bits >= 6; bits -= 6) out.push_back(kBase64Url[buf >> (bits - 6) & 63]);
+  }
+  if (bits) out.push_back(kBase64Url[buf << (6 - bits) & 63]);
   return out;
 }
 
@@ -572,18 +521,32 @@ bool base64url_decode(std::string_view text, std::string& out) {
 
 bool check_id_token(const std::string& token, const json::Value& jwks, const std::string& iss, const std::string& client_id,
                     const std::string& nonce, int64_t now, json::Value& claims, std::string& error) {
-  Jwt jwt;
-  if (!read_jwt(token, jwt, claims)) {
+  const size_t a = token.find('.'), b = a == std::string::npos ? a : token.find('.', a + 1);
+  std::string head, payload, sig;
+  Value header;
+  if (b == std::string::npos || !base64url_decode(token.substr(0, a), head) ||
+      !base64url_decode(token.substr(a + 1, b - a - 1), payload) || !base64url_decode(token.substr(b + 1), sig) ||
+      !json::try_parse(head, header) || !json::try_parse(payload, claims)) {
     error = "the ID token can't be read";
     return false;
   }
-  if (!std::ranges::any_of(jwks["keys"].items(), [&](const Value& key) { return signed_by(jwt, key); })) {
+  bool ok = false;
+  for (const Value& key : jwks["keys"].items()) {
+    std::string n, e;
+    if (header["alg"].as_str() != "RS256" || key["kty"].as_str() != "RSA" || key["kid"].as_str() != header["kid"].as_str() ||
+        (key["use"].is_string() && key["use"].as_str() != "sig") || !base64url_decode(key["n"].as_str(), n) ||
+        !base64url_decode(key["e"].as_str(), e))
+      continue;
+    ok = ok || rsa_sha256_ok(n, e, sig, token.substr(0, b));
+  }
+  if (!ok) {
     error = "the ID token's signature isn't valid";
     return false;
   }
-  if (claims["iss"].as_str() != iss || client_id.empty() || !meant_for(claims["aud"], client_id) ||
-      claims["sub"].as_str().empty() || nonce.empty() || claims["nonce"].as_str() != nonce ||
-      claims["exp"].as_num() <= static_cast<double>(now - 60)) {
+  bool for_us = claims["aud"].as_str() == client_id;
+  for (const Value& aud : claims["aud"].items()) for_us = for_us || aud.as_str() == client_id;
+  if (claims["iss"].as_str() != iss || client_id.empty() || !for_us || claims["sub"].as_str().empty() ||
+      nonce.empty() || claims["nonce"].as_str() != nonce || claims["exp"].as_num() <= static_cast<double>(now - 60)) {
     error = "the ID token isn't for this sign-in";
     return false;
   }
