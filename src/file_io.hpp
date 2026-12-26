@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
 
 namespace ax {
 
@@ -18,6 +19,8 @@ bool follow_links(std::filesystem::path& p);
 // except that `error` says so if a file that had to be overwritten in place couldn't be restored.
 bool write_all(const std::string& path, const std::string& data, std::string& error,
                const std::function<std::string()>& before_replace = {});
+// Writes all of `data` to the descriptor. False with the reason in errno. Only calls write(), so a forked child may use it.
+bool write_fd(int fd, std::string_view data);
 // The current content of a file, or false if it can't be read.
 bool current_text(const std::string& abs_path, std::string& out);
 

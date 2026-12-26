@@ -3,15 +3,16 @@
 
 #include <sys/stat.h>
 
-#include <array>
 #include <cerrno>
 #include <map>
 #include <mutex>
 #include <set>
+#include <tuple>
 #include <vector>
 
 #include "file_io.hpp"
 #include "util.hpp"
+#include "workspace.hpp"
 
 namespace fs = std::filesystem;
 
@@ -74,19 +75,13 @@ bool private_home_file(const fs::path& real) {
 // weakly_canonical reads every path component and search checks every file in a folder, so folders are
 // cached, and validated by their stamp (a retargeted link moves it).
 fs::path canonical_folder(const fs::path& dir, std::error_code& ec) {
-  using Stamp = std::array<uint64_t, 4>;  // mtime, ctime, inode, device
+  using Stamp = std::tuple<int64_t, int64_t, uint64_t, uint64_t>;  // mtime, ctime, inode, device
   static std::mutex mu;
   static std::map<std::string, std::pair<Stamp, fs::path>> cache;
   struct stat st {};
   if (lstat(dir.c_str(), &st) != 0) return fs::weakly_canonical(dir, ec);
-#ifdef __APPLE__
-  const timespec &modified = st.st_mtimespec, &changed = st.st_ctimespec;
-#else
-  const timespec &modified = st.st_mtim, &changed = st.st_ctim;
-#endif
-  auto nanos = [](const timespec& t) { return static_cast<uint64_t>(t.tv_sec) * 1000000000 + t.tv_nsec; };
-  const Stamp stamp{nanos(modified), nanos(changed), static_cast<uint64_t>(st.st_ino),
-                    static_cast<uint64_t>(st.st_dev)};
+  const FileStamp now = to_stamp(st);
+  const Stamp stamp{now.mtime_ns, now.ctime_ns, now.inode, now.device};
   std::lock_guard lock(mu);
   const auto it = cache.find(dir.string());
   if (it != cache.end() && it->second.first == stamp) return it->second.second;

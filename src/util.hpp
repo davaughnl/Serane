@@ -5,8 +5,10 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace ax {
 
@@ -56,5 +58,25 @@ inline bool path_inside(const std::filesystem::path& path, const std::filesystem
 inline bool text_path_inside(std::string_view path, std::string_view dir) {
   return path.starts_with(dir) && (path.size() == dir.size() || path[dir.size()] == '/');
 }
+
+// Calls `use` for each NUL-ended part, however the text is split.
+class Parts {
+ public:
+  explicit Parts(std::function<void(std::string)> use) : use_(std::move(use)) {}
+  bool feed(std::string_view text) {
+    while (!text.empty()) {
+      const size_t nul = text.find('\0');
+      part_ += text.substr(0, nul);
+      if (nul == std::string_view::npos) break;
+      use_(std::exchange(part_, {}));
+      text.remove_prefix(nul + 1);
+    }
+    return true;
+  }
+
+ private:
+  std::function<void(std::string)> use_;
+  std::string part_;  // the start of a part whose end hasn't come
+};
 
 }  // namespace ax

@@ -24,8 +24,10 @@
 #include <utility>
 #include <vector>
 
+#include "file_io.hpp"
 #include "tools.hpp"
 #include "util.hpp"
+#include "workspace.hpp"
 
 namespace ax {
 namespace undo_detail {
@@ -53,26 +55,6 @@ constexpr const char* kMeta = ".ax-undo-meta";
 constexpr const char* kNone = "0000000000000000000000000000000000000000";
 
 // Text and names.
-
-// Calls `use` for each NUL-ended part, however the text is split.
-class Parts {
- public:
-  explicit Parts(std::function<void(std::string)> use) : use_(std::move(use)) {}
-  bool feed(std::string_view text) {
-    while (!text.empty()) {
-      const size_t nul = text.find('\0');
-      part_ += text.substr(0, nul);
-      if (nul == std::string_view::npos) break;
-      use_(std::exchange(part_, {}));
-      text.remove_prefix(nul + 1);
-    }
-    return true;
-  }
-
- private:
-  std::function<void(std::string)> use_;
-  std::string part_;  // the start of a part whose end hasn't come
-};
 
 // The first line of `s`, without NULs and no longer than `max`.
 inline std::string one_line(std::string s, size_t max) {
@@ -140,15 +122,6 @@ inline std::optional<struct stat> own_status(const std::string& path) {
   return st;
 }
 
-inline int64_t ns(const struct stat& st, bool changed) {
-#if defined(__APPLE__)
-  const timespec& t = changed ? st.st_ctimespec : st.st_mtimespec;
-#else
-  const timespec& t = changed ? st.st_ctim : st.st_mtim;
-#endif
-  return static_cast<int64_t>(t.tv_sec) * 1000000000 + t.tv_nsec;
-}
-
 inline std::time_t modified(const std::string& path) {
   const auto st = own_status(path);
   return st ? st->st_mtime : 0;
@@ -169,16 +142,6 @@ inline int64_t disk_size(const std::string& dir) {
   return size;
 }
 
-inline bool write_whole(int fd, std::string_view data) {
-  while (!data.empty()) {
-    const ssize_t n = write(fd, data.data(), data.size());
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) return false;
-    data.remove_prefix(static_cast<size_t>(n));
-  }
-  return true;
-}
-
 // A file with no name that holds `data`, for a child's input or errors. -1 if it can't be made.
 inline int temp_fd(const std::string& dir, const std::string& data) {
   std::string name = dir + "/tmp.XXXXXX";
@@ -186,7 +149,7 @@ inline int temp_fd(const std::string& dir, const std::string& data) {
   if (fd < 0) return -1;
   unlink(name.c_str());
   fcntl(fd, F_SETFD, FD_CLOEXEC);
-  if (!write_whole(fd, data)) {
+  if (!write_fd(fd, data)) {
     close(fd);
     return -1;
   }

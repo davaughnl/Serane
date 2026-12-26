@@ -150,8 +150,8 @@ std::string save_message(const std::string& subject, const std::string& kind, co
 }  // namespace
 
 Undo::Stamp Undo::Stamp::of(const struct stat& st) {
-  return {static_cast<uint32_t>(st.st_mode), static_cast<int64_t>(st.st_size), ns(st, false), ns(st, true),
-          static_cast<uint64_t>(st.st_ino)};
+  const FileStamp s = to_stamp(st);
+  return {s.mode, s.size, s.mtime_ns, s.ctime_ns, s.inode};
 }
 
 bool Undo::real_parents(const std::string& path, std::map<std::string, bool>& folders) const {

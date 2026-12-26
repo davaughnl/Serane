@@ -190,20 +190,7 @@ struct SearchCache {
 
 FileStamp lstat_stamp(const std::filesystem::path& path) {
   struct stat st {};
-  if (lstat(path.c_str(), &st) != 0) return {};
-  FileStamp s;
-  s.mode = static_cast<uint32_t>(st.st_mode);
-#ifdef __APPLE__
-  const timespec &modified = st.st_mtimespec, &changed = st.st_ctimespec;
-#else
-  const timespec &modified = st.st_mtim, &changed = st.st_ctim;
-#endif
-  s.mtime_ns = static_cast<int64_t>(modified.tv_sec) * 1000000000 + modified.tv_nsec;
-  s.ctime_ns = static_cast<int64_t>(changed.tv_sec) * 1000000000 + changed.tv_nsec;
-  s.size = static_cast<int64_t>(st.st_size);
-  s.inode = static_cast<uint64_t>(st.st_ino);
-  s.device = static_cast<uint64_t>(st.st_dev);
-  return s;
+  return lstat(path.c_str(), &st) != 0 ? FileStamp{} : to_stamp(st);
 }
 
 constexpr size_t kMaxGuards = 20000;

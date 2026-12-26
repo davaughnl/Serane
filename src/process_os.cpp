@@ -5,16 +5,6 @@ namespace ax {
 
 namespace process_detail {
 
-bool write_fd(int fd, std::string_view s) {
-  while (!s.empty()) {
-    const ssize_t n = write(fd, s.data(), s.size());
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) return false;
-    s.remove_prefix(static_cast<size_t>(n));
-  }
-  return true;
-}
-
 namespace {
 
 // Calls `each` with the id of every process there is.

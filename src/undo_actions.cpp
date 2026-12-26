@@ -92,15 +92,6 @@ std::string overwrite(const std::string& full, mode_t now, mode_t perm, const st
   return ok ? "" : error;
 }
 
-bool write_fd(int fd, const std::string& content) {
-  for (size_t done = 0; done < content.size();) {
-    const ssize_t n = write(fd, content.data() + done, content.size() - done);
-    if (n > 0) done += static_cast<size_t>(n);
-    else if (n == 0 || errno != EINTR) return false;
-  }
-  return true;
-}
-
 std::string create_file(const std::string& path, mode_t perm, const std::string& content) {
   // Only this user can read it until it has its own permissions.
   const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);

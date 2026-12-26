@@ -1,5 +1,7 @@
 // What state files are in, and what changed in the workspace.
 #pragma once
+#include <sys/stat.h>
+
 #include <atomic>
 #include <cstdint>
 #include <map>
@@ -17,6 +19,8 @@ struct FileStamp {
   bool operator==(const FileStamp&) const = default;
 };
 FileStamp stamp_of(const std::string& abs_path);
+// The stamp in a stat() or lstat() result.
+FileStamp to_stamp(const struct stat& st);
 // abs_path relative to cwd, or unchanged when it is outside cwd.
 std::string relative_path(const std::string& cwd, const std::string& abs_path);
 // A folder of installed packages, build output, caches or version control (any hidden folder too).

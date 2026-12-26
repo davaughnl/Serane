@@ -65,17 +65,17 @@ bool follow_links(fs::path& p) {
   return true;
 }
 
-namespace {
-
-bool write_fd_all(int fd, const std::string& data) {
-  for (size_t done = 0; done < data.size();) {
-    const ssize_t n = write(fd, data.data() + done, data.size() - done);
-    if (n > 0) done += static_cast<size_t>(n);
+bool write_fd(int fd, std::string_view data) {
+  while (!data.empty()) {
+    const ssize_t n = write(fd, data.data(), data.size());
+    if (n > 0) data.remove_prefix(static_cast<size_t>(n));
     else if (n == 0) { errno = EIO; return false; }
     else if (errno != EINTR) return false;
   }
   return true;
 }
+
+namespace {
 
 // Some network filesystems can't sync; that isn't a failed write.
 bool sync_fd(int fd) { return fsync(fd) == 0 || errno == EINVAL || errno == ENOTSUP; }
@@ -135,7 +135,7 @@ bool write_in_place(const fs::path& p, const std::string& data, bool regular, st
   };
   if (fd < 0) return fail("cannot write ");
   const auto replace_content = [&](const std::string& content) {
-    return write_fd_all(fd, content) &&
+    return write_fd(fd, content) &&
            (!regular || (ftruncate(fd, static_cast<off_t>(content.size())) == 0 && sync_fd(fd)));
   };
   bool ok = replace_content(data);
@@ -163,7 +163,7 @@ int create_beside(const fs::path& p, mode_t mode, fs::path& tmp) {
 
 // Writes, syncs and closes. False with the reason in errno.
 bool fill_and_close(int fd, const std::string& data) {
-  bool ok = write_fd_all(fd, data) && sync_fd(fd);
+  bool ok = write_fd(fd, data) && sync_fd(fd);
   int why = errno;
   if (close(fd) != 0 && ok) {
     ok = false;

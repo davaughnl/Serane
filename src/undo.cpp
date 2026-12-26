@@ -112,7 +112,7 @@ int64_t last_turn_from(const std::string& dir, const std::string& cwd) {
   struct stat st {};
   std::string from;
   const bool ours = lstat(mark.c_str(), &st) == 0 && S_ISREG(st.st_mode) && current_text(mark, from) && from == cwd;
-  return ours ? ns(st, false) : 0;
+  return ours ? to_stamp(st).mtime_ns : 0;
 }
 
 bool init_repository(const std::string& dir, std::string& error) {

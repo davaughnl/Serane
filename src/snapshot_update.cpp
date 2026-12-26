@@ -3,6 +3,7 @@
 #include "run_process.hpp"
 #include "shell_policy.hpp"
 #include "tools.hpp"
+#include "util.hpp"
 #include "workspace.hpp"
 
 #include <fcntl.h>
@@ -70,16 +71,8 @@ bool list(const std::string& cwd, const std::vector<std::string>& paths, std::se
   for (size_t start = 0; ok && start < paths.size(); start += kChunk) {
     std::vector<std::string> argv = {"git", "-C", cwd, "ls-files", "-z", "-co", "--exclude-standard", "--"};
     argv.insert(argv.end(), paths.begin() + start, paths.begin() + std::min(paths.size(), start + kChunk));
-    std::string partial;  // a path split between two chunks
-    auto collect = [&](std::string_view chunk) {
-      for (size_t end; (end = chunk.find('\0')) != chunk.npos; chunk.remove_prefix(end + 1)) {
-        partial += chunk.substr(0, end);
-        out.insert(std::move(partial));
-        partial.clear();
-      }
-      partial += chunk;
-      return true;
-    };
+    Parts listed([&](std::string path) { out.insert(std::move(path)); });
+    auto collect = [&](std::string_view chunk) { return listed.feed(chunk); };
     const auto r = run_process(argv, cwd, kGitTimeoutMs, cancel, env, collect, false, -1, devnull);
     ok = r.spawn_error.empty() && r.code == 0 && !r.timed_out && !r.interrupted;
   }

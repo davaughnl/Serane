@@ -3,6 +3,7 @@
 #include "run_process.hpp"
 #include "shell_policy.hpp"
 #include "tools.hpp"
+#include "util.hpp"
 
 #include <sys/stat.h>
 
@@ -20,16 +21,6 @@ constexpr size_t kMaxGitFiles = 100000, kMaxWalkFiles = 20000;
 constexpr long kSnapshotTimeoutMs = 5000;
 
 int64_t nanoseconds(const timespec& t) { return static_cast<int64_t>(t.tv_sec) * 1000000000 + t.tv_nsec; }
-FileStamp to_stamp(const struct stat& st) {
-#ifdef __APPLE__
-  const timespec modified = st.st_mtimespec, changed = st.st_ctimespec;
-#else
-  const timespec modified = st.st_mtim, changed = st.st_ctim;
-#endif
-  return {nanoseconds(modified), static_cast<int64_t>(st.st_size), static_cast<uint32_t>(st.st_mode),
-          nanoseconds(changed),  static_cast<uint64_t>(st.st_ino), static_cast<uint64_t>(st.st_dev)};
-}
-
 Snapshot failed(std::string why) {
   Snapshot none;
   none.problem = std::move(why);
@@ -39,19 +30,12 @@ Snapshot failed(std::string why) {
 // Nothing when git can't list this folder, as outside a repository.
 std::optional<Snapshot> git_snapshot(const std::string& cwd, const std::atomic<bool>* cancel) {
   Snapshot snap;
-  std::string partial;  // a path split between two chunks
   size_t count = 0;
+  Parts paths([&](std::string path) {
+    if (++count <= kMaxGitFiles) add_to_snapshot(snap, cwd, std::move(path));
+  });
   // Read the list as it arrives: in a large repository it is bigger than the capture limit.
-  auto add = [&](std::string_view chunk) {
-    for (size_t end; (end = chunk.find('\0')) != chunk.npos; chunk.remove_prefix(end + 1)) {
-      partial += chunk.substr(0, end);
-      if (++count > kMaxGitFiles) return false;
-      add_to_snapshot(snap, cwd, std::move(partial));
-      partial.clear();
-    }
-    partial += chunk;
-    return true;
-  };
+  auto add = [&](std::string_view chunk) { return paths.feed(chunk) && count <= kMaxGitFiles; };
   const auto r = run_process({"git", "-C", cwd, "ls-files", "-z", "-co", "--exclude-standard"}, cwd,
                                    kSnapshotTimeoutMs, cancel, git_safe_env(), add);
   if (count > kMaxGitFiles) return failed("there are more than " + std::to_string(kMaxGitFiles) + " files");
@@ -87,6 +71,16 @@ Snapshot walk_snapshot(const std::string& cwd, const std::atomic<bool>* cancel) 
 }
 
 }  // namespace
+
+FileStamp to_stamp(const struct stat& st) {
+#ifdef __APPLE__
+  const timespec modified = st.st_mtimespec, changed = st.st_ctimespec;
+#else
+  const timespec modified = st.st_mtim, changed = st.st_ctim;
+#endif
+  return {nanoseconds(modified), static_cast<int64_t>(st.st_size), static_cast<uint32_t>(st.st_mode),
+          nanoseconds(changed),  static_cast<uint64_t>(st.st_ino), static_cast<uint64_t>(st.st_dev)};
+}
 
 bool skipped_dir(const std::string& name) {
   static const std::set<std::string> heavy = {"node_modules", "target", "dist",   "out", "__pycache__",

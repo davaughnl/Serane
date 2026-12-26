@@ -31,6 +31,7 @@
 
 #include "calls.hpp"
 #include "composer.hpp"
+#include "file_io.hpp"
 #include "fold.hpp"
 #include "rpc.hpp"
 #include "shell_policy.hpp"
@@ -77,7 +78,6 @@ inline int create_file(const std::string& path, int flag) {
 
 size_t unfinished_utf8(const std::string& s);
 std::string fold_repeats(const std::string& text);
-bool write_fd(int fd, std::string_view s);
 std::vector<pid_t> session_members(pid_t session);
 void kill_session(pid_t session, int sig);
 bool has_exited(pid_t pid, bool block, int& code);
