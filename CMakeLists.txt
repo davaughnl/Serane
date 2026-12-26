@@ -39,7 +39,7 @@ serane_sources(git_changes change_observer snapshot_update workspace syntax_chec
 # terminal, sessions and editor front ends
 serane_sources(writing_progress turn_summary notify term_markdown term_ui terminal_host session_status display_path
                composer dialog team_dialog choices session history events wakes repl repl_settings repl_models
-               repl_plugins repl_handoff handoff acp_agent acp_client acp_agents login_env)
+               repl_plugins repl_handoff handoff acp_agent acp_client acp_agents login_env ask)
 # updates, diagnostics, plugins and hooks
 serane_sources(update update_cli doctor plugins plugin_prompts plugin_cli hooks)
 target_include_directories(axcore PUBLIC src)
@@ -188,6 +188,7 @@ if(Python3_FOUND)
   serane_e2e(skills skills TIMEOUT 120)
   serane_e2e(nested_instructions nested_instructions)
   serane_e2e(login_env login_env)
+  serane_e2e(ask ask TIMEOUT 120)
 endif()
 
 option(SERANE_SANITIZE "Build with AddressSanitizer + UBSan" OFF)

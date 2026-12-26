@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <iostream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,6 +17,7 @@
 
 #include "acp.hpp"
 #include "agent.hpp"
+#include "ask.hpp"
 #include "calls.hpp"
 #include "chatgpt.hpp"
 #include "composer.hpp"
@@ -35,6 +38,7 @@
 #include "team_cli.hpp"
 #include "term_ui.hpp"
 #include "undo.hpp"
+#include "util.hpp"
 
 namespace {
 
@@ -45,6 +49,8 @@ void usage() {
       "serane " SERANE_VERSION " - a fast, minimal coding agent\n\n"
       "usage:\n"
       "  serane [options] [prompt]      run a prompt once, or start an interactive session\n"
+      "  serane ask [--json] [prompt]   run a prompt once, from the arguments or stdin, for scripts\n"
+      "                                  (--json: print one JSON object with the result on stdout)\n"
       "  serane -a <agent> [prompt]     drive another ACP agent (claude, codex, gemini, fx, grok, opencode)\n"
       "  serane ssh [user@]host [prompt]   work on a Linux server, with your keys staying here (see serane ssh --help)\n"
       "  serane login | serane logout       sign in with ChatGPT, to use your ChatGPT plan, or sign out\n"
@@ -244,6 +250,7 @@ struct Invocation {
   bool use_mcp = true, effort_set = false, all = false, at_set = false, compact_at_set = false;
   bool resume_last = false, resume_pick = false, resume_id = false, no_save = false;
   bool stay = false, no_wake = false, no_web = false;
+  bool ask = false, json = false;  // `serane ask`, and its --json
   std::optional<bool> team_flag, websocket_flag, exec_tools_flag;
 
   bool resuming() const { return resume_last || resume_pick || resume_id; }
@@ -260,6 +267,7 @@ const Switch kSwitches[] = {
     {"-r", "--resume", [](Invocation& in) { in.resume_pick = true; }},
     {"", "--fork", [](Invocation& in) { in.what.fork = true; }},
     {"", "--all", [](Invocation& in) { in.all = true; }},
+    {"", "--json", [](Invocation& in) { in.json = true; }},
     {"", "--no-save", [](Invocation& in) { in.no_save = true; }},
     {"", "--no-undo", [](Invocation& in) { in.cfg.undo = false; }},
     {"-y", "--sudo", [](Invocation& in) { in.cfg.approvals = ax::ApprovalMode::Sudo; }},
@@ -360,7 +368,10 @@ std::optional<int> parse_arguments(int argc, char** argv, Invocation& in) {
     } else if (!a.empty() && a[0] == '-') {
       std::fprintf(stderr, "serane: unknown option %s (try --help)\n", a.c_str());
       return 2;
-    } else if (in.prompt.empty() && in.command.empty() &&
+    } else if (in.prompt.empty() && in.command.empty() && !in.ask && a == "ask" && in.agent_id.empty()) {
+      // After -a, "ask" stays a word of the prompt for that agent.
+      in.ask = true;
+    } else if (in.prompt.empty() && in.command.empty() && !in.ask &&
                std::find(commands.begin(), commands.end(), a) != commands.end()) {
       in.command = a;
     } else if (in.command == "plugin") {
@@ -396,6 +407,9 @@ std::string conflict(const Invocation& in) {
   if (in.what.fork && !in.resuming()) return "--fork needs one of --continue, --resume and --session";
   if (in.at_set && !in.what.fork) return "--at needs --fork";
   if (in.all && in.command != "sessions") return "--all is only for serane sessions";
+  if (in.json && !in.ask) return "--json is only for serane ask";
+  if (in.json && !in.agent_id.empty()) return "--json can't be used with --agent";
+  if (in.ask && in.stay) return "serane ask runs one prompt, so it can't be used with --interactive";
   if ((in.resuming() || !in.attach_args.empty()) && (!in.agent_id.empty() || !in.command.empty()))
     return "--continue, --resume, --session and --attach can't be used with " +
            (in.agent_id.empty() ? in.command : std::string("--agent"));
@@ -441,7 +455,10 @@ bool read_environment(ax::Config& cfg, bool compact_at_set) {
 
 // ---------------------------------------------------------------- commands
 
+ax::AskReport report;  // filled in only for `serane ask --json`
+
 int fail(const std::string& why) {
+  report.error = why;
   std::fflush(stdout);
   std::fprintf(stderr, "serane: %s\n", ax::visible(why).c_str());
   return 1;
@@ -655,7 +672,10 @@ int run_session(Invocation& in, ax::Term& term, bool may_ask, const std::string&
   mcp.start(in.use_mcp ? mcp_servers(cfg.cwd, term, may_ask, cfg.plugins.get()) : ax::hook_servers(cfg.plugins.get()),
             cfg.cwd);  // connects while you type
   cfg.hooks = ax::connect_hooks(cfg.plugins.get(), mcp);
-  ax::TerminalFrontend fe(term, cfg.show_thinking);
+  const std::unique_ptr<ax::TerminalFrontend> frontend =
+      in.json ? std::make_unique<ax::AskFrontend>(term, cfg.show_thinking, report)
+              : std::make_unique<ax::TerminalFrontend>(term, cfg.show_thinking);
+  ax::TerminalFrontend& fe = *frontend;
   cfg.wakes = prompt.empty() && !in.no_wake;  // interactive sessions only: someone sees and approves woken turns
   cfg.leave_running = !prompt.empty();
   cfg.reasoning_summaries = prompt.empty() || isatty(STDOUT_FILENO);  // a script has no use for them
@@ -676,6 +696,8 @@ int run_session(Invocation& in, ax::Term& term, bool may_ask, const std::string&
   if (!prompt.empty()) {
     attach_all();
     rc = ax::exit_code(repl.run_user_turn(prompt));
+    report.session_id = repl.agent().session_id();
+    report.write(rc);  // here, since this ends in _Exit
     auto& processes = repl.agent().processes();
     if (rc != 130)  // the task may be a server to leave running, but Ctrl-C stops everything
       for (const auto& line : processes.leave_running()) term.styled(ax::ansi::yellow, "left running: " + ax::visible(line) + "\n");
@@ -693,6 +715,8 @@ int run_session(Invocation& in, ax::Term& term, bool may_ask, const std::string&
   std::fflush(stdout);
   std::_Exit(rc);  // MCP children get EOF on stdin and exit
 }
+
+int start(Invocation& in, const std::string& resume_token, const char* program);
 
 }  // namespace
 
@@ -715,11 +739,34 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "serane: --max-turns can't be used with --agent\n");
     return 2;
   }
+  if (!in.ask || !in.json) return start(in, resume_token, argv[0]);
+  report.take_stdout();
+  cfg.color = cfg.color && isatty(STDERR_FILENO);
+  const int rc = start(in, resume_token, argv[0]);
+  report.write(rc);  // a run that ended before the prompt did
+  return rc;
+}
+
+namespace {
+
+int start(Invocation& in, const std::string& resume_token, const char* program) {
+  ax::Config& cfg = in.cfg;
   if (!read_switches(in)) return 2;
   if (const std::string why = conflict(in); !why.empty()) {
+    report.error = why;
     std::fprintf(stderr, "serane: %s\n", why.c_str());
     return 2;
   }
+  // Read before Ctrl-C is caught, so it still stops a serane that waits for stdin.
+  if (in.ask && in.command.empty() && in.prompt.empty()) {
+    if (!isatty(STDIN_FILENO)) in.prompt = ax::trimmed(std::string(std::istreambuf_iterator<char>(std::cin), {}));
+    if (in.prompt.empty()) {
+      report.error = "serane ask needs a prompt, as arguments or on stdin";
+      std::fprintf(stderr, "serane: %s\n", report.error.c_str());
+      return 2;
+    }
+  }
+  report.ask_nothing_unseen();
   if (in.command == "acp" && in.prompt == "login") {  // how ACP clients start the sign-in that `serane acp` offers
     in.command = "login";
     in.prompt.clear();
@@ -750,5 +797,7 @@ int main(int argc, char** argv) {
   const bool may_ask = isatty(STDIN_FILENO);
   if (!in.command.empty() && in.command != "team") return run_command(in, term, may_ask);
   if (!in.agent_id.empty()) drive_agent(in, term, may_ask);
-  return run_session(in, term, may_ask, resume_token, argv[0]);
+  return run_session(in, term, may_ask, resume_token, program);
 }
+
+}  // namespace

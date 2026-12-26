@@ -82,6 +82,7 @@ Or pick a provider with `-s` (for example `serane -s anthropic`, `serane -s xai`
 ```sh
 serane                          # interactive session
 serane "add tests for the parser" # one-shot task
+serane ask --json "why did the build fail?"  # one-shot task with a JSON result
 serane -a claude                # drive Claude Code over ACP
 serane agents                   # list available ACP agents
 serane mcp                      # list tools from configured MCP servers
@@ -551,6 +552,29 @@ providers' keys are withheld as before.
 
 `serane "prompt"` exits 0 only if the turn finished, 130 if interrupted and 1 otherwise (API error, refusal, denied tool
 call, a limit or a reply that was cut off). `--max-turns <n>` stops after n model requests.
+
+`serane ask "prompt"` does the same, and reads the prompt from stdin when there is none on the command line
+(`git diff | serane ask`). With `--json`, stdout gets exactly one JSON object and everything else goes to stderr:
+
+```sh
+serane ask --json "summarize the current changes" | jq -r .final_output
+```
+
+| Field | What it holds |
+| --- | --- |
+| `final_output` | the model's last reply, after its last tool call |
+| `session_id` | the saved conversation, for `--session` (`null` with `--no-save`) |
+| `tool_calls` | `name`, `input`, `is_error`, `duration_ms` and `preview` (the first 500 bytes of the result) of each call |
+| `denied_approvals` | `name` and `input` of each call that was not approved |
+| `usage` | `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` |
+| `cost_usd` | at list prices; `null` if the price isn't known or a plan covers it |
+| `stop_reason` | such as `end_turn`, `denied` or `cancelled`; `null` if no turn ran |
+| `exit_code`, `error` | the exit status, and why it failed (`null` on success) |
+
+A call that needs approval asks on stderr only when stdin and stderr are both terminals. Otherwise it is refused and
+listed in `denied_approvals`; `--approvals` and `-y` say what may run unasked. A mistake in an option's spelling or value
+is reported on stderr alone, with status 2. `--json` can't be used with `--agent`. After `-a <agent>`, `ask` is just the first word of
+the prompt.
 
 ### Web search
 

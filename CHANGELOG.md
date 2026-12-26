@@ -2,6 +2,11 @@
 
 All notable changes to Serane are recorded here, by release version and date.
 
+## Unreleased
+
+- `serane ask [--json] "prompt"` runs one prompt for scripts, from the arguments or stdin. `--json` prints one JSON
+  object with the reply, tool calls, refused approvals, tokens, cost and error.
+
 ## 1.0.0 (2026-12-25)
 
 - Approval modes: `auto`, `ask`, `read` and `sudo` (`--sudo`, `-y`, `--approvals sudo`, `$SERANE_APPROVALS`, `/approvals`).
