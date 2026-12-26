@@ -10,79 +10,96 @@ for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(sig, signal.SIG_DFL)
 
 
+def text_of(block):
+    content = block["content"]
+    return content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    """Sends the owning Api's script, one reply for each request; the last one repeats."""
+
+    def log_message(self, *a): pass
+
+    def do_POST(self):
+        api = self.api
+        api.bodies.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+        n = len(api.bodies)
+        out = reply(api.script[min(n, len(api.script)) - 1], n)
+        self.send_response(200)
+        self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        try:
+            self.wfile.write(out)
+        except OSError:  # serane was stopped
+            pass
+
+
 class Api:
-    """Answers request i with script[i] (the last one repeats): text, or [tool, input] calls."""
+    """A mock Messages API for `script`, and the environment that points serane at it."""
 
     def __init__(self, script):
-        self.bodies = []
-        api = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a): pass
-
-            def do_POST(self):
-                api.bodies.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
-                n = len(api.bodies)
-                step = script[min(n, len(script)) - 1]
-                out = reply(step, n)
-                self.send_response(200)
-                self.send_header("content-length", str(len(out)))
-                self.end_headers()
-                try:
-                    self.wfile.write(out)
-                except OSError:
-                    pass
-
-        self.env = {"SERANE_APPROVALS": "ask", "PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_API_KEY": "test", "TMPDIR": tmp, "PY": sys.executable,
-                    "ANTHROPIC_BASE_URL": serve(servers, Handler)}
+        self.script, self.bodies = script, []
+        url = serve(servers, type("Handler", (Handler,), {"api": self}))
+        self.env = {"SERANE_APPROVALS": "ask", "PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_API_KEY": "test",
+                    "TMPDIR": tmp, "PY": sys.executable, "ANTHROPIC_BASE_URL": url}
 
     def results(self, body=-1):
         """The results in the last message of a request, as text."""
-        out = []
-        for b in self.bodies[body]["messages"][-1]["content"]:
-            if b["type"] == "tool_result":
-                c = b["content"]
-                out.append(c if isinstance(c, str) else "".join(x.get("text", "") for x in c))
-        return out
+        return [text_of(b) for b in self.bodies[body]["messages"][-1]["content"] if b["type"] == "tool_result"]
 
 
 SERVER = r"""
 import json, os, sys, time
 log = open(sys.argv[1], "a", buffering=1)
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-def tool(name, read_only=False, properties=None, **more):
-    return {"name": name, "description": f"The {name} tool." + more.pop("long", ""), "annotations": {"readOnlyHint": read_only},
-            "inputSchema": {"type": "object", "properties": properties or {}, **more}}
-TOOLS = [tool("issues", True), tool("close", properties={"id": {}}, required=["id"]), tool("write", properties={"path": {}, "text": {}}),
-         tool("text", True), tool("fails", True), tool("image", True), tool("slow", True), tool("error", True), tool("leak", True)]
-if os.environ.get("BIG"): TOOLS += [tool("big", True, long="x" * 1500), *[tool(f"filler{i}", True, long="y" * 300) for i in range(100)]]
+
+def tool(name, read_only=False, properties=None, long="", **schema):
+    return {"name": name, "description": f"The {name} tool." + long, "annotations": {"readOnlyHint": read_only},
+            "inputSchema": {"type": "object", "properties": properties or {}, **schema}}
+
+TOOLS = [tool("issues", True), tool("close", properties={"id": {}}, required=["id"]), tool("write", properties={"path": {}, "text": {}})]
+TOOLS += [tool(name, True) for name in ("text", "fails", "image", "slow", "error", "leak")]
+if os.environ.get("BIG"):
+    TOOLS += [tool("big", True, long="x" * 1500)] + [tool(f"filler{i}", True, long="y" * 300) for i in range(100)]
+
+def parts(*texts, **more):
+    return {"content": [{"type": "text", "text": t} for t in texts], **more}
+
+def issues(args):
+    found = [{"id": i, "open": i % 100 == 0, "body": "long text " * 50} for i in range(1000)]
+    return parts("see the structured content", structuredContent={"issues": found})
+
+def write(args):
+    open(args["path"], "w").write(args["text"])
+    return parts("written")
+
+def slow(args):
+    time.sleep(args.get("for", 30))
+    return parts("late")
+
+RESULTS = {"issues": issues, "write": write, "slow": slow,
+           "text": lambda args: parts("one", "two é"),
+           "fails": lambda args: parts("it broke", isError=True),
+           "image": lambda args: {"content": [{"type": "image", "mimeType": "image/png", "data": PNG}, *parts("a dot")["content"]]},
+           "leak": lambda args: parts(json.dumps(args))}
+
+def call(params):
+    name, args = params["name"], params["arguments"]
+    log.write(json.dumps([name, args]) + "\n")
+    if name == "error":
+        return {"error": {"code": -32000, "message": "no such thing"}}
+    return {"result": RESULTS[name](args) if name in RESULTS else parts("did " + name + json.dumps(args))}
+
+METHODS = {"initialize": lambda params: {"result": {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}}}},
+           "tools/list": lambda params: {"result": {"tools": TOOLS}},
+           "tools/call": call}
+
 for line in sys.stdin:
     m = json.loads(line)
-    if "id" not in m: continue
-    r, method = {"jsonrpc": "2.0", "id": m["id"]}, m["method"]
-    if method == "initialize": r["result"] = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}}}
-    elif method == "tools/list": r["result"] = {"tools": TOOLS}
-    elif method == "tools/call":
-        name, args = m["params"]["name"], m["params"]["arguments"]
-        log.write(json.dumps([name, args]) + "\n")
-        text = lambda t, **more: {"content": [{"type": "text", "text": t}], **more}
-        if name == "issues":
-            data = {"issues": [{"id": i, "open": i % 100 == 0, "body": "long text " * 50} for i in range(1000)]}
-            r["result"] = text("see the structured content", structuredContent=data)
-        elif name == "write":
-            open(args["path"], "w").write(args["text"])
-            r["result"] = text("written")
-        elif name == "text": r["result"] = {"content": [{"type": "text", "text": "one"}, {"type": "text", "text": "two é"}]}
-        elif name == "fails": r["result"] = text("it broke", isError=True)
-        elif name == "image": r["result"] = {"content": [{"type": "image", "mimeType": "image/png", "data": PNG}, {"type": "text", "text": "a dot"}]}
-        elif name == "slow":
-            time.sleep(args.get("for", 30))
-            r["result"] = text("late")
-        elif name == "error": r["error"] = {"code": -32000, "message": "no such thing"}
-        elif name == "leak": r["result"] = text(json.dumps(args))
-        else: r["result"] = text("did " + name + json.dumps(args))
-    else: r["error"] = {"code": -32601, "message": "no"}
-    print(json.dumps(r), flush=True)
+    if "id" not in m:
+        continue
+    answer = METHODS.get(m["method"], lambda params: {"error": {"code": -32601, "message": "no"}})
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], **answer(m.get("params"))}), flush=True)
 """
 
 
@@ -118,6 +135,21 @@ def note(result):
     return "\n".join(found)
 
 
+def output_of(fd, seconds):
+    """What a terminal program prints, until it closes or the time is up."""
+    end = time.time() + seconds
+    while time.time() < end:
+        if not select.select([fd], [], [], 0.2)[0]:
+            continue
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            return
+        if not data:
+            return
+        yield data
+
+
 def on_terminal(script, answers, args=("--no-save",)):
     """Runs serane on a terminal, with an answer for each approval. Returns what each one showed."""
     api = Api(script)
@@ -125,28 +157,19 @@ def on_terminal(script, answers, args=("--no-save",)):
     if pid == 0:
         os.chdir(ws)
         os.execve(SERANE, [SERANE, "--no-color", *args, "hi"], api.env)
-    out, shown, screens, end = b"", 0, [], time.time() + 40
-    while time.time() < end:
-        if not select.select([fd], [], [], 0.2)[0]:
-            continue
-        try:
-            data = os.read(fd, 65536)
-        except OSError:
-            break
-        if not data:
-            break
+    out, shown, screens, deadline = b"", 0, [], time.time() + 40
+    for data in output_of(fd, 40):
         out += data
-        if b"or type what to do instead: " in out[shown:]:
-            screens.append(out[shown:].decode())
-            shown = len(out)
-            if len(screens) > len(answers):
-                os.kill(pid, 9)
-                raise SystemExit(f"FAIL: asked too often\n{screens}")
-            answer = answers[len(screens) - 1]
-            if callable(answer):
-                answer = answer()
-            os.write(fd, answer.encode() + b"\n")
-    else:
+        if b"or type what to do instead: " not in out[shown:]:
+            continue
+        screens.append(out[shown:].decode())
+        shown = len(out)
+        if len(screens) > len(answers):
+            os.kill(pid, 9)
+            raise SystemExit(f"FAIL: asked too often\n{screens}")
+        answer = answers[len(screens) - 1]
+        os.write(fd, (answer() if callable(answer) else answer).encode() + b"\n")
+    if time.time() >= deadline:
         os.kill(pid, 9)
     os.waitpid(pid, 0)
     os.close(fd)
@@ -316,24 +339,30 @@ def test_parallel():
     check(result.split()[0] == "80" and "mcp__s__leak (80 calls)" in note(result), "calls at the same time each get their own result", result)
 
 
-def test_stopping():
-    api = Api([[bash(CALL + "mcp__s__slow; echo $? > slow.out; touch went-on")], "done"])
-    p = subprocess.Popen([SERANE, "-y", "--no-save", "hi"], cwd=ws, env=api.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, text=True)
+def start(command, **streams):
+    """serane running one bash call of `command`, in the background."""
+    api = Api([[bash(command)], "done"])
+    return subprocess.Popen([SERANE, "-y", "--no-save", "hi"], cwd=ws, env=api.env, stdin=subprocess.DEVNULL, **streams)
+
+
+def wait_for_calls(count):
     end = time.time() + 15
-    while not calls() and time.time() < end:
+    while len(calls()) < count and time.time() < end:
         time.sleep(0.05)
-    start = time.time()
+    return end
+
+
+def test_stopping():
+    p = start(CALL + "mcp__s__slow; echo $? > slow.out; touch went-on", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    wait_for_calls(1)
+    interrupted = time.time()
     p.send_signal(signal.SIGINT)
     out = p.communicate(timeout=15)[0]
-    check(p.returncode == 130 and time.time() - start < 4, "Ctrl-C stops a call that a command made, and the command", out)
+    check(p.returncode == 130 and time.time() - interrupted < 4, "Ctrl-C stops a call that a command made, and the command", out)
     check(not os.path.exists(f"{ws}/went-on") and not os.listdir(tmp), "and leaves nothing", str(os.listdir(tmp)))
 
-    api = Api([[bash(CALL + "mcp__s__slow > died.out 2>&1; echo $? >> died.out")], "done"])
-    p = subprocess.Popen([SERANE, "-y", "--no-save", "hi"], cwd=ws, env=api.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-    end = time.time() + 15
-    while len(calls()) < 2 and time.time() < end:
-        time.sleep(0.05)
+    p = start(CALL + "mcp__s__slow > died.out 2>&1; echo $? >> died.out", stdout=subprocess.DEVNULL)
+    end = wait_for_calls(2)
     p.kill()
     p.wait()
     died = ""
@@ -380,25 +409,28 @@ def test_untrusted():
           "and it's removed from what a command gets")
 
 
+def rpc(process, seen, number, method, params):
+    """One request of the editor protocol; approvals asked meanwhile are granted. Returns the result."""
+    def send(message):
+        process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+
+    send({"id": number, "method": method, "params": params})
+    for line in process.stdout:
+        message = json.loads(line)
+        seen.append(message)
+        if message.get("method") == "session/request_permission":
+            send({"id": message["id"], "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}})
+        elif message.get("id") == number:
+            return message["result"]
+
+
 def test_editors():
     api = Api([[bash(CALL + "mcp__s__close '{\"id\": 5}'")], "done"])
     p = subprocess.Popen([SERANE, "acp"], cwd=ws, env=api.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
     seen = []
-
-    def request(i, method, params):
-        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
-        for line in p.stdout:
-            m = json.loads(line)
-            seen.append(m)
-            if m.get("method") == "session/request_permission":
-                p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {
-                    "outcome": {"outcome": "selected", "optionId": "allow"}}}) + "\n")
-            elif m.get("id") == i:
-                return m["result"]
-
-    request(1, "initialize", {"protocolVersion": 1})
-    sid = request(2, "session/new", {"cwd": ws, "mcpServers": []})["sessionId"]
-    request(3, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]})
+    rpc(p, seen, 1, "initialize", {"protocolVersion": 1})
+    sid = rpc(p, seen, 2, "session/new", {"cwd": ws, "mcpServers": []})["sessionId"]
+    rpc(p, seen, 3, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]})
     p.stdin.close()
     p.wait(timeout=10)
     asked = [m["params"]["toolCall"] for m in seen if m.get("method") == "session/request_permission"]

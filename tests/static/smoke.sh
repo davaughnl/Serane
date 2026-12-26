@@ -9,34 +9,51 @@ set -u
 
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 failures=0
-base=""  # OPENAI_BASE_URL for the next run, empty for the default
+
+die() {
+  echo "FAIL $1"
+  exit 1
+}
+
+fail() {
+  echo "FAIL $1"
+  failures=$((failures + 1))
+}
 
 # The untrusted server: HTTPS on 127.0.0.1 with a certificate nobody trusts. Containers reach it on the host network.
-tmp=$(mktemp -d)
-openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -days 1 -keyout "$tmp/key.pem" -out "$tmp/cert.pem" \
-  >/dev/null 2>&1 || { echo "FAIL openssl couldn't make a certificate"; exit 1; }
-python3 - "$tmp" <<'PY' &
-import http.server, os, ssl, sys
-d = sys.argv[1]
-srv = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
-ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain(os.path.join(d, "cert.pem"), os.path.join(d, "key.pem"))
-srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
-open(os.path.join(d, "port.tmp"), "w").write(str(srv.server_address[1]))
-os.rename(os.path.join(d, "port.tmp"), os.path.join(d, "port"))
-srv.serve_forever()
-PY
-server=$!
-trap '{ kill $server; wait $server; } 2>/dev/null; rm -rf "$tmp"' EXIT
-i=0
-while [ ! -f "$tmp/port" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-[ -f "$tmp/port" ] || { echo "FAIL the untrusted test server didn't start"; exit 1; }
-untrusted="https://127.0.0.1:$(cat "$tmp/port")/v1"
+# Sets $untrusted to its address, and stops it when the script exits.
+start_untrusted_server() {
+  tmp=$(mktemp -d)
+  openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -days 1 -keyout "$tmp/key.pem" -out "$tmp/cert.pem" \
+    >/dev/null 2>&1 || die "openssl couldn't make a certificate"
+  python3 - "$tmp" <<'PY' &
+import http.server, pathlib, ssl, sys
 
-# pk <where> <args...>: the binary on this machine (where=host), or in that container image.
-pk() {
-  where=$1
-  shift
+folder = pathlib.Path(sys.argv[1])
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+server = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+server.socket = context.wrap_socket(server.socket, server_side=True)
+partial = folder / "port.tmp"
+partial.write_text(str(server.server_address[1]))
+partial.rename(folder / "port")  # appears only once it is complete
+server.serve_forever()
+PY
+  server=$!
+  trap '{ kill $server; wait $server; } 2>/dev/null; rm -rf "$tmp"' EXIT
+  tries=0
+  until [ -f "$tmp/port" ]; do
+    [ $tries -lt 100 ] || die "the untrusted test server didn't start"
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  untrusted="https://127.0.0.1:$(cat "$tmp/port")/v1"
+}
+
+# serane <where> <base URL or ""> <args...>: the binary on this machine (where=host), or in that container image.
+serane() {
+  where=$1 base=$2
+  shift 2
   if [ "$where" = host ]; then
     env OPENAI_API_KEY=wrong ${base:+OPENAI_BASE_URL=$base} "$bin" "$@"
   else
@@ -46,47 +63,46 @@ pk() {
 }
 
 acp_initialize() {
-  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}' |
-    pk "$1" acp
+  request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}'
+  printf '%s\n' "$request" | serane "$1" "" acp
 }
 
-check() {  # check <name> <expected text> <command...>
+# expect <name> <text in the output> <command...>
+expect() {
   name=$1 want=$2
   shift 2
   out=$("$@" 2>&1)
-  if printf '%s' "$out" | grep -q -- "$want"; then
-    echo "ok   $name"
-  else
-    echo "FAIL $name: wanted \"$want\", got: $out"
-    failures=$((failures + 1))
-  fi
+  case $out in
+    *"$want"*) echo "ok   $name" ;;
+    *) fail "$name: wanted \"$want\", got: $out" ;;
+  esac
 }
 
 suite() {
-  check "$1: version" "serane " pk "$1" --version
-  check "$1: acp initialize" '"agentInfo":{"name":"serane"' acp_initialize "$1"
-  base=""
-  check "$1: TLS to a trusted host" "HTTP 401" pk "$1" models -s openai
-  base=$untrusted
-  check "$1: TLS to an untrusted host" "certificate" pk "$1" models -s openai
-  base=""
+  expect "$1: version" "serane " serane "$1" "" --version
+  expect "$1: acp initialize" '"agentInfo":{"name":"serane"' acp_initialize "$1"
+  expect "$1: TLS to a trusted host" "HTTP 401" serane "$1" "" models -s openai
+  expect "$1: TLS to an untrusted host" "certificate" serane "$1" "$untrusted" models -s openai
 }
 
-if ! file "$bin" | grep -q "statically linked"; then
-  echo "FAIL $bin isn't statically linked: $(file "$bin")"
-  failures=$((failures + 1))
-fi
+has_docker() {
+  command -v docker >/dev/null && docker info >/dev/null 2>&1
+}
 
-case "$(uname -s)" in
-  Linux) suite host ;;
-  *) echo "skip host: not Linux" ;;
-esac
-if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+start_untrusted_server
+file "$bin" | grep -q "statically linked" || fail "$bin isn't statically linked: $(file "$bin")"
+
+if [ "$(uname -s)" = Linux ]; then
+  suite host
+else
+  echo "skip host: not Linux"
+fi
+if has_docker; then
   suite busybox:stable  # no certificates: the embedded bundle
   suite alpine:3        # the system's /etc/ssl/certs/ca-certificates.crt
 else
   echo "skip containers: no Docker"
 fi
 
-if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; fi
+[ "$failures" -eq 0 ] && echo "all passed" || echo "$failures failed"
 exit "$failures"

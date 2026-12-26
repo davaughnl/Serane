@@ -44,8 +44,9 @@ bool take_number(std::string_view& text, size_t& out) {
 // "3" or "2-5".
 bool parse_turns(std::string_view text, size_t& first, size_t& last) {
   if (!take_number(text, first)) return false;
-  last = first;
-  if (!text.empty()) {
+  if (text.empty()) {
+    last = first;
+  } else {
     if (text.front() != '-') return false;
     text.remove_prefix(1);
     if (!take_number(text, last)) return false;

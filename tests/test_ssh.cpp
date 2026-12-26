@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -26,202 +27,332 @@ using namespace ax;
 static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #x); ++failures; } } while (0)
 
-static bool parse(const std::vector<std::string>& args, SshOptions& o, std::string& error) {
-  o = {};
-  error.clear();
-  return parse_ssh_options(args, o, error);
+// ---- options ----
+
+struct Parsed {
+  SshOptions options;
+  std::string error;
+  bool ok;
+};
+
+static Parsed parse(const std::vector<std::string>& args) {
+  Parsed p;
+  p.ok = parse_ssh_options(args, p.options, p.error);
+  return p;
 }
 
-static void test_options() {
-  SshOptions o;
-  std::string e;
-  CHECK(parse({"me@box", "why", "is it down?"}, o, e) && o.host == "me@box" && o.prompt == "why is it down?" && o.approvals == "auto");
-  CHECK(parse({"--port", "2222", "-i", "key", "box", "-m", "x", "--dir", "/etc", "--", "-y"}, o, e) && o.model == "x" && o.dir == "/etc" &&
-        o.prompt == "-y" && o.approvals == "auto" && o.ssh_args == std::vector<std::string>({"-p", "2222", "-i", "key"}));
-  CHECK(!parse({}, o, e) && !parse({"box", "--nope"}, o, e) && !parse({"box", "-m"}, o, e));
-  CHECK(!parse({"--", "-oProxyCommand=evil"}, o, e));  // it would be an option to ssh
-  CHECK(!parse({"-s", "2222", "box"}, o, e) && e.find("--port 2222") != std::string::npos);
-  CHECK(!parse({"box", "--approvals", "sure"}, o, e) && !parse({"box", "--max-requests", "0"}, o, e));
+static void test_prompt_and_defaults() {
+  const Parsed p = parse({"me@box", "why", "is it down?"});
+  CHECK(p.ok);
+  CHECK(p.options.host == "me@box");
+  CHECK(p.options.prompt == "why is it down?");
+  CHECK(p.options.approvals == "auto");
+}
+
+static void test_flags() {
+  const Parsed p = parse({"--port", "2222", "-i", "key", "box", "-m", "x", "--dir", "/etc", "--", "-y"});
+  CHECK(p.ok);
+  CHECK(p.options.model == "x");
+  CHECK(p.options.dir == "/etc");
+  CHECK(p.options.prompt == "-y");  // after --, so not a flag
+  CHECK(p.options.approvals == "auto");
+  CHECK(p.options.ssh_args == std::vector<std::string>({"-p", "2222", "-i", "key"}));
+}
+
+static void test_rejected_options() {
+  const std::vector<std::string> rejected[] = {
+      {},
+      {"box", "--nope"},
+      {"box", "-m"},
+      {"--", "-oProxyCommand=evil"},  // it would be an option to ssh
+      {"box", "--approvals", "sure"},
+      {"box", "--max-requests", "0"},
+  };
+  for (const auto& args : rejected) CHECK(!parse(args).ok);
+
+  const Parsed port = parse({"-s", "2222", "box"});
+  CHECK(!port.ok);
+  CHECK(port.error.find("--port 2222") != std::string::npos);
+}
+
+// ---- what the setup script reports ----
+
+static std::optional<RemoteHost> remote_host(const std::string& output) {
+  RemoteHost host;
+  std::string error;
+  if (!parse_remote_host(output, host, error)) return std::nullopt;
+  return host;
 }
 
 static void test_host() {
-  RemoteHost h;
-  std::string e;
-  CHECK(parse_remote_host("Welcome!\nserane-ssh:Linux aarch64 /tmp/serane-ssh.Ab12\n", h, e) && h.os == "Linux" && h.arch == "arm64" &&
-        h.dir == "/tmp/serane-ssh.Ab12");
-  CHECK(parse_remote_host("serane-ssh:Linux riscv64 /tmp/serane-ssh.a\r\n", h, e) && h.arch.empty());
-  for (const char* bad : {"", "serane-ssh:Linux x86_64", "serane-ssh:Linux x86_64 /", "serane-ssh:Linux x86_64 /home",
-                          "serane-ssh:Linux x86_64 /tmp/serane-ssh.a;id", "serane-ssh:Linux x86_64 /tmp/serane-ssh.a/../..",
-                          "serane-ssh:Linux x86_64 /tmp/serane-ssh.a'b", "serane-ssh:Linux x86_64 /tmp/serane-ssh.a b"})
-    CHECK(!parse_remote_host(bad, h, e));
+  const auto arm = remote_host("Welcome!\nserane-ssh:Linux aarch64 /tmp/serane-ssh.Ab12\n");
+  CHECK(arm && arm->os == "Linux" && arm->arch == "arm64" && arm->dir == "/tmp/serane-ssh.Ab12");
+  const auto unknown = remote_host("serane-ssh:Linux riscv64 /tmp/serane-ssh.a\r\n");
+  CHECK(unknown && unknown->arch.empty());
+
+  // No line, no folder, or a folder that isn't one the script makes.
+  CHECK(!remote_host(""));
+  CHECK(!remote_host("serane-ssh:Linux x86_64"));
+  for (const char* dir : {"/", "/home", "/tmp/serane-ssh.a;id", "/tmp/serane-ssh.a/../..", "/tmp/serane-ssh.a'b", "/tmp/serane-ssh.a b"})
+    CHECK(!remote_host(std::string("serane-ssh:Linux x86_64 ") + dir));
 }
 
 static void test_quote() {
-  const std::string text = "it's $HOME `id` \"x\"\n\\ end";
-  const ProcResult r = run_process({"/bin/sh", "-c", "printf '%s' " + shell_quote(text)}, "/", 5000);
-  CHECK(r.output == text);
+  const std::string hostile = "it's $HOME `id` \"x\"\n\\ end";
+  CHECK(run_process({"/bin/sh", "-c", "printf '%s' " + shell_quote(hostile)}, "/", 5000).output == hostile);
 }
+
+// ---- commands that only look ----
 
 static void test_read_only() {
-  auto ok = [](std::vector<std::string> w) { return read_only_segment(w); };
-  CHECK(ok({"systemctl", "status", "nginx"}) && ok({"systemctl", "--failed"}) && ok({"journalctl", "-u", "nginx", "--no-pager", "-n", "50"}));
-  CHECK(ok({"ss", "-tlnp"}) && ok({"docker", "ps", "-a"}) && ok({"docker", "logs", "--tail", "20", "web"}) && ok({"/usr/sbin/nginx", "-t"}));
-  CHECK(!ok({"systemctl", "restart", "nginx"}) && !ok({"systemctl", "-H", "other", "status"}) && !ok({"systemctl", "--user", "stop", "x"}));
-  CHECK(!ok({"journalctl", "--vacuum-size=1M"}) && !ok({"journalctl", "--rotate"}) && !ok({"ss", "-K", "dst", "1.2.3.4"}));
-  CHECK(!ok({"docker", "rm", "web"}) && !ok({"docker", "exec", "web", "sh"}) && !ok({"docker", "-H", "x", "ps"}) && !ok({"dmesg", "-C"}));
-  CHECK(!ok({"nginx"}) && !ok({"nginx", "-s", "stop"}) && !ok({"nginx", "-t", "-c", "/tmp/x"}));
+  using Command = std::vector<std::string>;
+  const Command looks[] = {
+      {"systemctl", "status", "nginx"},
+      {"systemctl", "--failed"},
+      {"journalctl", "-u", "nginx", "--no-pager", "-n", "50"},
+      {"ss", "-tlnp"},
+      {"docker", "ps", "-a"},
+      {"docker", "logs", "--tail", "20", "web"},
+      {"/usr/sbin/nginx", "-t"},
+  };
+  const Command changes[] = {
+      {"systemctl", "restart", "nginx"},
+      {"systemctl", "-H", "other", "status"},
+      {"systemctl", "--user", "stop", "x"},
+      {"journalctl", "--vacuum-size=1M"},
+      {"journalctl", "--rotate"},
+      {"ss", "-K", "dst", "1.2.3.4"},
+      {"docker", "rm", "web"},
+      {"docker", "exec", "web", "sh"},
+      {"docker", "-H", "x", "ps"},
+      {"dmesg", "-C"},
+      {"nginx"},
+      {"nginx", "-s", "stop"},
+      {"nginx", "-t", "-c", "/tmp/x"},
+  };
+  for (const Command& command : looks) CHECK(read_only_segment(command));
+  for (const Command& command : changes) CHECK(!read_only_segment(command));
 }
 
-// A provider that keeps what it is sent. It refuses the first request that has the token "old".
-struct Upstream {
-  int fd = -1, port = 0;
+// ---- the relay ----
+
+static bool contains(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
+
+static sockaddr_in loopback(int port) {
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = htons(static_cast<uint16_t>(port));
+  return address;
+}
+
+static void send_text(int fd, const std::string& text) { (void)!write(fd, text.data(), text.size()); }
+
+// Appends what arrives to `data` until `complete` says so or the other end closes.
+template <typename Complete>
+static void receive(int fd, std::string& data, Complete complete) {
+  char buffer[4096];
+  while (!complete(data)) {
+    const ssize_t got = recv(fd, buffer, sizeof buffer, 0);
+    if (got <= 0) return;
+    data.append(buffer, static_cast<size_t>(got));
+  }
+}
+
+// A provider that keeps what it is sent. It refuses requests that have the token "old".
+class Upstream {
+ public:
   std::string seen;
-  std::string reply = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello";
-  std::thread thread;
-  Upstream() {
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t n = sizeof a;
-    bind(fd, reinterpret_cast<sockaddr*>(&a), n);
-    listen(fd, 8);
-    getsockname(fd, reinterpret_cast<sockaddr*>(&a), &n);
-    port = ntohs(a.sin_port);
-    thread = std::thread([this] {
-      for (;;) {
-        const int c = accept(fd, nullptr, nullptr);
-        if (c < 0) return;
-        std::string in;
-        char buf[4096];
-        while (in.find("\r\n\r\n") == std::string::npos || (in.find("{}") == std::string::npos && in.starts_with("POST"))) {
-          const ssize_t got = recv(c, buf, sizeof buf, 0);
-          if (got <= 0) break;
-          in.append(buf, static_cast<size_t>(got));
-        }
-        if (in.starts_with("QUIT")) { close(c); return; }
-        seen += in;
-        const std::string out = in.find("Bearer old") != std::string::npos ? "HTTP/1.1 401 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n" : reply;
-        (void)!write(c, out.data(), out.size());
-        close(c);
-      }
-    });
+
+  Upstream() : listener_(socket(AF_INET, SOCK_STREAM, 0)) {
+    sockaddr_in address = loopback(0);
+    socklen_t size = sizeof address;
+    bind(listener_, reinterpret_cast<sockaddr*>(&address), size);
+    listen(listener_, 8);
+    getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &size);
+    port_ = ntohs(address.sin_port);
+    thread_ = std::thread(&Upstream::serve, this);
   }
+
   ~Upstream() {
-    const int c = socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    a.sin_port = htons(static_cast<uint16_t>(port));
-    (void)!connect(c, reinterpret_cast<sockaddr*>(&a), sizeof a);
-    (void)!write(c, "QUIT\r\n\r\n", 8);
-    thread.join();
-    close(c), close(fd);
+    const int stop = socket(AF_INET, SOCK_STREAM, 0);
+    const sockaddr_in address = loopback(port_);
+    (void)!connect(stop, reinterpret_cast<const sockaddr*>(&address), sizeof address);
+    send_text(stop, "QUIT\r\n\r\n");
+    thread_.join();
+    close(stop);
+    close(listener_);
   }
+
+  std::string url() const { return "http://127.0.0.1:" + std::to_string(port_); }
+
+ private:
+  // A POST's body is "{}" here, so it is complete once that arrives.
+  static bool whole(const std::string& request) {
+    return contains(request, "\r\n\r\n") && (!request.starts_with("POST") || contains(request, "{}"));
+  }
+
+  void serve() {
+    static const std::string hello = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello";
+    static const std::string refused = "HTTP/1.1 401 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    for (;;) {
+      const int client = accept(listener_, nullptr, nullptr);
+      if (client < 0) return;
+      std::string request;
+      receive(client, request, whole);
+      const bool quit = request.starts_with("QUIT");
+      if (!quit) {
+        seen += request;
+        send_text(client, contains(request, "Bearer old") ? refused : hello);
+      }
+      close(client);
+      if (quit) return;
+    }
+  }
+
+  int listener_, port_ = 0;
+  std::thread thread_;
 };
 
+// The reply is complete at its content-length, or at the last chunk.
+static bool reply_complete(const std::string& reply) {
+  const size_t body = reply.find("\r\n\r\n"), length = reply.find("content-length: ");
+  if (body == std::string::npos) return false;
+  if (length == std::string::npos) return reply.ends_with("0\r\n\r\n");
+  return reply.size() - body - 4 >= std::stoul(reply.substr(length + 16));
+}
+
 static std::string ask(const std::string& path, const std::string& request) {
-  const int c = socket(AF_UNIX, SOCK_STREAM, 0);
-  sockaddr_un a{};
-  a.sun_family = AF_UNIX;
-  std::strncpy(a.sun_path, path.c_str(), sizeof a.sun_path - 1);
-  if (connect(c, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) return close(c), "no connection";
-  (void)!write(c, request.data(), request.size());
-  // Until the reply is complete, or the relay hangs up.
-  std::string out;
-  char buf[4096];
-  for (ssize_t n; (n = recv(c, buf, sizeof buf, 0)) > 0;) {
-    out.append(buf, static_cast<size_t>(n));
-    const size_t body = out.find("\r\n\r\n"), length = out.find("content-length: ");
-    if (body == std::string::npos) continue;
-    if (length == std::string::npos ? out.ends_with("0\r\n\r\n") : out.size() - body - 4 >= std::stoul(out.substr(length + 16))) break;
-  }
-  close(c);
-  return out;
+  const int client = socket(AF_UNIX, SOCK_STREAM, 0);
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  std::strncpy(address.sun_path, path.c_str(), sizeof address.sun_path - 1);
+  if (connect(client, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0) return close(client), "no connection";
+  send_text(client, request);
+  std::string reply;
+  receive(client, reply, reply_complete);  // or until the relay hangs up
+  close(client);
+  return reply;
 }
 
 static std::string post(const std::string& path, const std::string& headers = "") {
   return "POST " + path + " HTTP/1.1\r\nHost: x\r\n" + headers + "Content-Length: 2\r\n\r\n{}";
 }
 
-static void test_relay() {
-  char dir[] = "/tmp/serane-relay-XXXXXX";
-  if (!mkdtemp(dir)) return void(++failures);
-  const std::string path = std::string(dir) + "/s";
+static void forwards_with_its_own_key(const std::string& path, Upstream& up) {
+  const std::string got = ask(path, post("/model/v1/messages", "anthropic-beta: b1\r\nx-api-key: other\r\nx-evil: 1\r\n"));
+  CHECK(got.starts_with("HTTP/1.1 200"));
+  CHECK(got.ends_with("\r\n5\r\nhello\r\n0\r\n\r\n"));
+  CHECK(contains(up.seen, "x-api-key: the-key"));
+  CHECK(contains(up.seen, "anthropic-beta: b1"));
+  CHECK(!contains(up.seen, "other"));
+  CHECK(!contains(up.seen, "x-evil"));
+  up.seen.clear();
+}
+
+static void refuses_everything_else(const std::string& path, const Upstream& up) {
+  for (const std::string& request : {post("/v1/messages"), post("/model/v1/files"), post("/model/v1/messages?x=1"), post("/model/../x"),
+                                     post("http://127.0.0.1/"), std::string("DELETE /models HTTP/1.1\r\n\r\n")})
+    CHECK(ask(path, request).starts_with("HTTP/1.1 404"));
+  CHECK(ask(path, post("/web")).starts_with("HTTP/1.1 400"));  // only web searches
+  CHECK(ask(path, "POST /model/v1/messages HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n").empty());
+  CHECK(ask(path, "POST /model/v1/messages HTTP/1.1\r\ncontent-length: 99999999999\r\n\r\n").empty());
+  CHECK(up.seen.empty());
+}
+
+static void test_relay(const std::string& path) {
   Upstream up;
   Config cfg;
   cfg.api = Api::AnthropicMessages;
-  cfg.base_url = "http://127.0.0.1:" + std::to_string(up.port);
+  cfg.base_url = up.url();
   cfg.api_key = "the-key";
-  std::string error;
   {
     Relay relay(cfg, 3);
+    std::string error;
     CHECK(relay.start(path, error));
     struct stat st {};
     CHECK(stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
-    const std::string got = ask(path, post("/model/v1/messages", "anthropic-beta: b1\r\nx-api-key: other\r\nx-evil: 1\r\n"));
-    CHECK(got.starts_with("HTTP/1.1 200") && got.ends_with("\r\n5\r\nhello\r\n0\r\n\r\n"));
-    CHECK(up.seen.find("x-api-key: the-key") != std::string::npos && up.seen.find("anthropic-beta: b1") != std::string::npos);
-    CHECK(up.seen.find("other") == std::string::npos && up.seen.find("x-evil") == std::string::npos);
-    up.seen.clear();
-    for (const std::string& bad : {post("/v1/messages"), post("/model/v1/files"), post("/model/v1/messages?x=1"), post("/model/../x"),
-                                   post("http://127.0.0.1/"), std::string("DELETE /models HTTP/1.1\r\n\r\n")})
-      CHECK(ask(path, bad).starts_with("HTTP/1.1 404"));
-    CHECK(ask(path, post("/web")).starts_with("HTTP/1.1 400"));                   // only web searches
-    CHECK(ask(path, "POST /model/v1/messages HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n").empty());
-    CHECK(ask(path, "POST /model/v1/messages HTTP/1.1\r\ncontent-length: 99999999999\r\n\r\n").empty());
-    CHECK(up.seen.empty() && !relay.reached_limit());
+    forwards_with_its_own_key(path, up);
+    refuses_everything_else(path, up);
+    CHECK(!relay.reached_limit());
+
+    // Listing models is free; model requests count towards the limit of 3.
     (void)ask(path, "GET /models HTTP/1.1\r\n\r\n");
     CHECK(up.seen.starts_with("GET /v1/models?limit=1000 "));
     up.seen.clear();
-    CHECK(ask(path, post("/model/v1/messages")).starts_with("HTTP/1.1 403") && up.seen.empty() && relay.reached_limit());
+    CHECK(ask(path, post("/model/v1/messages")).starts_with("HTTP/1.1 403"));
+    CHECK(up.seen.empty());
+    CHECK(relay.reached_limit());
     CHECK(relay.model_requests() == 1);
   }
   CHECK(access(path.c_str(), F_OK) != 0);
-  // A sign-in that has expired is refreshed here, once, and the server never hears of it.
-  up.seen.clear();
-  cfg.api = Api::OpenAIResponses;
-  cfg.api_key.clear();
-  cfg.get_token = [](std::string& token, std::string&, const std::string& rejected) { return token = rejected == "old" ? "new" : "old", true; };
-  {
-    Relay relay(cfg, 3);
-    CHECK(relay.start(path, error));
-    CHECK(ask(path, post("/model/responses")).starts_with("HTTP/1.1 200"));
-    CHECK(up.seen.find("Bearer old") < up.seen.find("Bearer new") && up.seen.find("Bearer new") != std::string::npos);
-  }
-  rmdir(dir);
 }
 
-static void test_credentials() {
+// A sign-in that has expired is refreshed here, once, and the server never hears of it.
+static void test_relay_refreshes_sign_in(const std::string& path) {
+  Upstream up;
   Config cfg;
-  std::vector<std::string> h = {"anthropic-beta: a"};
-  std::string token, error;
+  cfg.api = Api::OpenAIResponses;
+  cfg.base_url = up.url();
+  cfg.get_token = [](std::string& token, std::string&, const std::string& rejected) {
+    token = rejected == "old" ? "new" : "old";
+    return true;
+  };
+  Relay relay(cfg, 3);
+  std::string error;
+  CHECK(relay.start(path, error));
+  CHECK(ask(path, post("/model/responses")).starts_with("HTTP/1.1 200"));
+  CHECK(contains(up.seen, "Bearer new"));
+  CHECK(up.seen.find("Bearer old") < up.seen.find("Bearer new"));
+}
+
+// ---- credentials ----
+
+static void test_oauth_headers() {
+  Config cfg;
   cfg.api = Api::AnthropicMessages;
   cfg.auth_token = "t";
-  CHECK(add_credentials(cfg, "", h, token, error) && h == std::vector<std::string>({"anthropic-beta: a,oauth-2025-04-20", "authorization: Bearer t"}));
-  // A description for the server has nothing secret, and is a models.json that serane takes.
-  Provider p;
-  p.id = p.label = "mine";
-  p.api = Api::OpenAICompletions;
-  p.base_url = "https://user-secret.example.com";
-  p.key_env = "MY_KEY";
-  p.models = {{"m", 1000, 100, true}};
-  p.headers["x-team"] = "literal-secret";
-  const std::string text = describe_provider(p).dump();
-  CHECK(text.find("secret") == std::string::npos && text.find("MY_KEY") == std::string::npos);
+  std::vector<std::string> headers = {"anthropic-beta: a"};
+  std::string token, error;
+  CHECK(add_credentials(cfg, "", headers, token, error));
+  CHECK(headers == std::vector<std::string>({"anthropic-beta: a,oauth-2025-04-20", "authorization: Bearer t"}));
+}
+
+// A description for the server has nothing secret, and is a models.json that serane takes.
+static void test_provider_description() {
+  Provider mine;
+  mine.id = mine.label = "mine";
+  mine.api = Api::OpenAICompletions;
+  mine.base_url = "https://user-secret.example.com";
+  mine.key_env = "MY_KEY";
+  mine.models = {{"m", 1000, 100, true}};
+  mine.headers["x-team"] = "literal-secret";
+
+  const std::string text = describe_provider(mine).dump();
+  CHECK(!contains(text, "secret"));
+  CHECK(!contains(text, "MY_KEY"));
   std::vector<Provider> list;
-  CHECK(merge_provider_config(list, json::parse(text), error) && list.size() == 1 && list[0].models[0].context_window == 1000 &&
-        list[0].models[0].reasoning && list[0].api == Api::OpenAICompletions);
+  std::string error;
+  CHECK(merge_provider_config(list, json::parse(text), error));
+  CHECK(list.size() == 1);
+  CHECK(list.size() == 1 && list[0].api == Api::OpenAICompletions && list[0].models[0].context_window == 1000 && list[0].models[0].reasoning);
 }
 
 int main() {
   curl_global_init(CURL_GLOBAL_DEFAULT);
-  test_options();
-  test_host();
-  test_quote();
-  test_read_only();
-  test_relay();
-  test_credentials();
+  for (void (*test)() : {test_prompt_and_defaults, test_flags, test_rejected_options, test_host, test_quote, test_read_only,
+                         test_oauth_headers, test_provider_description})
+    test();
+
+  char dir[] = "/tmp/serane-relay-XXXXXX";
+  if (mkdtemp(dir)) {
+    const std::string path = std::string(dir) + "/s";
+    test_relay(path);
+    test_relay_refreshes_sign_in(path);
+    rmdir(dir);
+  } else {
+    ++failures;
+  }
   if (failures) return std::fprintf(stderr, "%d failed\n", failures), 1;
   std::puts("ssh: all passed");
 }

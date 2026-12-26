@@ -71,7 +71,7 @@ class Api:
 class Terminal:
     """Runs serane in a PTY and keeps what it prints."""
 
-    def __init__(self, api, ws, home, args=(), plain=True, env=None, mcp=False):
+    def __init__(self, api, ws, home, args=(), plain=True, env=None, mcp=False, exe=SERANE):
         self.raw = b""
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -83,7 +83,7 @@ class Terminal:
                 os.environ.update(env)
             os.chdir(ws)
             time.sleep(0.1)  # until the size is set
-            os.execv(SERANE, [SERANE, *([] if mcp else ["--no-mcp"]), *args])
+            os.execv(exe, [exe, *([] if mcp else ["--no-mcp"]), *args])
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, COLS * CW, ROWS * CH))
         self.before = termios.tcgetattr(self.fd)
 

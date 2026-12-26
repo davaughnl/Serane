@@ -10,28 +10,32 @@ namespace ax {
 
 enum class Api { AnthropicMessages, OpenAIResponses, OpenAICompletions };
 
-inline std::string_view api_name(Api api) {
-  switch (api) {
-    case Api::AnthropicMessages: return "anthropic-messages";
-    case Api::OpenAIResponses: return "openai-responses";
-    case Api::OpenAICompletions: return "openai-completions";
-  }
-  return {};
+struct ApiInfo {
+  Api api;
+  std::string_view name;  // as configuration writes it
+  std::string_view path;  // appended to the provider's base URL
+};
+
+inline constexpr ApiInfo kApis[] = {
+    {Api::AnthropicMessages, "anthropic-messages", "/v1/messages"},
+    {Api::OpenAIResponses, "openai-responses", "/responses"},
+    {Api::OpenAICompletions, "openai-completions", "/chat/completions"},
+};
+
+// Empty strings for a value outside the enum.
+inline ApiInfo api_info(Api api) {
+  for (const ApiInfo& info : kApis)
+    if (info.api == api) return info;
+  return {api, {}, {}};
 }
+
+inline std::string_view api_name(Api api) { return api_info(api).name; }
+inline std::string_view request_path(Api api) { return api_info(api).path; }
 
 inline bool parse_api(std::string_view name, Api& api) {
-  for (Api candidate : {Api::AnthropicMessages, Api::OpenAIResponses, Api::OpenAICompletions})
-    if (name == api_name(candidate)) { api = candidate; return true; }
+  for (const ApiInfo& info : kApis)
+    if (info.name == name) return api = info.api, true;
   return false;
-}
-
-inline std::string_view request_path(Api api) {
-  switch (api) {
-    case Api::AnthropicMessages: return "/v1/messages";
-    case Api::OpenAIResponses: return "/responses";
-    case Api::OpenAICompletions: return "/chat/completions";
-  }
-  return {};
 }
 
 struct CompletionsOptions {

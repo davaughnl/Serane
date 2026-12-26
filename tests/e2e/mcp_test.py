@@ -12,42 +12,44 @@ def check(ok, what, detail=""):
     print("ok:", what)
 
 
+def text_of(block):
+    """The text of a tool result, or of a text block."""
+    content = block.get("content")
+    if isinstance(content, str): return content
+    if content is None: return block.get("text", "")
+    return "".join(x.get("text", "") for x in content)
+
+
+def reply_blocks(step, n):
+    """The n-th reply, as (content block, delta) pairs and a stop reason: the text of `step`, or the calls it lists."""
+    if isinstance(step, str):
+        return [({"type": "text", "text": ""}, {"type": "text_delta", "text": step})], "end_turn"
+    return [({"type": "tool_use", "id": f"t{n}_{i}", "name": name, "input": {}},
+             {"type": "input_json_delta", "partial_json": json.dumps(arg)}) for i, (name, arg) in enumerate(step)], "tool_use"
+
+
+def event_stream(blocks, stop):
+    events = [("message_start", {"message": {"usage": {"input_tokens": 1}}})]
+    for i, (block, delta) in enumerate(blocks):
+        deltas = [("content_block_delta", {"index": i, "delta": delta})] if delta else []
+        events += [("content_block_start", {"index": i, "content_block": block}), *deltas, ("content_block_stop", {"index": i})]
+    events += [("message_delta", {"delta": {"stop_reason": stop}, "usage": {"output_tokens": 1}}), ("message_stop", {})]
+    return "".join(f"event: {e}\ndata: {json.dumps({'type': e, **d})}\n\n" for e, d in events).encode()
+
+
 class Api:
     """Answers request i with script[i] (the last one repeats): text, [tool, input] calls, or a function of the
     request that gives one. Compaction requests get a summary, and are kept apart."""
 
     def __init__(self, script):
-        self.bodies, self.times = [], []
+        self.script, self.bodies, self.times = script, [], []
         api = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a): pass
 
             def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-                if "compaction" in body:
-                    blocks, stop = [({"type": "compaction", "content": "summary", "signature": "S"}, None)], "compaction"
-                else:
-                    api.bodies.append(body)
-                    api.times.append(time.time())
-                    n = len(api.bodies)
-                    step = script[min(n, len(script)) - 1]
-                    if callable(step):
-                        step = step(body)
-                    if isinstance(step, str):
-                        blocks, stop = [({"type": "text", "text": ""}, {"type": "text_delta", "text": step})], "end_turn"
-                    else:
-                        stop = "tool_use"
-                        blocks = [({"type": "tool_use", "id": f"t{n}_{i}", "name": name, "input": {}},
-                                   {"type": "input_json_delta", "partial_json": json.dumps(arg)}) for i, (name, arg) in enumerate(step)]
-                events = [("message_start", {"message": {"usage": {"input_tokens": 1}}})]
-                for i, (block, delta) in enumerate(blocks):
-                    events.append(("content_block_start", {"index": i, "content_block": block}))
-                    if delta:
-                        events.append(("content_block_delta", {"index": i, "delta": delta}))
-                    events.append(("content_block_stop", {"index": i}))
-                events += [("message_delta", {"delta": {"stop_reason": stop}, "usage": {"output_tokens": 1}}), ("message_stop", {})]
-                out = "".join(f"event: {e}\ndata: {json.dumps({'type': e, **d})}\n\n" for e, d in events).encode()
+                out = api.answer(json.loads(self.rfile.read(int(self.headers["content-length"]))))
                 self.send_response(200)
                 self.send_header("content-length", str(len(out)))
                 self.end_headers()
@@ -59,17 +61,21 @@ class Api:
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.env = { "SERANE_APPROVALS": "ask","PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_API_KEY": "test",
+        self.env = {"SERANE_APPROVALS": "ask", "PATH": os.environ["PATH"], "HOME": home, "ANTHROPIC_API_KEY": "test",
                     "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{self.server.server_port}"}
+
+    def answer(self, body):
+        if "compaction" in body:
+            return event_stream([({"type": "compaction", "content": "summary", "signature": "S"}, None)], "compaction")
+        self.bodies.append(body)
+        self.times.append(time.time())
+        n = len(self.bodies)
+        step = self.script[min(n, len(self.script)) - 1]
+        return event_stream(*reply_blocks(step(body) if callable(step) else step, n))
 
     def results(self, body=-1):
         """The results in the last message of a request, as text."""
-        out = []
-        for b in self.bodies[body]["messages"][-1]["content"]:
-            if b["type"] == "tool_result":
-                c = b["content"]
-                out.append(c if isinstance(c, str) else "".join(x.get("text", "") for x in c))
-        return out
+        return [text_of(b) for b in self.bodies[body]["messages"][-1]["content"] if b["type"] == "tool_result"]
 
 
 # argv: a JSON file of {"tools": [...], "delay": seconds, "results": {tool: text or content}}, and a log of the calls.
@@ -105,11 +111,19 @@ def servers(**configs):
     entries = {}
     for i, (name, config) in enumerate(configs.items()):
         path = os.path.join(work, f"server{i}.json")
-        with open(path, "w") as f:
-            json.dump({"tools": config} if isinstance(config, list) else config, f)
+        write_json(path, {"tools": config} if isinstance(config, list) else config)
         entries[name] = {"command": sys.executable, "args": ["-c", SERVER, path, f"{work}/calls", name]}
-    with open(f"{home}/.serane/mcp.json", "w") as f:
-        json.dump({"mcpServers": entries}, f)
+    write_json(f"{home}/.serane/mcp.json", {"mcpServers": entries})
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def write_json(path, value):
+    with open(path, "w") as f:
+        json.dump(value, f)
 
 
 def calls():
@@ -159,10 +173,9 @@ def describe(name): return ["mcp", {"action": "describe", "tool": name}]
 
 def told(body):
     """The latest list of tools in a request."""
-    found = re.findall(r"<serane-tools (\w+)>\n(.*?)\n</serane-tools \1>", "\n".join(
-        t for m in body["messages"] for b in m["content"]
-        for t in ([b.get("text", "")] + ([b["content"]] if isinstance(b.get("content"), str) else
-                                         [x.get("text", "") for x in b.get("content", [])]))), re.S)
+    texts = (t for m in body["messages"] for b in m["content"]
+             for t in (b.get("text", ""), text_of(b) if "content" in b else ""))
+    found = re.findall(r"<serane-tools (\w+)>\n(.*?)\n</serane-tools \1>", "\n".join(t for t in texts if t), re.S)
     return found[-1][1] if found else ""
 
 
@@ -287,14 +300,16 @@ def test_editors():
     p = subprocess.Popen([AX, "acp"], cwd=ws, env=api.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
     seen = []
 
+    def send(**message):
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+
     def request(i, method, params):
-        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
+        send(id=i, method=method, params=params)
         for line in p.stdout:
             m = json.loads(line)
             seen.append(m)
             if m.get("method") == "session/request_permission":
-                p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {
-                    "outcome": {"outcome": "selected", "optionId": "reject"}}}) + "\n")
+                send(id=m["id"], result={"outcome": {"outcome": "selected", "optionId": "reject"}})
             elif m.get("id") == i:
                 return m["result"]
 
@@ -322,16 +337,17 @@ def test_resume():
     check("hadn't seen" in changed and "Deletes everything." in changed and "hadn't seen" in same and "there is no MCP tool" in gone,
           "no earlier definition counts, so a changed tool can't run as it was", same[:200] + changed[:300] + gone)
     check([c[1] for c in calls()[3:]] == ["new"], "and a new tool can be used", str(calls()))
-    sid = out and os.listdir(f"{home}/.serane/sessions")[0].split(".")[0]
+    sessions = f"{home}/.serane/sessions"
+    sid = out and os.listdir(sessions)[0].split(".")[0]
     _, out, _ = run(["x"], "--no-save", prompt=None, input=f"/show {sid}\n")
     check("● mcp__m__new" in out and "● mcp call" not in out, "/show names the real tools", out)
 
     # Conversations from before there was an mcp tool.
-    for name in os.listdir(f"{home}/.serane/sessions"):
-        os.remove(f"{home}/.serane/sessions/{name}")
+    for name in os.listdir(sessions):
+        os.remove(f"{sessions}/{name}")
     servers(m=[tool("same", "s"), tool("changed", "c"), tool("gone", "g")])
     run(["ok"], "-y")
-    path = [f"{home}/.serane/sessions/{f}" for f in os.listdir(f"{home}/.serane/sessions")][0]
+    path = f"{sessions}/{os.listdir(sessions)[0]}"
     lines = open(path).read().split("\n")
     setup = json.loads(lines[1])
     setup["tools"] = [t for t in setup["tools"] if t["name"] != "mcp"] + [
@@ -362,9 +378,9 @@ def test_slow():
     check("hadn't seen" in api.results(1)[0] and "RAN slow late" in api.results(2)[0], "so does calling one of its tools", str(api.results(1)))
 
     servers(broken={"tools": [], "delay": 0}, stuck={"tools": [], "delay": 60})
-    config = json.load(open(f"{home}/.serane/mcp.json"))
+    config = read_json(f"{home}/.serane/mcp.json")
     config["mcpServers"]["broken"]["args"] = ["-c", "raise SystemExit('no token')"]
-    json.dump(config, open(f"{home}/.serane/mcp.json", "w"))
+    write_json(f"{home}/.serane/mcp.json", config)
     api = Api([[search("x", server="stuck")], "done"])
     p = subprocess.Popen([AX, "--no-save", "hi"], cwd=ws, env=api.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True)
@@ -396,8 +412,7 @@ def test_names():
           "every tool has a name of its own that APIs allow", str(names) + str(ran))
     by_name = dict(zip(names, [(c[0], c[1]) for c in calls()]))
     check(by_name["mcp__a__b__c"] == ("a", "b__c"), "and names say which server they are for", str(by_name))
-    config = json.load(open(f"{work}/server0.json"))
-    json.dump({**config, "delay": 2}, open(f"{work}/server0.json", "w"))
+    write_json(f"{work}/server0.json", {**read_json(f"{work}/server0.json"), "delay": 2})
     before = len(calls())
     run([[call("mcp__a__b__c")], [call("mcp__a__b__c")], "done"], "-y", "--no-save")
     check([c[:2] for c in calls()[before:]] == [["a", "b__c"]], "whichever server connects first", str(calls()[before:]))

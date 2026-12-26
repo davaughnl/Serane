@@ -46,6 +46,24 @@ def serane(*args, script=("done",), env=None):
     return p.returncode, p.stdout + p.stderr, api
 
 
+def read_until(fd, steps, submit, seconds=25):
+    """Types each step's answer once its text shows. Returns what was printed, and whether the program left by itself."""
+    out, seen, end = "", 0, time.time() + seconds
+    while time.time() < end:
+        if steps and steps[0][0] in out[seen:]:
+            waited_for, answer = steps.pop(0)
+            seen = out.index(waited_for, seen) + len(waited_for)
+            os.write(fd, answer.encode() + submit)
+        if not select.select([fd], [], [], 0.05)[0]: continue
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            data = b""
+        if not data: return out, True
+        out += data.decode(errors="replace")
+    return out, False
+
+
 def on_terminal(steps, *args, script=("done",), term="dumb"):
     """Runs serane on a terminal. steps: (text to wait for, what to type then). Returns what it printed."""
     api = fixture.Api(list(script))
@@ -54,25 +72,26 @@ def on_terminal(steps, *args, script=("done",), term="dumb"):
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
         os.chdir(fixture.ws)
         os.execve(fixture.AX, [fixture.AX, "--no-color", *args], {**api.env, "TERM": term, "SERANE_UPDATE_CHECK": "off"})
-    out, seen, end = "", 0, time.time() + 25
-    while time.time() < end:
-        if steps and steps[0][0] in out[seen:]:
-            seen = out.index(steps[0][0], seen) + len(steps[0][0])
-            os.write(fd, steps.pop(0)[1].encode() + (b"\n" if term == "dumb" else b"\r"))
-        if select.select([fd], [], [], 0.05)[0]:
-            try:
-                data = os.read(fd, 65536)
-            except OSError:
-                break
-            if not data:
-                break
-            out += data.decode(errors="replace")
-    else:
-        os.kill(pid, signal.SIGKILL)
+    out, left = read_until(fd, steps, b"\n" if term == "dumb" else b"\r")
+    if not left: os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     os.close(fd)
     check(not steps, "the terminal session got to its end", out)
     return out, api
+
+
+def repository(source):
+    """Makes `source` a git repository with a commit tagged v1, and a later one that adds a file."""
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(source)]
+
+    def commit(message, *then):
+        for args in (["add", "."], ["commit", "-qm", message], *then):
+            subprocess.run([*git, *args], check=True, capture_output=True)
+
+    subprocess.run([*git, "init", "-q"], check=True, capture_output=True)
+    commit("one", ["tag", "v1"])
+    put(source / "later", "")
+    commit("two")
 
 
 def test_install():
@@ -97,13 +116,8 @@ def test_install():
     check(code == 1 and "no plugin.json" in out, "a folder that isn't a plugin", out)
     check(serane("plugin")[0] == 2, "usage")
 
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(source)]
     (source / ".git/config").unlink()
-    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "one"], ["tag", "v1"]):
-        subprocess.run([*git, *args], check=True, capture_output=True)
-    put(source / "later", "")
-    for args in (["add", "."], ["commit", "-qm", "two"]):
-        subprocess.run([*git, *args], check=True, capture_output=True)
+    repository(source)
     code, out, _ = serane("plugin", "add", "-y", f"file://{source}#v1")
     got = home(".serane/plugins/kit")
     check(code == 0 and (got / "server.py").exists() and not (got / "later").exists() and not (got / ".git").exists(), "from git, at a tag", out)
@@ -171,16 +185,22 @@ def acp(prompts, script=("done",)):
     inbox, updates, questions = queue.Queue(), [], []
     threading.Thread(target=lambda: [inbox.put(json.loads(l)) for l in p.stdout], daemon=True).start()
 
+    def send(**message):
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+
+    def allow(question):
+        questions.append(question["params"])
+        option = next(o["optionId"] for o in question["params"]["options"] if o["kind"] == "allow_once")
+        send(id=question["id"], result={"outcome": {"outcome": "selected", "optionId": option}})
+
     def call(i, method, params):
-        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
+        send(id=i, method=method, params=params)
         while True:
             m = inbox.get(timeout=20)
             if m.get("method") == "session/update":
                 updates.append(m["params"]["update"])
             elif m.get("method") == "session/request_permission":
-                questions.append(m["params"])
-                option = next(o["optionId"] for o in m["params"]["options"] if o["kind"] == "allow_once")
-                p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": option}}}) + "\n")
+                allow(m)
             elif m.get("id") == i:
                 return m["result"]
 

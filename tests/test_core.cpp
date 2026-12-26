@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -47,6 +48,76 @@ static int failures = 0;
   } while (0)
 
 using namespace ax;
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+static bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// A JSON object of tool arguments.
+static json::Value args(json::Object members) { return json::Value(std::move(members)); }
+
+static void write_text(const std::string& p, const std::string& s) { std::ofstream(p, std::ios::binary) << s; }
+
+static double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+
+// The lowest free descriptor, to notice leaks.
+static int next_fd() {
+  const int fd = open("/dev/null", O_RDONLY);
+  close(fd);
+  return fd;
+}
+
+// A fresh folder under /tmp, by its real path, removed with this.
+struct TempDir {
+  std::string path;
+  explicit TempDir(const std::string& tag) {
+    std::string pattern = "/tmp/ax_" + tag + "_XXXXXX";
+    path = fs::canonical(mkdtemp(pattern.data())).string();
+  }
+  TempDir(const TempDir&) = delete;
+  ~TempDir() {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+};
+
+// Sets an environment variable, or unsets it if `value` is null, and puts it back as it was.
+class ScopedEnv {
+ public:
+  ScopedEnv(std::string name, const char* value) : name_(std::move(name)) {
+    if (const char* old = std::getenv(name_.c_str())) old_ = old, existed_ = true;
+    if (value) setenv(name_.c_str(), value, 1);
+    else unsetenv(name_.c_str());
+  }
+  ScopedEnv(const ScopedEnv&) = delete;
+  ~ScopedEnv() {
+    if (existed_) setenv(name_.c_str(), old_.c_str(), 1);
+    else unsetenv(name_.c_str());
+  }
+
+ private:
+  std::string name_, old_;
+  bool existed_ = false;
+};
+
+// A table of cases that must all hold; each one that doesn't is named.
+template <class Holds>
+static void every(const std::vector<std::string>& cases, const char* otherwise, Holds holds) {
+  for (const std::string& c : cases)
+    if (!holds(c)) {
+      std::fprintf(stderr, "%s: %s\n", otherwise, c.c_str());
+      ++failures;
+    }
+}
+
+// A tool call as the agent makes it: observed by feedback before and after.
+static ToolResult call(Feedback& fb, const std::string& dir, const char* name, json::Value in, bool notes = true,
+                       bool back_to_back = false, Processes* processes = nullptr) {
+  fb.before(name, in, notes, back_to_back);
+  ToolResult r = run_tool(name, in, ToolContext{dir, nullptr, processes});
+  fb.after(name, in, r, nullptr, notes);
+  return r;
+}
 
 static void test_json() {
   auto v = json::parse(R"({"a":1,"b":[true,null,-2.5e3],"c":"x\"\\\n\u00e9\ud83d\ude00","d":{}})");
@@ -130,10 +201,10 @@ static void test_mcp_catalog() {
     CHECK(mcp_server_id(name) == id);
   for (std::string name : {std::string(""), std::string("___"), std::string("日本"), std::string(200, 'x')}) {
     const std::string id = mcp_server_id(name);
-    CHECK(!id.empty() && id.size() <= 40 && id.find("__") == std::string::npos && id.front() != '_' && id.back() != '_');
+    CHECK(!id.empty() && id.size() <= 40 && !has(id, "__") && id.front() != '_' && id.back() != '_');
   }
 
-  auto tool = [](const std::string& name, const std::string& description, json::Value schema = json::Value(json::Object{{"type", "object"}})) {
+  auto tool = [](const std::string& name, const std::string& description, json::Value schema = args({{"type", "object"}})) {
     McpTool t;
     t.api_name = "mcp__s__" + name;
     t.description = description;
@@ -156,14 +227,14 @@ static void test_mcp_catalog() {
   CHECK(first("get the merge thing") == "merge");  // common words count for less
   CHECK(first("zzz").empty() && first("!?").empty());
   McpText r = mcp_search(servers, "thing", "S");  // by name or id
-  CHECK(r.defined.size() == 2 && r.text.find("more\n") != std::string::npos);
+  CHECK(r.defined.size() == 2 && has(r.text, "more\n"));
   CHECK(mcp_search(servers, "x", "slow").text.find("still connecting") != std::string::npos);
 
   // It never goes over its budget, and says more the larger that is.
   size_t last = 0;
   for (size_t budget : {200, 1500, 3500, 20000}) {
     r = mcp_catalog(servers, budget);
-    CHECK(r.text.size() <= budget + 400 && r.text.size() > last && r.text.find("slow: still connecting") != std::string::npos);
+    CHECK(r.text.size() <= budget + 400 && r.text.size() > last && has(r.text, "slow: still connecting"));
     CHECK(r.defined.size() == (budget == 20000 ? tools.size() : 0));
     last = r.text.size();
   }
@@ -173,10 +244,10 @@ static void test_mcp_catalog() {
   json::Value schema;
   CHECK(json::try_parse(R"({"type":"object","properties":{"a":{},"b":{}},"required":["a"],"additionalProperties":false})", schema));
   const McpTool strict = tool("x", "", schema);
-  CHECK(mcp_input_problem(strict, json::Value(json::Object{{"a", 1}})).empty());
-  CHECK(mcp_input_problem(strict, json::Value(json::Object{{"b", 1}})).find("\"a\"") != std::string::npos);
-  CHECK(mcp_input_problem(strict, json::Value(json::Object{{"a", 1}, {"c", 1}})).find("\"c\"") != std::string::npos);
-  CHECK(mcp_input_problem(tools[0], json::Value(json::Object{{"anything", 1}})).empty());
+  CHECK(mcp_input_problem(strict, args({{"a", 1}})).empty());
+  CHECK(mcp_input_problem(strict, args({{"b", 1}})).find("\"a\"") != std::string::npos);
+  CHECK(mcp_input_problem(strict, args({{"a", 1}, {"c", 1}})).find("\"c\"") != std::string::npos);
+  CHECK(mcp_input_problem(tools[0], args({{"anything", 1}})).empty());
 
   std::string name;
   json::Value input;
@@ -194,16 +265,16 @@ static void test_mcp_catalog() {
 }
 
 static void test_bash_rules() {
-  for (const char* ok : {"ls -la", "rg -n foo src", "git status", "git diff HEAD~1 -- src", "cat a.txt | wc -l",
+  every({"ls -la", "rg -n foo src", "git status", "git diff HEAD~1 -- src", "cat a.txt | wc -l",
                          "find . -name '*.cpp'", "git log --oneline -5", "grep -r 'x|y' .", "echo '$(not run)'", "git branch",
-                         "/bin/ls", "head -n 20 README.md"})
-    if (!is_read_only_command(ok)) { std::fprintf(stderr, "should be read-only: %s\n", ok); ++failures; }
-  for (const char* bad : {"rm keep.txt", "ls; rm x", "ls && rm x", "echo hi > f", "cat $(whoami)", "ls `pwd`",
+                         "/bin/ls", "head -n 20 README.md"}, "should be read-only",
+        [&](const std::string& ok) { return is_read_only_command(ok); });
+  every({"rm keep.txt", "ls; rm x", "ls && rm x", "echo hi > f", "cat $(whoami)", "ls `pwd`",
                           "find . -delete", "find . -exec rm {} \\;", "git commit -m x", "git branch -D main",
                           "git diff --output=x", "FOO=1 ls", "sort -o out in", "rg --pre sh x", "ls\nrm x",
-                          "ls &", "echo \"$(id)\"", "echo 'unterminated", "python3 x.py", "git push", "", "sed -i s/a/b/ f"})
-    if (is_read_only_command(bad)) { std::fprintf(stderr, "should need approval: %s\n", bad); ++failures; }
-  auto cmd = [](const char* c) { return json::Value(json::Object{{"command", c}}); };
+                          "ls &", "echo \"$(id)\"", "echo 'unterminated", "python3 x.py", "git push", "", "sed -i s/a/b/ f"}, "should need approval",
+        [&](const std::string& bad) { return !is_read_only_command(bad); });
+  auto cmd = [](const char* c) { return args({{"command", c}}); };
   CHECK(always_key("bash", cmd("git commit -m 'x y'"), "") == "bash:git commit");
   CHECK(always_key("bash", cmd("git commit -m x && git push"), "") == "bash=git commit -m x && git push");  // only exactly
   CHECK(always_key("bash", cmd(" "), "").empty() && !always_covers("", "bash", cmd(" "), ""));
@@ -221,8 +292,8 @@ static void test_bash_rules() {
     CHECK(always_covers(key, "bash", cmd(pr[0]), ""));
     if (always_covers(key, "bash", cmd(pr[1]), "")) { std::fprintf(stderr, "%s must not allow %s\n", pr[0], pr[1]); ++failures; }
   }
-  CHECK(always_key("edit_file", json::Value(json::Object{}), "").empty());  // no path
-  auto path = [](const char* p) { return json::Value(json::Object{{"path", p}}); };
+  CHECK(always_key("edit_file", args({}), "").empty());  // no path
+  auto path = [](const char* p) { return args({{"path", p}}); };
   CHECK(!always_covers(always_key("read_file", path(".env"), ""), "read_file", path("/etc/passwd"), ""));
 }
 
@@ -297,10 +368,7 @@ static void test_compaction_stream() {
   CHECK(model_info("opencode-go", "grok-4.7").cache.style == CacheInfo::Style::OpenCode);
 }
 
-static void write_text(const std::string& p, const std::string& s) { std::ofstream(p, std::ios::binary) << s; }
-
 static void test_feedback() {
-  namespace fs = std::filesystem;
   // Compile-database flags: keep include/define/std, drop code-loading and output flags.
   auto f = safe_compile_flags({"/usr/bin/c++", "-Isrc", "-I", "inc", "-DX=1", "-std=c++20", "-O2", "-o", "a.o", "-c",
                                "a.cpp", "-fplugin=evil.so", "-Xclang", "-load", "-Wl,-rpath,x", "@resp.txt", "-Wall",
@@ -309,17 +377,16 @@ static void test_feedback() {
   for (auto& x : f) joined += x + " ";
   CHECK(joined == "-Isrc -I inc -DX=1 -std=c++20 ");
 
-  char tmpl[] = "/tmp/ax_fb_XXXXXX";
-  std::string dir = mkdtemp(tmpl);
-  dir = fs::canonical(dir).string();
+  const TempDir tmp("fb");
+  const std::string dir = tmp.path;
   write_text(dir + "/a.txt", "one\n");
   write_text(dir + "/gone.txt", "x\n");
   Snapshot s1 = take_snapshot(dir);
   CHECK(s1.ok && s1.files.size() == 2);
 
   Feedback fb(dir);
-  auto cmd = [](const char* c) { return json::Value(json::Object{{"command", c}}); };
-  auto path = [](const char* p) { return json::Value(json::Object{{"path", p}}); };
+  auto cmd = [](const char* c) { return args({{"command", c}}); };
+  auto path = [](const char* p) { return args({{"path", p}}); };
 
   // Read a file, then a command modifies it, creates one and deletes one.
   ToolResult r{"contents", false};
@@ -329,23 +396,23 @@ static void test_feedback() {
   fb.before("bash", c);
   r = run_tool("bash", c, ToolContext{dir, nullptr});
   fb.after("bash", c, r, nullptr);
-  CHECK(r.text.find("3 files changed while this command ran") != std::string::npos);
-  CHECK(r.text.find("modified a.txt (you read this earlier") != std::string::npos);
-  CHECK(r.text.find("new new.txt") != std::string::npos);
-  CHECK(r.text.find("deleted gone.txt") != std::string::npos);
+  CHECK(has(r.text, "3 files changed while this command ran"));
+  CHECK(has(r.text, "modified a.txt (you read this earlier"));
+  CHECK(has(r.text, "new new.txt"));
+  CHECK(has(r.text, "deleted gone.txt"));
 
   // Read-only commands are not snapshotted and report nothing.
   c = cmd("ls");
   fb.before("bash", c);
   r = run_tool("bash", c, ToolContext{dir, nullptr});
   fb.after("bash", c, r, nullptr);
-  CHECK(r.text.find("[serane]") == std::string::npos);
+  CHECK(!has(r.text, "[serane]"));
 
-  json::Value w = json::Value(json::Object{{"path", "data.json"}, {"content", "{\"a\": 1,}"}});
+  json::Value w = args({{"path", "data.json"}, {"content", "{\"a\": 1,}"}});
   fb.before("write_file", w);
   r = run_tool("write_file", w, ToolContext{dir, nullptr});
   fb.after("write_file", w, r, nullptr);
-  CHECK(r.text.find("[serane check] invalid JSON") != std::string::npos);
+  CHECK(has(r.text, "[serane check] invalid JSON"));
 
   // External change to a file the model read -> stale note on the next result.
   fb.before("read_file", path("new.txt"));
@@ -357,17 +424,17 @@ static void test_feedback() {
   fb.before("bash", c);
   r = run_tool("bash", c, ToolContext{dir, nullptr});
   fb.after("bash", c, r, nullptr);
-  CHECK(r.text.find("Changed outside your tools since you last read them: new.txt") != std::string::npos);
+  CHECK(has(r.text, "Changed outside your tools since you last read them: new.txt"));
 
   // Syntax checks.
   write_text(dir + "/ok.json", "{\"a\": [1, 2]}");
   CHECK(SyntaxChecks{}.run(dir + "/ok.json", dir, nullptr).note == "[serane check] valid JSON");
   write_text(dir + "/bad.py", "def f(:\n  pass\n");
   std::string py = SyntaxChecks{}.run(dir + "/bad.py", dir, nullptr).note;
-  CHECK(py.empty() || py.find("bad.py:1") != std::string::npos);  // empty if python3 is missing
+  CHECK(py.empty() || has(py, "bad.py:1"));  // empty if python3 is missing
   write_text(dir + "/bad.sh", "if then fi (\n");
   std::string sh = SyntaxChecks{}.run(dir + "/bad.sh", dir, nullptr).note;
-  CHECK(sh.find("syntax error") != std::string::npos);
+  CHECK(has(sh, "syntax error"));
   CHECK(SyntaxChecks{}.run(dir + "/a.txt", dir, nullptr).status == CheckStatus::Skipped);
 
   // C++ with a compile database: real include path, a planted compiler path is ignored.
@@ -378,12 +445,11 @@ static void test_feedback() {
              "[{\"directory\": \"" + dir + "\", \"file\": \"m.cpp\", \"command\": \"./evil-cc -I" + dir +
                  "/inc -std=c++20 -o m.o -c m.cpp\"}]");
   std::string cc = SyntaxChecks{}.run(dir + "/m.cpp", dir, nullptr).note;
-  CHECK(cc.empty() || (cc.find("1 error") != std::string::npos && cc.find("undefined_name") != std::string::npos));
+  CHECK(cc.empty() || (has(cc, "1 error") && has(cc, "undefined_name")));
   std::string hdr = SyntaxChecks{}.run(dir + "/inc/lib.h", dir, nullptr).note;
-  CHECK(hdr.empty() || (hdr.find("[serane check] syntax ok") == 0 && hdr.find("flags borrowed from m.cpp") != std::string::npos));
+  CHECK(hdr.empty() || (hdr.find("[serane check] syntax ok") == 0 && has(hdr, "flags borrowed from m.cpp")));
   if (!cc.empty()) std::printf("  c++ check: %s\n", cc.substr(0, cc.find('\n')).c_str());
 
-  fs::remove_all(dir);
 }
 
 // Regression tests: automatic checks, snapshots and auto-approved commands must
@@ -394,9 +460,8 @@ static void sh(const std::string& dir, const char* cmd) {
 }
 
 static void test_feedback_safety() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_sec_XXXXXX";
-  std::string root = fs::canonical(mkdtemp(tmpl)).string();
+  const TempDir tmp("sec");
+  std::string root = tmp.path;
   std::string dir = root + "/ws", marker = root + "/RAN";
   fs::create_directories(dir);
   auto ran = [&] { bool r = fs::exists(marker); fs::remove(marker); return r; };
@@ -417,9 +482,9 @@ static void test_feedback_safety() {
   }
 
   // Only system copies of allowlisted programs run without approval.
-  for (const char* bad : {"./ls", "bin/git status", "/tmp/cat x", "git grep -lOrm x", "git grep --open-files-in=rm x",
-                          "git diff --outpu=x", "git diff $'--output=x'", "git diff --{output=x,stat}", "git diff *"})
-    if (is_read_only_command(bad)) { std::fprintf(stderr, "should need approval: %s\n", bad); ++failures; }
+  every({"./ls", "bin/git status", "/tmp/cat x", "git grep -lOrm x", "git grep --open-files-in=rm x",
+                          "git diff --outpu=x", "git diff $'--output=x'", "git diff --{output=x,stat}", "git diff *"}, "should need approval",
+        [&](const std::string& bad) { return !is_read_only_command(bad); });
 
   // Snapshots never run a repository's fsmonitor program.
   write_text(root + "/hook.sh", "#!/bin/sh\ntouch '" + marker + "'\ncat\n");
@@ -434,13 +499,12 @@ static void test_feedback_safety() {
 
   Feedback fb(dir);
   auto run = [&](const char* c) {
-    json::Value in(json::Object{{"command", c}});
+    const json::Value in = args({{"command", c}});
     fb.before("bash", in);
     ToolResult r = run_tool("bash", in, ToolContext{dir, nullptr});
     fb.after("bash", in, r, nullptr);
     return r.text;
   };
-  auto has = [](const std::string& t, const char* s) { return t.find(s) != std::string::npos; };
 
   // Newly ignored files still exist; they must not be reported as deleted.
   run("echo unlisted.txt >> .gitignore; touch unlisted.txt");
@@ -473,13 +537,11 @@ static void test_feedback_safety() {
   sh(dir, "git update-index --add --cacheinfo 160000,1234567890123456789012345678901234567890,sub");
   CHECK(!can_auto_run("git status", dir));
 
-  fs::remove_all(root);
 }
 
 // Auto-approval allows known-safe options per program; everything else asks.
 static void test_read_only_options() {
-  for (const char* bad :
-       {// options that write files
+  every({// options that write files
         "sort -oout in", "sort -uo out in", "sort -T . in", "uniq in out", "uniq -- in out", "uniq in -c", "uniq - out",
         "tree -oout", "tree -R -H . -L 1", "file -C -m magic", "git log --output x", "git diff -oout",
         // options that run programs
@@ -492,13 +554,12 @@ static void test_read_only_options() {
         "rg foo *", "find . -del*", "cat ?x", "cat ''*", "rg foo -*", "cat [a-z]*", "sort \"$X\" in", "echo \"$[x]\"",
         "printf -v 'a[$(id)]' x", "ls () (id)", "uniq a*", "uniq '' out", "date ''",
         "rg foo\xc3\xa0--pre=./x", "rg foo\v--pre=./x", "find . -delete", "find . -exec id ';'", "find . -fprint x",
-        "date 010100002030", "date -s x", "hostname evil"})
-    if (is_read_only_command(bad)) { std::fprintf(stderr, "should need approval: %s\n", bad); ++failures; }
+        "date 010100002030", "date -s x", "hostname evil"}, "should need approval",
+        [&](const std::string& bad) { return !is_read_only_command(bad); });
 
   CHECK(!is_read_only_command(std::string("ls x\0 y", 7)));  // bash would only see "ls x"
 
-  for (const char* ok :
-       {"rg 'caf\xc3\xa9' src", "find . -perm -111", "ls", "ls -la src", "ls src/*.cpp", "cat ./*.md", "head -20 a.txt", "head -n 20 a.txt", "tail -n50 log", "wc -l src/main.cpp",
+  every({"rg 'caf\xc3\xa9' src", "find . -perm -111", "ls", "ls -la src", "ls src/*.cpp", "cat ./*.md", "head -20 a.txt", "head -n 20 a.txt", "tail -n50 log", "wc -l src/main.cpp",
         "rg foo", "rg -n \"foo$\" src", "rg -ni --hidden foo", "rg --files -g '*.cpp'", "rg -l -t cpp foo", "rg -A3 -B3 foo src",
         "rg -C 3 --no-heading foo", "grep -rn foo src", "grep -rn --include='*.cpp' foo .", "grep -E 'a|b' x | sort -u | head -5",
         "find . -type f -name '*.hpp' -not -path './build/*'", "find src -maxdepth 2 -mtime -7", "find . -size -10k -print",
@@ -508,24 +569,22 @@ static void test_read_only_options() {
         "printf '%s' hi", "git status --short", "git status -sb", "git diff --stat", "git diff --cached -- src/a.cpp",
         "git --no-pager log --oneline -n 5", "git log -p -1 --format='%h %s'", "git log --since=yesterday --author=me",
         "git show HEAD --stat", "git show HEAD:src/a.cpp", "git blame -L 1,20 f", "git ls-files src", "git grep -n foo",
-        "git rev-parse --show-toplevel", "git rev-parse --abbrev-ref HEAD", "git branch -vv", "git remote -v", "git stash list"})
-    if (!is_read_only_command(ok)) { std::fprintf(stderr, "should be read-only: %s\n", ok); ++failures; }
+        "git rev-parse --show-toplevel", "git rev-parse --abbrev-ref HEAD", "git branch -vv", "git remote -v", "git stash list"}, "should be read-only",
+        [&](const std::string& ok) { return is_read_only_command(ok); });
 }
 
 // Each part of a chained command is checked by itself.
 static void test_read_only_chains() {
-  for (const char* ok :
-       {"nl -ba src/main.rs | sed -n '895,975p;1248,1266p'; nl -ba src/wake.rs | head -150; grep -nE 'fn.*(stop|cancel)|impl Drop' src/a.rs",
+  every({"nl -ba src/main.rs | sed -n '895,975p;1248,1266p'; nl -ba src/wake.rs | head -150; grep -nE 'fn.*(stop|cancel)|impl Drop' src/a.rs",
         "nl -ba src/shell.rs | sed -n '565,633p'; grep -nE 'zerowidth\\(' src/terminal.rs", "pwd && ls -la", "ls\ncat a.txt\n",
         "ls;", "git status --short; git diff --stat && git log --oneline -5", "grep -rn foo src || true", "ls missing 2>/dev/null || echo none",
         "rg foo 2> /dev/null | head", "ls src 2>&1 | tail -5", "ls >/dev/null 2>&1", "ls &>/dev/null; echo x >&2", "cat a >>/dev/null",
         "# look around; rm x > y `id` $(id) 'it\nls # don't\npwd", "grep -n \"a\\|b\" src/x.cpp", "rg \"\\bfoo\\(\" src", "ls src/*.cpp; git status",
         "cd src && ls", "sed -n 1,5p f", "sed -n '$p' f", "sed -n '/foo bar/,/^}/p' f", "sed -n '/x/,+5p; 9q' f g", "sed -ne 3p f",
-        "sed -n -e '3p' f", "sed 20q f", "sed '1,3d' f", "echo '2'>/dev/null", "echo 'a # b'; echo a#b"})
-    if (!is_read_only_command(ok)) { std::fprintf(stderr, "should be read-only: %s\n", ok); ++failures; }
+        "sed -n -e '3p' f", "sed 20q f", "sed '1,3d' f", "echo '2'>/dev/null", "echo 'a # b'; echo a#b"}, "should be read-only",
+        [&](const std::string& ok) { return is_read_only_command(ok); });
 
-  for (const char* bad :
-       {"ls; rm x", "ls && rm x", "ls || rm x", "ls\nrm x", "ls | rm x", "ls &", "ls & rm x", "ls & ls", "ls |& rm x", "cd src; rm x",
+  every({"ls; rm x", "ls && rm x", "ls || rm x", "ls\nrm x", "ls | rm x", "ls &", "ls & rm x", "ls & ls", "ls |& rm x", "cd src; rm x",
         "; ", "", "\n", "# only a comment", "ls\r\nrm x", "ls; (rm x)", "if true; then rm x; fi", "ls; { rm x; }",
         // comments and quotes must end where bash ends them
         "ls # '\nrm x #'", "ls #\\\nrm x", "ls 'a\nrm x'", "ls \"a\nrm x\"", "echo a#\nrm x", "ls;# x\nrm x", "echo ''# '\nrm x #'",
@@ -539,8 +598,8 @@ static void test_read_only_chains() {
         "sed -n '1e id' f", "sed 's/a/b/e' f", "sed 's/a/b/w x' f", "sed -n '/[/]/w x' f", "sed -n '/a\\/w x;/p' f", "sed -n '/[/p;w x' f",
         "sed -f x f", "sed -n -f x", "sed -n '1p\nw x' f", "sed -n '1{w x' f", "sed -n 1r f", "sed -n '' f", "sed", "sed -n", "sed -n -- 1p f",
         "sed -n /a*/p f", "sed -n 1p -s f", "./sed -n 1p f", "sed -n '1pw x' f", "sed -n '1,p' f", "sed -n '1,+p' f",
-        "cd", "cd -", "cd -P x", "cd a b", "cd a*", "cd \"$X\"", "ls;*x", "ls|~root*x;rm x"})
-    if (is_read_only_command(bad)) { std::fprintf(stderr, "should need approval: %s\n", bad); ++failures; }
+        "cd", "cd -", "cd -P x", "cd a b", "cd a*", "cd \"$X\"", "ls;*x", "ls|~root*x;rm x"}, "should need approval",
+        [&](const std::string& bad) { return !is_read_only_command(bad); });
   CHECK(!is_read_only_command(std::string("ls # \0 x\nrm x", 13)));
 }
 
@@ -586,9 +645,8 @@ static void test_gx_tools() {
 
 // Reading secrets or files outside the workspace always asks.
 static void test_sensitive_reads() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_sens_XXXXXX";
-  std::string root = fs::canonical(mkdtemp(tmpl)).string(), dir = root + "/ws";
+  const TempDir tmp("sens");
+  std::string root = tmp.path, dir = root + "/ws";
   fs::create_directories(dir + "/src/inner");
   fs::create_directories(dir + "/.ssh");
   fs::create_directories(root + "/ws-other");
@@ -601,42 +659,42 @@ static void test_sensitive_reads() {
   fs::create_symlink(".env", dir + "/plain");
 
   auto asks = [&](const std::string& p) {
-    return tool_needs_approval("read_file", json::Value(json::Object{{"path", p}}), dir);
+    return tool_needs_approval("read_file", args({{"path", p}}), dir);
   };
-  for (std::string p : {std::string("a.txt"), std::string("src/../a.txt"), dir + "/src/a.cpp", std::string(".env.example"),
-                        std::string("missing"), std::string("../missing")})
-    if (asks(p)) { std::fprintf(stderr, "read_file should not ask: %s\n", p.c_str()); ++failures; }
-  for (std::string p : {std::string(".env"), std::string(".env.local"), std::string("server.pem"), std::string(".ssh/config"),
-                        std::string("link.txt"), std::string("plain"), std::string("../out/secret.txt"),
-                        root + "/ws-other/x", std::string("/etc/passwd")})
-    if (!asks(p)) { std::fprintf(stderr, "read_file should ask: %s\n", p.c_str()); ++failures; }
+  every({"a.txt", "src/../a.txt", dir + "/src/a.cpp", ".env.example",
+                        "missing", "../missing"}, "read_file should not ask",
+        [&](const std::string& p) { return !asks(p); });
+  every({".env", ".env.local", "server.pem", ".ssh/config",
+                        "link.txt", "plain", "../out/secret.txt",
+                        root + "/ws-other/x", "/etc/passwd"}, "read_file should ask",
+        [&](const std::string& p) { return asks(p); });
 
-  for (std::string c : {"cat .env", "cat '.env'", "head -n5 .env.local", "cat a.txt | grep x server.pem", "cat .e*", "cat ./.e*",
+  every({"cat .env", "cat '.env'", "head -n5 .env.local", "cat a.txt | grep x server.pem", "cat .e*", "cat ./.e*",
                         "cat s*.pem", "cat .[e]nv", "cat link.txt", "cat plain", "cat ../out/secret.txt", "cat src/../../out/secret.txt",
                         "cat deep/../secret.txt",  // bash follows the link before "..", so this is out/secret.txt
                         "cat ~root/x", "cat ~+/a.txt", "cat /etc/passwd", "ls /etc", "find / -name id_rsa", "grep -r x ..",
                         "git show HEAD:.env", "git log -p -- gone.pem", "git diff /dev/null ../out/secret.txt",
-                        "jq -n env", "jq -n '$ENV'", "jq 'import \"a\" as $a; .' a.txt", "ps eww", "ps -E", "ps aux e"})
-    if (can_auto_run(c, dir)) { std::fprintf(stderr, "should ask: %s\n", c.c_str()); ++failures; }
-  for (std::string c : {std::string("cat a.txt"), std::string("cat src/*.cpp"), std::string("grep -rn foo src"),
-                        std::string("rg -n '/api/users' src"), std::string("rg '[a-z]+' src"), std::string("echo /etc .env"),
-                        std::string("cat .env.example"), "cat " + dir + "/a.txt", std::string("diff /dev/null a.txt"),
-                        std::string("find . -name '*.pem'"), std::string("ps aux"), std::string("jq .a a.txt"),
-                        std::string("git log main..dev --format='%h %s'")})
-    if (!can_auto_run(c, dir)) { std::fprintf(stderr, "should not ask: %s\n", c.c_str()); ++failures; }
+                        "jq -n env", "jq -n '$ENV'", "jq 'import \"a\" as $a; .' a.txt", "ps eww", "ps -E", "ps aux e"}, "should ask",
+        [&](const std::string& c) { return !can_auto_run(c, dir); });
+  every({"cat a.txt", "cat src/*.cpp", "grep -rn foo src",
+                        "rg -n '/api/users' src", "rg '[a-z]+' src", "echo /etc .env",
+                        "cat .env.example", "cat " + dir + "/a.txt", "diff /dev/null a.txt",
+                        "find . -name '*.pem'", "ps aux", "jq .a a.txt",
+                        "git log main..dev --format='%h %s'"}, "should not ask",
+        [&](const std::string& c) { return can_auto_run(c, dir); });
 
   // Every part of a chain is checked, and cd can't change what later paths mean.
-  for (std::string c : {std::string("ls; cat .env"), std::string("ls && cat ../out/secret.txt"), std::string("ls\ncat link.txt"),
-                        std::string("ls 2>/dev/null || cat .env"), std::string("sed -n 1p .env"), std::string("sed -n 1p ../out/secret.txt"),
-                        std::string("cd .. && cat out/secret.txt"), std::string("cd deep && ls"), "cd " + root + " && ls",
-                        std::string("cd / ; ls"), std::string("cd src && cat ../.env"), "cd " + dir + "/deep/.. && cat secret.txt"})
-    if (can_auto_run(c, dir)) { std::fprintf(stderr, "should ask: %s\n", c.c_str()); ++failures; }
-  for (std::string c : {"cd " + dir + " && ls src", std::string("cd src && ls"), std::string("cat a.txt; sed -n '1,5p' src/a.cpp 2>/dev/null"),
-                        std::string("ls && git log --oneline -3")})
-    if (!can_auto_run(c, dir)) { std::fprintf(stderr, "should not ask: %s\n", c.c_str()); ++failures; }
+  every({"ls; cat .env", "ls && cat ../out/secret.txt", "ls\ncat link.txt",
+                        "ls 2>/dev/null || cat .env", "sed -n 1p .env", "sed -n 1p ../out/secret.txt",
+                        "cd .. && cat out/secret.txt", "cd deep && ls", "cd " + root + " && ls",
+                        "cd / ; ls", "cd src && cat ../.env", "cd " + dir + "/deep/.. && cat secret.txt"}, "should ask",
+        [&](const std::string& c) { return !can_auto_run(c, dir); });
+  every({"cd " + dir + " && ls src", "cd src && ls", "cat a.txt; sed -n '1,5p' src/a.cpp 2>/dev/null",
+                        "ls && git log --oneline -3"}, "should not ask",
+        [&](const std::string& c) { return can_auto_run(c, dir); });
 
   // Downloaded source can be read, but nothing else in the home folder.
-  const std::string old_home = std::getenv("HOME") ? std::getenv("HOME") : "", home = root + "/home", src = home + "/.cargo/registry/src";
+  const std::string home = root + "/home", src = home + "/.cargo/registry/src";
   for (const char* d : {"/idx/term-0.26/src", "/idx/term-0.26/.ssh"}) fs::create_directories(src + d);
   fs::create_directories(home + "/.cargo/registry/src-other");
   fs::create_directories(dir + "/~");
@@ -645,14 +703,14 @@ static void test_sensitive_reads() {
     write_text(f, "x\n");
   fs::create_symlink(home + "/notes.txt", src + "/idx/link");
   fs::create_symlink(root + "/out/secret.txt", dir + "/~/secret");
-  setenv("HOME", home.c_str(), 1);
-  for (const char* c : {"cat ~/.cargo/registry/src/idx/term-0.26/src/lib.rs", "grep -n x a.txt ~/.cargo/registry/src/*/term-0.26/src/lib.rs"})
-    if (!can_auto_run(c, dir)) { std::fprintf(stderr, "should not ask: %s\n", c); ++failures; }
-  for (const char* c : {"cat ~/notes.txt", "cat ~/*.txt", "cat ~/.cargo/config.toml", "cat ~/.cargo/registry/src-other/x", "ls ~/.cargo/registry",
+  const ScopedEnv home_env("HOME", home.c_str());
+  every({"cat ~/.cargo/registry/src/idx/term-0.26/src/lib.rs", "grep -n x a.txt ~/.cargo/registry/src/*/term-0.26/src/lib.rs"}, "should not ask",
+        [&](const std::string& c) { return can_auto_run(c, dir); });
+  every({"cat ~/notes.txt", "cat ~/*.txt", "cat ~/.cargo/config.toml", "cat ~/.cargo/registry/src-other/x", "ls ~/.cargo/registry",
                         "cat ~/.cargo/registry/src/idx/term-0.26/.env", "cat ~/.cargo/registry/src/idx/term-0.26/.ssh/x",
                         "cat ~/.cargo/registry/src/idx/link", "cat ~/.cargo/registry/src/*/link", "cat ~/.cargo/registry/src/../../config.toml",
-                        "cat '~/secret'", "cat ~*"})
-    if (can_auto_run(c, dir)) { std::fprintf(stderr, "should ask: %s\n", c); ++failures; }
+                        "cat '~/secret'", "cat ~*"}, "should ask",
+        [&](const std::string& c) { return !can_auto_run(c, dir); });
   CHECK(!asks(src + "/idx/term-0.26/src/lib.rs") && asks(home + "/notes.txt") && asks(src + "/idx/link"));
   for (const std::string& where : {dir, home}) {  // API keys saved with /login, also when the home folder is the workspace
     fs::create_directories(where + "/.serane");
@@ -661,16 +719,12 @@ static void test_sensitive_reads() {
   }
   CHECK(!can_auto_run("cat ~/.serane/keys.json", dir) && !can_auto_run("cat .serane/keys.json", dir));
   CHECK(sensitive_file(src + "/idx/term-0.26/src/lib.rs", dir));  // project instructions still can't come from there
-  if (old_home.empty()) unsetenv("HOME");
-  else setenv("HOME", old_home.c_str(), 1);
-  fs::remove_all(root);
 }
 
 // "Always" for writes covers only ordinary files in the workspace.
 static void test_always_writes() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_always_XXXXXX";
-  const std::string root = fs::canonical(mkdtemp(tmpl)).string(), dir = root + "/ws";
+  const TempDir tmp("always");
+  const std::string root = tmp.path, dir = root + "/ws";
   for (const char* d : {"/ws/src", "/ws/.git/hooks", "/ws-other", "/out", "/home/proj", "/ws/.serane"})
     fs::create_directories(root + d);
   for (const char* f : {"/ws/a.txt", "/ws/src/a.cpp", "/out/x", "/out/shared"}) write_text(root + f, "x\n");
@@ -684,17 +738,15 @@ static void test_always_writes() {
   fs::create_hard_link(root + "/out/shared", dir + "/hard.txt");
   mkfifo((dir + "/fifo").c_str(), 0600);
 
-  const char* old_home = std::getenv("HOME");
-  const std::string saved = old_home ? old_home : "";
-  setenv("HOME", (root + "/home").c_str(), 1);
-  auto in = [](const std::string& p) { return json::Value(json::Object{{"path", p}}); };
+  const ScopedEnv home_env("HOME", (root + "/home").c_str());
+  auto in = [](const std::string& p) { return args({{"path", p}}); };
   for (const char* tool : {"write_file", "edit_file"}) {
     const std::string key = always_key(tool, in("a.txt"), dir);
     CHECK(key == tool);
     CHECK(always_label(tool, in("a.txt"), dir).find("in this folder") != std::string::npos);
-    for (const std::string& p : {std::string("a.txt"), std::string("new.txt"), std::string("new/dir/b.txt"),
-                                 std::string("src/../a.txt"), dir + "/src/a.cpp", std::string("inner")})
-      if (!always_covers(key, tool, in(p), dir)) { std::fprintf(stderr, "always should cover: %s\n", p.c_str()); ++failures; }
+    every({"a.txt", "new.txt", "new/dir/b.txt",
+                                 "src/../a.txt", dir + "/src/a.cpp", "inner"}, "always should cover",
+        [&](const std::string& p) { return always_covers(key, tool, in(p), dir); });
     for (const std::string& p :
          {std::string(""), std::string("../out/x"), std::string("../out/missing"), root + "/ws-other/x", std::string("~/.zshrc"),
           std::string("~/notes.txt"), std::string("link.txt"), std::string("dangling"), std::string("chain"),
@@ -722,28 +774,18 @@ static void test_always_writes() {
     CHECK(always_key(tool, in("pre-push"), dir + "/.git/hooks").empty());
     CHECK(always_key(tool, in("mcp.json"), dir + "/.serane").empty());
   }
-  if (old_home) setenv("HOME", saved.c_str(), 1);
-  else unsetenv("HOME");
-  fs::remove_all(root);
 }
 
 // write_file never replaces a file the model hasn't read or that changed since.
 static void test_write_guard() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_wg_XXXXXX";
-  std::string dir = fs::canonical(mkdtemp(tmpl)).string();
+  const TempDir tmp("wg");
+  std::string dir = tmp.path;
   for (bool notes : {true, false}) {
     Feedback fb(dir);
     auto refuses = [&] {
-      return !fb.refuse_write("write_file", json::Value(json::Object{{"path", "f.txt"}, {"content", "new\n"}})).empty();
+      return !fb.refuse_write("write_file", args({{"path", "f.txt"}, {"content", "new\n"}})).empty();
     };
-    auto run = [&](const char* name, json::Object in) {
-      json::Value v(std::move(in));
-      fb.before(name, v, notes);
-      ToolResult r = run_tool(name, v, ToolContext{dir, nullptr});
-      fb.after(name, v, r, nullptr, notes);
-      return r;
-    };
+    auto run = [&](const char* name, json::Object in) { return call(fb, dir, name, args(std::move(in)), notes); };
     fs::remove(dir + "/f.txt");
     CHECK(!refuses());  // a new file
     write_text(dir + "/f.txt", "");
@@ -771,24 +813,16 @@ static void test_write_guard() {
     fb.clear();
     CHECK(refuses());
   }
-  fs::remove_all(dir);
 }
 
 // A file only counts as read once all of it has been shown.
 static void test_partial_reads() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_pr_XXXXXX";
-  std::string dir = fs::canonical(mkdtemp(tmpl)).string();
+  const TempDir tmp("pr");
+  std::string dir = tmp.path;
   Feedback fb(dir);
-  auto run = [&](const char* name, json::Object in) {
-    json::Value v(std::move(in));
-    fb.before(name, v, false);
-    ToolResult r = run_tool(name, v, ToolContext{dir, nullptr});
-    fb.after(name, v, r, nullptr, false);
-    return r;
-  };
+  auto run = [&](const char* name, json::Object in) { return call(fb, dir, name, args(std::move(in)), false); };
   auto refusal = [&] {
-    return fb.refuse_write("write_file", json::Value(json::Object{{"path", "f.txt"}, {"content", "new\n"}}));
+    return fb.refuse_write("write_file", args({{"path", "f.txt"}, {"content", "new\n"}}));
   };
   auto fill = [&](int lines, size_t width) {
     std::string s;
@@ -798,19 +832,19 @@ static void test_partial_reads() {
 
   fill(5000, 5);
   run("read_file", {{"path", "f.txt"}, {"limit", 1}});
-  CHECK(refusal().find("only read lines 1-1 of f.txt, which has 5000") != std::string::npos);
+  CHECK(has(refusal(), "only read lines 1-1 of f.txt, which has 5000"));
   run("read_file", {{"path", "f.txt"}, {"offset", 4000}});
-  CHECK(refusal().find("lines 1-1, 4000-4599 of") != std::string::npos);  // 600 lines unless it says otherwise
+  CHECK(has(refusal(), "lines 1-1, 4000-4599 of"));  // 600 lines unless it says otherwise
   run("read_file", {{"path", "f.txt"}, {"offset", 4600}, {"limit", 1000}});
-  CHECK(refusal().find("lines 1-1, 4000-5000 of") != std::string::npos);
+  CHECK(has(refusal(), "lines 1-1, 4000-5000 of"));
   run("read_file", {{"path", "f.txt"}, {"offset", 2}, {"limit", 2000}});
-  CHECK(refusal().find("lines 1-2001, 4000-5000 of") != std::string::npos);
+  CHECK(has(refusal(), "lines 1-2001, 4000-5000 of"));
   run("read_file", {{"path", "f.txt"}, {"offset", 2002}, {"limit", 1998}});
   CHECK(refusal().empty());
   run("read_file", {{"path", "f.txt"}, {"limit", 1}});
   CHECK(refusal().empty());  // reading part of it again doesn't undo that
   fb.forget_content();
-  CHECK(refusal().find("haven't read its current content") != std::string::npos);
+  CHECK(has(refusal(), "haven't read its current content"));
 
   // An edit moves the lines, so a partial read before it no longer counts.
   run("read_file", {{"path", "f.txt"}, {"limit", 2000}});
@@ -821,25 +855,18 @@ static void test_partial_reads() {
   // Long output stops between lines, and only what is shown counts.
   fill(200, 1500);
   ToolResult r = run("read_file", {{"path", "f.txt"}});
-  CHECK(r.text.size() <= 41000 && r.last_line > 0 && r.last_line < 200 && r.text.find("truncated") == std::string::npos);
+  CHECK(r.text.size() <= 41000 && r.last_line > 0 && r.last_line < 200 && !has(r.text, "truncated"));
   CHECK(r.text.find("[200 lines total; showing 1-" + std::to_string(r.last_line) + ".") != std::string::npos);
   CHECK(!refusal().empty());
   for (int i = 0; i < 12 && r.last_line < 200; ++i) r = run("read_file", {{"path", "f.txt"}, {"offset", r.last_line + 1}});
   CHECK(refusal().empty());
   fill(2, 3000);
   run("read_file", {{"path", "f.txt"}});
-  CHECK(refusal().find("line 1 of f.txt is too long") != std::string::npos);
+  CHECK(has(refusal(), "line 1 of f.txt is too long"));
 
   // With notes, lines already read from an unchanged file aren't shown again, unless asked twice in a row.
   {
-    auto has = [](const std::string& t, const char* s) { return t.find(s) != std::string::npos; };
-    auto read = [&](json::Object args) {
-      json::Value v(std::move(args));
-      fb.before("read_file", v);
-      ToolResult res = run_tool("read_file", v, ToolContext{dir, nullptr});
-      fb.after("read_file", v, res, nullptr, true);
-      return res.text;
-    };
+    auto read = [&](json::Object in) { return call(fb, dir, "read_file", args(std::move(in))).text; };
     fill(50, 5);
     const json::Object whole{{"path", "f.txt"}}, part{{"path", "f.txt"}, {"offset", 10}, {"limit", 5}};
     CHECK(read(whole).find("xxxxx") != std::string::npos);
@@ -858,14 +885,12 @@ static void test_partial_reads() {
   CHECK(!refusal().empty());
   r = run("read_file", {{"path", "f.txt"}, {"offset", 3}});
   CHECK(!r.is_error && r.first_line == 3 && r.last_line == 3);
-  fs::remove_all(dir);
 }
 
 // A write that fails must say so and leave the old content; one that works must keep everything else.
 static void test_safe_writes() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_sw_XXXXXX";
-  std::string dir = fs::canonical(mkdtemp(tmpl)).string();
+  const TempDir tmp("sw");
+  std::string dir = tmp.path;
   const std::string f = dir + "/f.txt", old = "precious old content\n";
   auto text = [](const std::string& p) {
     std::string s;
@@ -926,7 +951,7 @@ static void test_safe_writes() {
   sh(dir, "xattr -w ax.test kept f.txt");
   CHECK(write_all(f, "attrs\n", error));
   ProcResult attr = run_process({"xattr", "-p", "ax.test", f}, dir, 5000);
-  CHECK(attr.output.find("kept") != std::string::npos);
+  CHECK(has(attr.output, "kept"));
 #endif
   if (geteuid() != 0) {
     chmod(f.c_str(), 0444);
@@ -939,22 +964,20 @@ static void test_safe_writes() {
     CHECK(!write_all(dir + "/a/none.txt", "x", error));
     chmod((dir + "/a").c_str(), 0755);
   }
-  fs::remove_all(dir);
 }
 
 static void test_output_and_snapshots() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_out_XXXXXX";
-  std::string dir = fs::canonical(mkdtemp(tmpl)).string();
+  const TempDir tmp("out");
+  std::string dir = tmp.path;
   // Output past the capture limit keeps its start and end, and counts what's missing.
   ProcResult p = run_process({"/bin/bash", "-c", "echo FIRST; head -c 9000000 /dev/zero | tr '\\0' x; echo LAST"}, dir, 20000);
   CHECK(p.code == 0 && p.output.rfind("FIRST\n", 0) == 0);
   CHECK(p.output.size() == 4u << 20 && p.output.substr(p.output.size() - 5) == "LAST\n");
   CHECK(p.output.size() + p.dropped == 9000000 + 11);
-  ToolResult r = run_tool("bash", json::Value(json::Object{{"command", "echo FIRST; head -c 9000000 /dev/zero | tr '\\0' x; echo LAST; exit 3"}}),
+  ToolResult r = run_tool("bash", args({{"command", "echo FIRST; head -c 9000000 /dev/zero | tr '\\0' x; echo LAST; exit 3"}}),
                           ToolContext{dir, nullptr});
-  CHECK(r.is_error && r.text.rfind("FIRST", 0) == 0 && r.text.find("LAST\n\n[full output: ") != std::string::npos &&
-        r.text.find("\n[exit code: 3]") != std::string::npos);
+  CHECK(r.is_error && r.text.rfind("FIRST", 0) == 0 && has(r.text, "LAST\n\n[full output: ") &&
+        has(r.text, "\n[exit code: 3]"));
   CHECK(r.text.find("[" + std::to_string(9000000 + 11 - 10000) + " characters truncated]") != std::string::npos);
   p = run_process({"/bin/bash", "-c", "head -c 3000000 /dev/zero | tr '\\0' x"}, dir, 20000);
   CHECK(p.output.size() == 3000000 && p.dropped == 0);  // under the limit: complete
@@ -974,37 +997,30 @@ static void test_output_and_snapshots() {
   sh(dir, "b=$(echo x | git hash-object --stdin); for i in {1..31000}; do echo \"100644 $b\t$i\"; done | "
           "sed $'s/\\\\t/\\t/' | git update-index --index-info");
   snap = take_snapshot(dir);
-  CHECK(!snap.ok && snap.problem.find("more than 100000 files") != std::string::npos);
+  CHECK(!snap.ok && has(snap.problem, "more than 100000 files"));
   Feedback fb(dir);
-  json::Value c(json::Object{{"command", ": && :"}});
+  const json::Value c = args({{"command", ": && :"}});
   for (bool first : {true, false}) {
     fb.before("bash", c);
     ToolResult t = run_tool("bash", c, ToolContext{dir, nullptr});
     fb.after("bash", c, t, nullptr);
-    CHECK((t.text.find("File changes were not tracked") != std::string::npos) == first);
+    CHECK((has(t.text, "File changes were not tracked")) == first);
   }
-  fs::remove_all(dir);
 }
 
 // Back-to-back commands share a snapshot, but only when nothing else happened in between.
 static void test_snapshot_reuse() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_re_XXXXXX";
-  std::string dir = fs::canonical(mkdtemp(tmpl)).string();
+  const TempDir tmp("re");
+  std::string dir = tmp.path;
   write_text(dir + "/read.txt", "one\n");
   Feedback fb(dir);
   Processes procs;
   auto run = [&](const char* name, json::Object in, bool back_to_back, bool notes = true) {
-    json::Value v(std::move(in));
-    fb.before(name, v, notes, back_to_back);
-    ToolResult r = run_tool(name, v, ToolContext{dir, nullptr, &procs});
-    fb.after(name, v, r, nullptr, notes);
-    return r.text;
+    return call(fb, dir, name, args(std::move(in)), notes, back_to_back, &procs).text;
   };
   auto bash = [&](const char* cmd, bool back_to_back, bool notes = true) {
     return run("bash", {{"command", cmd}}, back_to_back, notes);
   };
-  auto has = [](const std::string& s, const char* part) { return s.find(part) != std::string::npos; };
   const char* kReused = "while this command ran or just before it: ";
   const char* kFresh = "while this command ran: ";
 
@@ -1056,22 +1072,12 @@ static void test_snapshot_reuse() {
   fs::remove(dir + "/.git/index");
   t = bash("true; echo > c", true);
   CHECK(has(t, kFresh) && has(t, "1 file changed") && has(t, "new c"));
-  fs::remove_all(dir);
 }
 
 // How run_process notices that a command ended, with and without its output still open.
 static void test_process_exit() {
-  using Clock = std::chrono::steady_clock;
   auto bash = [](const char* cmd, long timeout_ms = 20000, const std::atomic<bool>* cancel = nullptr) {
     return run_process({"/bin/bash", "-c", cmd}, "/tmp", timeout_ms, cancel);
-  };
-  auto ms_since = [](Clock::time_point t) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
-  };
-  auto next_fd = [] {
-    int fd = open("/dev/null", O_RDONLY);
-    close(fd);
-    return fd;
   };
   const int first_fd = next_fd();
 
@@ -1134,31 +1140,29 @@ static std::string flat(const std::vector<DiffLine>& lines) {
 
 // Approvals show everything, and text can't hide part of itself.
 static void test_approval_details() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_ap_XXXXXX";
-  std::string dir = fs::canonical(mkdtemp(tmpl)).string();
+  const TempDir tmp("ap");
+  std::string dir = tmp.path;
   std::string longcmd = "echo " + std::string(500, 'a') + "\n\nrm -rf x";
-  CHECK(flat(approval_details("bash", json::Value(json::Object{{"command", longcmd}}), dir)) ==
+  CHECK(flat(approval_details("bash", args({{"command", longcmd}}), dir)) ==
         " $ echo " + std::string(500, 'a') + "\n   \n   rm -rf x\n");
-  std::string mcp = flat(approval_details("mcp__s__t", json::Value(json::Object{{"a", std::string(5000, 'x') + "END"}}), dir));
-  CHECK(mcp.find("END") != std::string::npos);
+  std::string mcp = flat(approval_details("mcp__s__t", args({{"a", std::string(5000, 'x') + "END"}}), dir));
+  CHECK(has(mcp, "END"));
 
   write_text(dir + "/f", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
   fs::create_symlink(dir + "/f", dir + "/l");
-  std::string d = flat(approval_details("write_file", json::Value(json::Object{{"path", "l"}, {"content", "1\n2\n3\n4\nX\n6\n7\n8\n9"}}), dir));
+  std::string d = flat(approval_details("write_file", args({{"path", "l"}, {"content", "1\n2\n3\n4\nX\n6\n7\n8\n9"}}), dir));
   CHECK(d == "~" + dir + "/l -> " + dir + "/f\n 2\n 3\n 4\n-5\n+X\n 6\n 7\n 8\n~(removes the newline at the end)\n");
   std::string big;
   for (int i = 0; i < 500; ++i) big += std::to_string(i) + "\n";
-  d = flat(approval_details("write_file", json::Value(json::Object{{"path", "n"}, {"content", big}}), dir));
-  CHECK(d.find("~(new file)") != std::string::npos && d.find("+499\n") != std::string::npos && d.find("+250\n") != std::string::npos);
-  d = flat(approval_details("edit_file", json::Value(json::Object{{"path", "f"}, {"old_string", "5"}, {"new_string", "Y"}, {"replace_all", true}}), dir));
+  d = flat(approval_details("write_file", args({{"path", "n"}, {"content", big}}), dir));
+  CHECK(has(d, "~(new file)") && has(d, "+499\n") && has(d, "+250\n"));
+  d = flat(approval_details("edit_file", args({{"path", "f"}, {"old_string", "5"}, {"new_string", "Y"}, {"replace_all", true}}), dir));
   CHECK(d == "~" + dir + "/f\n~(replaces every occurrence)\n-5\n+Y\n");
   CHECK(flat(line_diff("a\na\n", "a\n")) == " a\n-a\n" && flat(line_diff("a\n", "a\n")) == "~(no changes)\n");
 
   CHECK(visible("a\x1b[8mb\rc\x7f\b") == "a\\x1b[8mb\\x0dc\\x7f\\x08");
   CHECK(visible("x\xe2\x80\xaey\xe2\x80\x8bz\xc2\x9b") == "x\\u202ey\\u200bz\\u009b");
   CHECK(visible("caf\xc3\xa9 \xe2\x9c\x93 \xf0\x9f\x98\x80\n\tok\r\n\xff") == "caf\xc3\xa9 \xe2\x9c\x93 \xf0\x9f\x98\x80\n\tok\r\n\xff");
-  fs::remove_all(dir);
 }
 
 static void test_login_env() {
@@ -1202,37 +1206,24 @@ static void test_login_env() {
 static void test_withheld_keys() {
   const std::vector<std::string> keys = provider_keys();
   CHECK(std::find(keys.begin(), keys.end(), "ANTHROPIC_AUTH_TOKEN") != keys.end() && keys.size() >= 6);
-  std::map<std::string, std::string> saved;
-  for (const std::string& k : keys) {
-    if (const char* v = std::getenv(k.c_str())) saved[k] = v;
-    setenv(k.c_str(), ("secret-" + k).c_str(), 1);
-  }
-  const char* pass = std::getenv("SERANE_PASS_KEYS");
-  const std::string saved_pass = pass ? pass : "";
-  unsetenv("SERANE_PASS_KEYS");
-  setenv("OPENAI_API_KEY_FILE", "kept", 1);  // only whole names match
+  std::deque<ScopedEnv> secrets;  // restored at the end
+  for (const std::string& k : keys) secrets.emplace_back(k, ("secret-" + k).c_str());
+  const ScopedEnv pass("SERANE_PASS_KEYS", nullptr);
+  const ScopedEnv lookalike("OPENAI_API_KEY_FILE", "kept");  // only whole names match
 
   auto child = [](const EnvList& env = {}) { return run_process({"/usr/bin/env"}, "/", 5000, nullptr, env).output; };
   std::string out = child();
-  CHECK(out.find("secret-") == std::string::npos && out.find("OPENAI_API_KEY_FILE=kept\n") != std::string::npos);
-  CHECK(out.find("PATH=") != std::string::npos);
+  CHECK(!has(out, "secret-") && has(out, "OPENAI_API_KEY_FILE=kept\n"));
+  CHECK(has(out, "PATH="));
   CHECK(child({{"OPENAI_API_KEY", "given"}}).find("OPENAI_API_KEY=given\n") != std::string::npos);
 
   setenv("SERANE_PASS_KEYS", " OPENAI_API_KEY,XAI_API_KEY\tNOT_A_KEY,", 1);
   out = child();
-  CHECK(out.find("secret-OPENAI_API_KEY\n") != std::string::npos && out.find("secret-XAI_API_KEY\n") != std::string::npos);
-  CHECK(out.find("secret-ANTHROPIC") == std::string::npos && out.find("secret-OPENCODE") == std::string::npos);
+  CHECK(has(out, "secret-OPENAI_API_KEY\n") && has(out, "secret-XAI_API_KEY\n"));
+  CHECK(!has(out, "secret-ANTHROPIC") && !has(out, "secret-OPENCODE"));
   for (const char* none : {"", " , ", "1", "*", "openai_api_key"}) {
     setenv("SERANE_PASS_KEYS", none, 1);
-    CHECK(child().find("secret-") == std::string::npos);
-  }
-
-  if (pass) setenv("SERANE_PASS_KEYS", saved_pass.c_str(), 1);
-  else unsetenv("SERANE_PASS_KEYS");
-  unsetenv("OPENAI_API_KEY_FILE");
-  for (const std::string& k : keys) {
-    if (saved.count(k)) setenv(k.c_str(), saved[k].c_str(), 1);
-    else unsetenv(k.c_str());
+    CHECK(!has(child(), "secret-"));
   }
 }
 
@@ -1299,13 +1290,12 @@ static void test_undo_cuts() {
 }
 
 static void test_line_endings() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_eol_XXXXXX";
-  std::string dir = fs::canonical(mkdtemp(tmpl)).string();
+  const TempDir tmp("eol");
+  std::string dir = tmp.path;
   // Edits a file holding `data`; returns its new content, or "error: ..." (checking it is untouched).
   auto edit = [&](const std::string& data, const std::string& a, const std::string& b, bool all = false) {
     write_text(dir + "/f", data);
-    ToolResult r = run_tool("edit_file", json::Value(json::Object{{"path", "f"}, {"old_string", a}, {"new_string", b}, {"replace_all", all}}),
+    ToolResult r = run_tool("edit_file", args({{"path", "f"}, {"old_string", a}, {"new_string", b}, {"replace_all", all}}),
                             ToolContext{dir, nullptr});
     std::string now;
     current_text(dir + "/f", now);
@@ -1334,16 +1324,12 @@ static void test_line_endings() {
   CHECK(edit("a\rb\r\r\nc\xff\r\nd\r\n", "d", "D") == "a\rb\r\r\nc\xff\r\nD\r\n");
   CHECK(edit(crlf, "one\r\n", "one\n").find("no change") != std::string::npos);
   CHECK(edit(crlf, "four\n", "x").find("not found") != std::string::npos);
-  fs::remove_all(dir);
 }
 
 static void test_instructions() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_in_XXXXXX";
-  const std::string base = fs::canonical(mkdtemp(tmpl)).string(), repo = base + "/repo";
-  const char* old_home = std::getenv("HOME");
-  const std::string saved = old_home ? old_home : "";
-  setenv("HOME", (base + "/home").c_str(), 1);
+  const TempDir tmp("in");
+  const std::string base = tmp.path, repo = base + "/repo";
+  const ScopedEnv home_env("HOME", (base + "/home").c_str());
   for (const char* d : {"/home/.serane", "/repo/.git", "/repo/app/src/deep", "/repo/lib", "/repo/both", "/repo/pipe",
                         "/repo/out", "/repo/secret", "/repo/linked", "/repo/big"})
     fs::create_directories(base + d);
@@ -1356,7 +1342,7 @@ static void test_instructions() {
   write_text(repo + "/both/AGENTS.md", "FIRST");
   write_text(repo + "/both/CLAUDE.md", "SECOND");
   auto has = [](const Instructions::Loaded& l, const char* s) { return l.text.find(s) != std::string::npos; };
-  auto input = [](const std::string& path) { return json::Value(json::Object{{"path", path}}); };
+  auto input = [](const std::string& path) { return args({{"path", path}}); };
 
   Instructions in(repo + "/app");
   Instructions::Loaded l = in.start();
@@ -1368,7 +1354,7 @@ static void test_instructions() {
   l = in.for_tool("read_file", input("src/deep/x.c"));
   CHECK(has(l, "SRC") && !has(l, "ROOT") && l.paths.size() == 1);
   CHECK(in.for_tool("edit_file", input("src/y.c")).text.empty());
-  CHECK(in.for_tool("bash", json::Value(json::Object{{"command", "cat ../lib/x"}})).text.empty());
+  CHECK(in.for_tool("bash", args({{"command", "cat ../lib/x"}})).text.empty());
   CHECK(in.for_tool("read_file", input(base + "/x")).text.empty());  // outside the repository
   CHECK(in.for_tool("read_file", input("../lib/CLAUDE.md")).text.empty());  // just read in full
   l = in.for_tool("read_file", input("../both/CLAUDE.md"));
@@ -1401,9 +1387,6 @@ static void test_instructions() {
 
   Instructions none(base + "/missing");
   CHECK(none.for_tool("read_file", input("x")).text.empty());
-  if (old_home) setenv("HOME", saved.c_str(), 1);
-  else unsetenv("HOME");
-  fs::remove_all(base);
 }
 
 static void test_tty_cleaner() {
@@ -1426,24 +1409,13 @@ static void test_tty_cleaner() {
 }
 
 static void test_processes() {
-  namespace fs = std::filesystem;
-  using Clock = std::chrono::steady_clock;
-  char tmpl[] = "/tmp/ax_proc_XXXXXX";
-  const std::string dir = fs::canonical(mkdtemp(tmpl)).string();
+  const TempDir tmp("proc");
+  const std::string dir = tmp.path;
   std::atomic<bool> cancel{false};
-  auto next_fd = [] {
-    int fd = open("/dev/null", O_RDONLY);
-    close(fd);
-    return fd;
-  };
-  auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
   auto read = [&](const std::string& name) {
     std::string s;
     current_text(name[0] == '/' ? name : dir + "/" + name, s);
     return s;
-  };
-  auto ms_since = [](Clock::time_point t) {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count();
   };
   auto alive = [&](const std::string& file) {
     const pid_t pid = std::atoi(read(file).c_str());
@@ -1458,7 +1430,7 @@ static void test_processes() {
     Processes procs;
     const ToolContext ctx{dir, &cancel, &procs};
     auto bash = [&](const std::string& cmd, double wait = 20000, bool tty = false) {
-      return run_tool("bash", json::Value(json::Object{{"command", cmd}, {"wait_ms", wait}, {"tty", tty}}), ctx);
+      return run_tool("bash", args({{"command", cmd}, {"wait_ms", wait}, {"tty", tty}}), ctx);
     };
     auto control = [&](int id, json::Object more = {}) {
       json::Object in{{"id", id}};
@@ -1486,7 +1458,7 @@ static void test_processes() {
     for (int i = 0; i < 20; ++i) {
       auto t = Clock::now();
       bash("exit 0");
-      best = std::min(best, std::chrono::duration<double, std::milli>(Clock::now() - t).count());
+      best = std::min(best, ms_since(t));
     }
     CHECK(best < 40);
     CHECK(procs.list().empty() && procs.news().empty());
@@ -1569,7 +1541,7 @@ static void test_processes() {
     r = bash("read -r -p 'name? ' x; echo \"hi $x\"; stty size; stty -echo; read -r y; echo got ${#y}", 20000, true);
     id = id_of(r);
     CHECK(r.text.rfind("name? \n[process ", 0) == 0 && has(r.text, "running in a terminal"));
-    CHECK(has(procs.about(json::Value(json::Object{{"id", id}})), "read -r -p"));
+    CHECK(has(procs.about(args({{"id", id}})), "read -r -p"));
     r = type(id, "bob\r\n");
     CHECK(has(r.text, "hi bob\n40 120\n") && !has(r.text, "\r") && !r.is_error);
     r = type(id, "secret\n");
@@ -1653,8 +1625,8 @@ static void test_processes() {
     id = id_of(bash("sleep 60", 0));
     CHECK(has(type(id, "x").text, "tty=true") && control(id, {{"input", 5}}).is_error && control(id, {{"stop", "yes"}}).is_error);
     CHECK(control(id, {{"wait_ms", "5"}}).is_error);
-    CHECK(run_tool("bash", json::Value(json::Object{{"command", "true"}, {"tty", "true"}}), ctx).is_error);
-    CHECK(run_tool("bash", json::Value(json::Object{{"command", 5}}), ctx).is_error);
+    CHECK(run_tool("bash", args({{"command", "true"}, {"tty", "true"}}), ctx).is_error);
+    CHECK(run_tool("bash", args({{"command", 5}}), ctx).is_error);
 
     for (int i = 0; i < 15; ++i) bash("sleep 60", 0);
     r = bash("echo no");
@@ -1668,13 +1640,11 @@ static void test_processes() {
   }
   CHECK(gone_soon("last"));
   CHECK(next_fd() == first_fd);
-  fs::remove_all(dir);
 }
 
 static void test_process_approvals() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_pa_XXXXXX";
-  const std::string base = fs::canonical(mkdtemp(tmpl)).string(), ws = base + "/ws", logs = base + "/logs";
+  const TempDir tmp("pa");
+  const std::string base = tmp.path, ws = base + "/ws", logs = base + "/logs";
   fs::create_directories(ws);
   fs::create_directories(logs);
   auto asks = [&](const char* name, json::Object in, const std::string& log_dir = "") {
@@ -1686,11 +1656,11 @@ static void test_process_approvals() {
   CHECK(asks("bash", {{"command", "ls"}, {"tty", true}}) && asks("bash", {{"command", "ls"}, {"tty", "false"}}));
   const json::Value plain(json::Object{{"command", "make"}}), tty(json::Object{{"command", "make"}, {"tty", true}});
   CHECK(always_key("bash", tty, "").empty() && !always_covers(always_key("bash", plain, ""), "bash", tty, ""));
-  const json::Value typing(json::Object{{"id", 1}, {"input", "a"}});
+  const json::Value typing = args({{"id", 1}, {"input", "a"}});
   CHECK(always_key("process", typing, "").empty() && always_label("process", typing, "").empty());
-  CHECK(flat(approval_details("process", json::Value(json::Object{{"id", 1}, {"input", "rm x\n\x03"}}), ws)) ==
+  CHECK(flat(approval_details("process", args({{"id", 1}, {"input", "rm x\n\x03"}}), ws)) ==
         " > rm x\n   \x03\n~(without pressing Enter)\n");
-  CHECK(flat(approval_details("process", json::Value(json::Object{{"id", 1}, {"input", "y\n"}}), ws)) == " > y\n");
+  CHECK(flat(approval_details("process", args({{"id", 1}, {"input", "y\n"}}), ws)) == " > y\n");
 
   // Reading logs doesn't ask; following a link out of the log folder does.
   write_text(logs + "/1.log", "x");
@@ -1700,7 +1670,6 @@ static void test_process_approvals() {
   CHECK(!asks("bash", {{"command", "grep -n x " + logs + "/1.log"}}, logs) && !asks("bash", {{"command", "tail " + logs + "/1*"}}, logs));
   CHECK(asks("read_file", {{"path", logs + "/2.log"}}, logs) && asks("bash", {{"command", "cat " + logs + "/2.log"}}, logs));
   CHECK(asks("read_file", {{"path", logs + "/../private.txt"}}, logs) && asks("write_file", {{"path", logs + "/1.log"}}, logs));
-  fs::remove_all(base);
 }
 
 static void test_folding() {
@@ -1735,17 +1704,15 @@ static void test_folding() {
 
 // Repeat searches reuse a cached snapshot; it must never serve a stale file list or content.
 static void test_search_cache() {
-  namespace fs = std::filesystem;
-  char tmpl[] = "/tmp/ax_search_XXXXXX";
-  std::string dir = fs::canonical(mkdtemp(tmpl)).string();
+  const TempDir tmp("search");
+  std::string dir = tmp.path;
   sh(dir, "git init -q && mkdir empty && echo alpha > a.txt");
   auto search = [&](const char* q) {
-    json::Value in(json::Object{{"mode", "text"}, {"query", q}});
+    const json::Value in = args({{"mode", "text"}, {"query", q}});
     ToolResult r = run_tool("search", in, ToolContext{dir, nullptr});
     CHECK(!r.is_error);
     return r.text;
   };
-  auto has = [](const std::string& t, const char* s) { return t.find(s) != std::string::npos; };
   CHECK(has(search("alpha"), "a.txt"));
   CHECK(has(search("alpha"), "a.txt"));  // cached
   write_text(dir + "/empty/new.txt", "beta\n");  // created in an existing empty folder
@@ -1761,7 +1728,6 @@ static void test_search_cache() {
   CHECK(!has(search("delta"), "hidden.txt"));
   write_text(dir + "/.env", "epsilon\n");  // secret files stay out of search
   CHECK(!has(search("epsilon"), ".env"));
-  fs::remove_all(dir);
 
   // On-demand tools unwrap to the real tool; describe and junk do not.
   std::string tool;

@@ -9,94 +9,88 @@ if(NOT CMAKE_VERSION VERSION_LESS 3.24)
 endif()
 option(SERANE_STATIC "Link statically, with libcurl and mbedTLS built from source" OFF)
 
+include(FetchContent)
+
+# Fetches a pinned release and adds what is linked from it to the build (also used by quickjs.cmake).
+# Macros, so <name>_SOURCE_DIR and the variables set here land in the caller's scope.
+macro(serane_fetch name url sha256)
+  FetchContent_Declare(${name}
+    URL ${url}
+    URL_HASH SHA256=${sha256}
+    ${SERANE_EXTRACT_TIMESTAMP}
+    EXCLUDE_FROM_ALL)  # CMake 3.28+; older versions build the rest of it too
+  FetchContent_MakeAvailable(${name})
+endmacro()
+
+# Sets each of the dependencies' options, whatever the cache already holds.
+macro(serane_force type value)
+  foreach(opt ${ARGN})
+    set(${opt} ${value} CACHE ${type} "" FORCE)
+  endforeach()
+endmacro()
+
 if(NOT SERANE_STATIC)
   find_package(CURL REQUIRED)
   return()
 endif()
 
-include(FetchContent)
-
 # mbedTLS: the long-term-support line, only the libraries.
-set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
-set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
-set(DISABLE_PACKAGE_CONFIG_AND_INSTALL ON CACHE BOOL "" FORCE)
-FetchContent_Declare(mbedtls
-  URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
-  URL_HASH SHA256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
-  ${SERANE_EXTRACT_TIMESTAMP}
-  EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(mbedtls)
+serane_force(BOOL OFF ENABLE_PROGRAMS ENABLE_TESTING MBEDTLS_FATAL_WARNINGS)
+serane_force(BOOL ON DISABLE_PACKAGE_CONFIG_AND_INSTALL)
+serane_fetch(mbedtls
+  https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
+  bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b)
 
 # zlib, brotli and nghttp2, so the static build speaks gzip/br and HTTP/2 like a system libcurl does
 # (src/http.cpp advertises exactly what curl_version_info reports). Pinned sources, libraries only;
 # curl's find modules are pointed at these targets, so nothing is taken from the system.
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(zlib
-  URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
-  URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
-  ${SERANE_EXTRACT_TIMESTAMP}
-  EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(zlib)
+serane_force(BOOL OFF BUILD_SHARED_LIBS ZLIB_BUILD_EXAMPLES)
+serane_fetch(zlib
+  https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+  9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23)
 if(NOT TARGET ZLIB::ZLIB)
   add_library(ZLIB::ZLIB ALIAS zlibstatic)
 endif()
 set(ZLIB_INCLUDE_DIR "${zlib_SOURCE_DIR};${zlib_BINARY_DIR}" CACHE PATH "" FORCE)
 set(ZLIB_LIBRARY zlibstatic CACHE FILEPATH "" FORCE)
 
-set(BROTLI_DISABLE_TESTS ON CACHE BOOL "" FORCE)
-FetchContent_Declare(brotli
-  URL https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz
-  URL_HASH SHA256=e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff
-  ${SERANE_EXTRACT_TIMESTAMP}
-  EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(brotli)
+serane_force(BOOL ON BROTLI_DISABLE_TESTS)
+serane_fetch(brotli
+  https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz
+  e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff)
 set(BROTLI_INCLUDE_DIR "${brotli_SOURCE_DIR}/c/include" CACHE PATH "" FORCE)
-set(BROTLIDEC_LIBRARY brotlidec CACHE FILEPATH "" FORCE)
-set(BROTLICOMMON_LIBRARY brotlicommon CACHE FILEPATH "" FORCE)
-set(BROTLI_USE_STATIC_LIBS ON CACHE BOOL "" FORCE)
+serane_force(FILEPATH brotlidec BROTLIDEC_LIBRARY)
+serane_force(FILEPATH brotlicommon BROTLICOMMON_LIBRARY)
+serane_force(BOOL ON BROTLI_USE_STATIC_LIBS)
 
-set(ENABLE_LIB_ONLY ON CACHE BOOL "" FORCE)
-set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
-FetchContent_Declare(nghttp2
-  URL https://github.com/nghttp2/nghttp2/releases/download/v1.65.0/nghttp2-1.65.0.tar.gz
-  URL_HASH SHA256=8ca4f2a77ba7aac20aca3e3517a2c96cfcf7c6b064ab7d4a0809e7e4e9eb9914
-  ${SERANE_EXTRACT_TIMESTAMP}
-  EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(nghttp2)
+serane_force(BOOL ON ENABLE_LIB_ONLY BUILD_STATIC_LIBS)
+serane_fetch(nghttp2
+  https://github.com/nghttp2/nghttp2/releases/download/v1.65.0/nghttp2-1.65.0.tar.gz
+  8ca4f2a77ba7aac20aca3e3517a2c96cfcf7c6b064ab7d4a0809e7e4e9eb9914)
 set(NGHTTP2_INCLUDE_DIR "${nghttp2_SOURCE_DIR}/lib/includes" CACHE PATH "" FORCE)
-set(NGHTTP2_LIBRARY nghttp2_static CACHE FILEPATH "" FORCE)
-set(NGHTTP2_USE_STATIC_LIBS ON CACHE BOOL "" FORCE)
+serane_force(FILEPATH nghttp2_static NGHTTP2_LIBRARY)
+serane_force(BOOL ON NGHTTP2_USE_STATIC_LIBS)
 
 # libcurl: HTTP and HTTPS only (proxies included, as sandboxes often set HTTPS_PROXY), nothing optional. Its mbedTLS lookup is pointed at the targets above.
 set(MBEDTLS_INCLUDE_DIR "${mbedtls_SOURCE_DIR}/include" CACHE PATH "" FORCE)
-set(MBEDTLS_LIBRARY mbedtls CACHE STRING "" FORCE)
-set(MBEDX509_LIBRARY mbedx509 CACHE STRING "" FORCE)
-set(MBEDCRYPTO_LIBRARY mbedcrypto CACHE STRING "" FORCE)
+serane_force(STRING mbedtls MBEDTLS_LIBRARY)
+serane_force(STRING mbedx509 MBEDX509_LIBRARY)
+serane_force(STRING mbedcrypto MBEDCRYPTO_LIBRARY)
 set(HAVE_MBEDTLS_DES_CRYPT_ECB 1 CACHE INTERNAL "")  # in 3.6; its check would link the targets before they exist
-foreach(opt BUILD_SHARED_LIBS BUILD_CURL_EXE BUILD_TESTING BUILD_EXAMPLES BUILD_LIBCURL_DOCS BUILD_MISC_DOCS
-            ENABLE_CURL_MANUAL CURL_USE_OPENSSL CURL_USE_LIBPSL CURL_USE_LIBSSH2 CURL_USE_LIBSSH CURL_USE_GSSAPI
-            CURL_ZLIB CURL_BROTLI CURL_ZSTD USE_NGHTTP2 USE_NGTCP2 USE_LIBIDN2 USE_LIBRTMP CURL_USE_PKGCONFIG
-            CURL_USE_CMAKECONFIG CURL_ENABLE_EXPORT_TARGET PICKY_COMPILER)
-  set(${opt} OFF CACHE BOOL "" FORCE)
-endforeach()
-foreach(opt BUILD_STATIC_LIBS CURL_USE_MBEDTLS CURL_DISABLE_INSTALL ENABLE_THREADED_RESOLVER
-            CURL_ZLIB CURL_BROTLI USE_NGHTTP2)
-  set(${opt} ON CACHE BOOL "" FORCE)
-endforeach()
+serane_force(BOOL OFF
+  BUILD_SHARED_LIBS BUILD_CURL_EXE BUILD_TESTING BUILD_EXAMPLES BUILD_LIBCURL_DOCS BUILD_MISC_DOCS ENABLE_CURL_MANUAL
+  CURL_USE_OPENSSL CURL_USE_LIBPSL CURL_USE_LIBSSH2 CURL_USE_LIBSSH CURL_USE_GSSAPI CURL_ZSTD USE_NGTCP2 USE_LIBIDN2
+  USE_LIBRTMP CURL_USE_PKGCONFIG CURL_USE_CMAKECONFIG CURL_ENABLE_EXPORT_TARGET PICKY_COMPILER)
+serane_force(BOOL ON
+  BUILD_STATIC_LIBS CURL_USE_MBEDTLS CURL_DISABLE_INSTALL ENABLE_THREADED_RESOLVER CURL_ZLIB CURL_BROTLI USE_NGHTTP2)
 foreach(feature DICT FILE FTP GOPHER IMAP IPFS LDAP LDAPS MQTT POP3 RTSP SMTP TELNET TFTP WEBSOCKETS MIME FORM_API)
-  set(CURL_DISABLE_${feature} ON CACHE BOOL "" FORCE)
+  serane_force(BOOL ON CURL_DISABLE_${feature})
 endforeach()
 # No certificate paths are compiled in: src/tls_roots.cpp finds the system's bundle at run time.
-set(CURL_CA_BUNDLE none CACHE STRING "" FORCE)
-set(CURL_CA_PATH none CACHE STRING "" FORCE)
-FetchContent_Declare(curl
-  URL https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz
-  URL_HASH SHA256=fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174
-  ${SERANE_EXTRACT_TIMESTAMP}
-  EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(curl)
+serane_force(STRING none CURL_CA_BUNDLE CURL_CA_PATH)
+serane_fetch(curl
+  https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz
+  fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174)
 if(NOT TARGET CURL::libcurl)
   add_library(CURL::libcurl ALIAS libcurl_static)
 endif()
@@ -107,18 +101,11 @@ endforeach()
 
 # mimalloc replaces musl's malloc, which is slow for an allocation-heavy C++ program like this one.
 # MI_NO_OPT_ARCH: no -march of its own, so the binary runs on any CPU of the architecture.
-foreach(opt MI_BUILD_SHARED MI_BUILD_STATIC MI_BUILD_TESTS MI_INSTALL_TOPLEVEL MI_OPT_ARCH)
-  set(${opt} OFF CACHE BOOL "" FORCE)
-endforeach()
-foreach(opt MI_BUILD_OBJECT MI_OVERRIDE MI_LIBC_MUSL MI_NO_OPT_ARCH)
-  set(${opt} ON CACHE BOOL "" FORCE)
-endforeach()
-FetchContent_Declare(mimalloc
-  URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz
-  URL_HASH SHA256=17dc88504eeb6afd06608fb3ee9ded73e1b482a8a606fbccf195a0fd3200b7eb
-  ${SERANE_EXTRACT_TIMESTAMP}
-  EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(mimalloc)
+serane_force(BOOL OFF MI_BUILD_SHARED MI_BUILD_STATIC MI_BUILD_TESTS MI_INSTALL_TOPLEVEL MI_OPT_ARCH)
+serane_force(BOOL ON MI_BUILD_OBJECT MI_OVERRIDE MI_LIBC_MUSL MI_NO_OPT_ARCH)
+serane_fetch(mimalloc
+  https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz
+  17dc88504eeb6afd06608fb3ee9ded73e1b482a8a606fbccf195a0fd3200b7eb)
 
 # Mozilla's root certificates (as published by curl.se), for systems that have none.
 set(SERANE_CA_PEM "${CMAKE_BINARY_DIR}/cacert-2026-12-03.pem")

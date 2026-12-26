@@ -159,10 +159,8 @@ def test_project_file_needs_trust():
 
 def test_team_command():
     write_team({"roles": {"reviewer": {"description": "Reviews.", "model": "claude-haiku-5-5"}}})
-    api = fixture.Api(["x"])
-    p = subprocess.run([fixture.AX, "team"], cwd=fixture.ws, env=api.env, capture_output=True, text=True, timeout=30)
-    out = p.stdout + p.stderr
-    check(p.returncode == 0 and "team mode is off" in out and "reviewer  anthropic/claude-haiku-5-5" in out and "worker" in out,
+    code, out = serane("team", env=fixture.Api(["x"]).env)
+    check(code == 0 and "team mode is off" in out and "reviewer  anthropic/claude-haiku-5-5" in out and "worker" in out,
           "serane team lists the roles and their models", out)
 
 
@@ -185,9 +183,19 @@ def test_undo():
                      "two": [[["write_file", {"path": "new.txt", "content": "N"}]], "ok"]})
     code, out, api = run(script, "-y", "--team", undo=True)
     check(code == 0 and pathlib.Path(fixture.ws, "keep.txt").read_text() == "after", "the children changed the files", out)
-    p = subprocess.run([fixture.AX, "undo", "-y"], cwd=fixture.ws, env=api.env, capture_output=True, text=True, timeout=30)
-    check(p.returncode == 0 and pathlib.Path(fixture.ws, "keep.txt").read_text() == "before" and
-          not pathlib.Path(fixture.ws, "new.txt").exists(), "serane undo puts back what the whole group changed", p.stdout + p.stderr)
+    code, out = serane("undo", "-y", env=api.env)
+    check(code == 0 and text_of("keep.txt") == "before" and text_of("new.txt") is None,
+          "serane undo puts back what the whole group changed", out)
+
+
+def in_workspace(name):
+    return pathlib.Path(fixture.ws, name)
+
+
+def serane(*args, env):
+    """Runs a serane command in the project; returns its exit code and output."""
+    p = subprocess.run([fixture.AX, *args], cwd=fixture.ws, env=env, capture_output=True, text=True, timeout=30)
+    return p.returncode, p.stdout + p.stderr
 
 
 def git(*args):
@@ -298,14 +306,14 @@ def test_agent_problems():
     agent_setup()
     code, out, told = one_task([["exit"]], "-y")
     check(code == 0 and "0 of 1 finished" in told and "the agent broke" in told, "an agent that crashes fails its task, with its own words", told)
-    code, out, told = one_task([], "-y", agent="gone")
-    check("Gone isn't installed" in told, "an agent that isn't there", told)
-    code, out, told = one_task([], "-y", agent="nope")
-    check("unknown agent nope" in told, "or isn't known", told)
-    code, out, told = one_task([], "-y", model="huge")
-    check("has no model like huge" in told and "small-2" in told, "a model it doesn't have", told)
-    code, out, told = one_task([], "-y", provider="anthropic")
-    check("can't take a provider" in told, "an agent's role can't take a provider", told)
+    # What the task asks for, what the orchestrator must be told, and the point of it.
+    refused = (({"agent": "gone"}, ["Gone isn't installed"], "an agent that isn't there"),
+               ({"agent": "nope"}, ["unknown agent nope"], "or isn't known"),
+               ({"model": "huge"}, ["has no model like huge", "small-2"], "a model it doesn't have"),
+               ({"provider": "anthropic"}, ["can't take a provider"], "an agent's role can't take a provider"))
+    for task, expected, point in refused:
+        code, out, told = one_task([], "-y", **task)
+        check(all(part in told for part in expected), point, told)
 
 
 def test_agent_signed_out():
@@ -331,9 +339,8 @@ def test_agent_undo():
     agent_setup()
     code, out, told = one_task([["write", "mine.txt", "agent"], ["say", "ok"]], "-y", undo=True, files=["mine.txt"])
     check(text_of("mine.txt") == "agent", "the agent changed it", told)
-    api = fixture.Api(["x"])
-    p = subprocess.run([fixture.AX, "undo", "-y"], cwd=fixture.ws, env=api.env, capture_output=True, text=True, timeout=30)
-    check(text_of("mine.txt") == "uncommitted", "serane undo puts it back", p.stdout + p.stderr)
+    _, out = serane("undo", "-y", env=fixture.Api(["x"]).env)
+    check(text_of("mine.txt") == "uncommitted", "serane undo puts it back", out)
 
 
 def test_agent_cancel():

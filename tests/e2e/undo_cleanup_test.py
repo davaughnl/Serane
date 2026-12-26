@@ -6,29 +6,24 @@ from mock_http import serve
 from terminal_test import check, reply
 
 AX = os.path.abspath(sys.argv[1])
+MB = 1 << 20
 
 
-class Api:
+class Handler(http.server.BaseHTTPRequestHandler):
     """Answers request i with script[i] (the last one repeats): text or [tool, input] calls."""
+    script, asked = (), 0
 
-    def __init__(self, script):
-        self.bodies = []
-        api = self
+    def log_message(self, *a): pass
 
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a): pass
-
-            def do_POST(self):
-                api.bodies.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
-                n = len(api.bodies)
-                step = script[min(n, len(script)) - 1]
-                out = reply(step, n)
-                self.send_response(200)
-                self.send_header("content-length", str(len(out)))
-                self.end_headers()
-                self.wfile.write(out)
-
-        self.env = {**local_env(), "ANTHROPIC_API_KEY": "test", "ANTHROPIC_BASE_URL": serve(servers, Handler)}
+    def do_POST(self):
+        self.rfile.read(int(self.headers["content-length"]))
+        cls = type(self)
+        cls.asked += 1
+        out = reply(cls.script[min(cls.asked, len(cls.script)) - 1], cls.asked)
+        self.send_response(200)
+        self.send_header("content-length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
 
 
 def local_env():
@@ -38,56 +33,86 @@ def local_env():
 def bash(*commands): return [["bash", {"command": c}] for c in commands]
 
 
-def turn(calls, *args, prompt="do it", cwd=None, env=None):
-    api = Api([calls, "done"])
-    p = subprocess.run([AX, "-y", "--no-save", *args, prompt], cwd=cwd or ws, env={**api.env, **(env or {})},
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+def program(*args, env=None, cwd=None, seconds=60, **how):
+    """Runs serane in the project, with a plain environment and whatever `env` adds."""
+    if "input" not in how:
+        how["stdin"] = subprocess.DEVNULL
+    return subprocess.run([AX, *args], cwd=cwd or ws, env={**local_env(), **(env or {})}, capture_output=True, text=True,
+                          timeout=seconds, **how)
+
+
+def turn(calls, *args, prompt="do it", env=None):
+    """One prompt, for which the model makes `calls`."""
+    url = serve(servers, type("Script", (Handler,), {"script": [calls, "done"]}))
+    mock = {"ANTHROPIC_API_KEY": "test", "ANTHROPIC_BASE_URL": url}
+    p = program("-y", "--no-save", *args, prompt, env={**mock, **(env or {})})
     check(p.returncode == 0, f"turn: {prompt}", p.stdout + p.stderr)
     return p.stdout + p.stderr
 
 
 def ax(*args, cwd=None, code=0, env=None):
-    p = subprocess.run([AX, *args], cwd=cwd or ws, env={**local_env(), **(env or {})}, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                       timeout=60)
+    p = program(*args, cwd=cwd, env=env)
     out = p.stdout + p.stderr
     if p.returncode != code:
         raise SystemExit(f"FAIL: ax {' '.join(args)} exited {p.returncode}\n{out}")
     return out
 
 
+# ---- the store of saves
+
+def undo_dir():
+    return f"{home}/.serane/undo"
+
+
+def stored(prefix):
+    """The folder that holds the saves of the project whose name starts with `prefix`."""
+    return next(f"{undo_dir()}/{name}" for name in os.listdir(undo_dir()) if name.startswith(prefix))
+
+
 def store():
-    return next(f"{home}/.serane/undo/{s}" for s in os.listdir(f"{home}/.serane/undo") if s.startswith("my_project-"))
+    return stored("my_project-")
 
 
-def saves(path=None):
+def store_git(*args, **how):
+    return subprocess.run(["git", "--git-dir", store(), *args], capture_output=True, text=True, **how)
+
+
+def saves():
     """Every save's id, the oldest first."""
-    return git("--git-dir", path or store(), "log", "--reverse", "--format=%H", "refs/ax/timeline").split()
+    return store_git("log", "--reverse", "--format=%H", "refs/ax/timeline", check=True).stdout.split()
 
 
-def disk(path):
+def disk():
     size = 0
-    for d, _, files in os.walk(path):
-        for f in files:
+    for folder, _, files in os.walk(store()):
+        for name in files:
             try:
-                size += os.lstat(os.path.join(d, f)).st_blocks * 512
+                size += os.lstat(os.path.join(folder, name)).st_blocks * 512
             except FileNotFoundError:  # a clean-up is running
                 pass
     return size
 
 
-def sound(path=None):
-    """Every object that any save needs is there, and intact."""
-    p = subprocess.run(["git", "--git-dir", path or store(), "fsck", "--strict", "--full"], capture_output=True, text=True)
-    return p.returncode == 0 and not any(w in p.stdout + p.stderr for w in ("missing", "error", "broken", "Could not")), p.stdout + p.stderr
+def sound():
+    """Whether every object that any save needs is there and intact, and what git said."""
+    p = store_git("fsck", "--strict", "--full")
+    said = p.stdout + p.stderr
+    return p.returncode == 0 and not any(word in said for word in ("missing", "error", "broken", "Could not")), said
 
 
-def put(path, data="", mode=None):
+def leave_behind(names):
+    """Files that a git stopped at a bad moment leaves, and won't work with."""
+    for name in names:
+        open(f"{store()}/{name}", "w").close()
+
+
+# ---- the project
+
+def put(path, data=""):
     path = os.path.join(ws, path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
         f.write(data if isinstance(data, bytes) else data.encode())
-    if mode is not None:
-        os.chmod(path, mode)
 
 
 def get(path):
@@ -98,23 +123,35 @@ def get(path):
 def has(path): return os.path.lexists(os.path.join(ws, path))
 
 
-def git(*args, cwd=None):
-    return subprocess.run(["git", *args], cwd=cwd or ws, env={"PATH": os.environ["PATH"], "HOME": home, "GIT_CONFIG_NOSYSTEM": "1"},
-                          capture_output=True, text=True, check=True).stdout
+def entry(path):
+    """Type, permissions and content, without following a link."""
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        return stat.S_IFLNK, 0, os.readlink(path)
+    with open(path, "rb") as f:
+        return stat.S_IFMT(st.st_mode), stat.S_IMODE(st.st_mode), f.read()
 
 
 def tree(skip=(".git",)):
-    """Everything in the project: type, permissions and content."""
+    """Everything in the project."""
     out = {}
-    for d, dirs, files in os.walk(ws):
-        dirs[:] = [x for x in dirs if x not in skip]
-        for name in files + [x for x in dirs if os.path.islink(os.path.join(d, x))]:
-            p = os.path.join(d, name)
-            st = os.lstat(p)
-            data = os.readlink(p) if stat.S_ISLNK(st.st_mode) else open(p, "rb").read()
-            out[os.path.relpath(p, ws)] = (stat.S_IFMT(st.st_mode), 0 if stat.S_ISLNK(st.st_mode) else stat.S_IMODE(st.st_mode), data)
+    for folder, dirs, files in os.walk(ws):
+        dirs[:] = [d for d in dirs if d not in skip]
+        links = [d for d in dirs if os.path.islink(os.path.join(folder, d))]
+        for name in files + links:
+            path = os.path.join(folder, name)
+            out[os.path.relpath(path, ws)] = entry(path)
     return out
 
+
+def large_turn(source, data, name, env=None):
+    """A turn that puts `data` in the file `big`."""
+    with open(source, "wb") as f:
+        f.write(data)
+    turn(bash(f"cp '{source}' big"), prompt=name, env=env)
+
+
+# ---- tests
 
 def test_old_saves_are_dropped():
     contents = {}
@@ -130,50 +167,51 @@ def test_old_saves_are_dropped():
     check(len(left) == 11 and left == before[-len(left):], "old saves are dropped, and the rest keep their ids",
           f"{len(before)} -> {len(left)}")
     ok, out = sound()
-    check(ok and subprocess.run(["git", "--git-dir", store(), "cat-file", "-e", before[0]], capture_output=True).returncode != 0,
-          "what was only in those is deleted, and nothing else", out)
-    for i in range(11, 6, -1):
-        check(f'"turn {i}"' in ax("undo") and get("b") == f"{i - 1}b".encode() and not has(f"only{i}"), f"turn {i} can be undone whole")
+    gone = store_git("cat-file", "-e", before[0]).returncode != 0
+    check(ok and gone, "what was only in those is deleted, and nothing else", out)
+    for i in reversed(range(7, 12)):
+        undone = f'"turn {i}"' in ax("undo")
+        check(undone and get("b") == f"{i - 1}b".encode() and not has(f"only{i}"), f"turn {i} can be undone whole")
     check("nothing" in ax("undo", code=1) and get("b") == b"6b", "turns that were dropped can't, not even in part")
     ax("redo")
     check(get("b") == b"7b", "and redo still works")
-    for id in [i for i in left if i in contents]:
-        ax("restore", id, "-y")
-        check(tree() == contents[id], f"save {id[:8]} still restores exactly")
+    for save, expected in contents.items():
+        if save in left:
+            ax("restore", save, "-y")
+            check(tree() == expected, f"save {save[:8]} still restores exactly")
 
 
 def test_size_limit():
     limit = {"SERANE_UNDO_GB": "0.05"}  # so 10 MB for each project
     rnd = random.Random(1)
-    data = {}
+    data = [rnd.randbytes(MB) for _ in range(16)]
     put("big", b"")
-    for i in range(16):
-        data[i] = rnd.randbytes(1 << 20)
-        with open(f"{work}/next", "wb") as f:
-            f.write(data[i])
-        turn(bash(f"cp '{work}/next' big"), prompt=f"big {i}")
-    before, size = saves(), disk(store())
+    for i, content in enumerate(data):
+        large_turn(f"{work}/next", content, f"big {i}")
+    before, size = saves(), disk()
     ax("undo-cleanup", env=limit)
-    left, after = saves(), disk(store())
+    left, after = saves(), disk()
     check(size > 16e6 and after < 7.6e6 and left == before[-len(left):], "the oldest saves are dropped to fit a size limit",
           f"{size} -> {after}, {len(before)} -> {len(left)}")
-    check(sound()[0], "and the rest are sound", sound()[1])
-    ids_then, changed = saves(), os.stat(store() + "/cleaned").st_mtime_ns
-    # What a git that is stopped at a bad moment leaves, and won't work with.
-    for name in ("packed-refs.new", "packed-refs.lock", "gc.pid"):
-        open(f"{store()}/{name}", "w").close()
+    ok, out = sound()
+    check(ok, "and the rest are sound", out)
+    cleaned = f"{store()}/cleaned"
+    then = os.stat(cleaned).st_mtime_ns
+    leave_behind(("packed-refs.new", "packed-refs.lock", "gc.pid"))
     ax("undo-cleanup", env=limit)
-    check(saves() == ids_then and os.stat(store() + "/cleaned").st_mtime_ns > changed, "cleaning up again drops nothing more")
+    check(saves() == left and os.stat(cleaned).st_mtime_ns > then, "cleaning up again drops nothing more")
     ax("undo")
     ax("undo")
     check(get("big") == data[13], "recent turns still undo exactly")
 
     ax("undo-cleanup", env={"SERANE_UNDO_GB": "0.000001"})
-    check(len(saves()) >= 6 and disk(store()) > 1 << 20, "the latest are kept, whatever the limit", str(len(saves())))
-    out = ax("restore", env=limit)
-    check(" of 10.2 MB for this project" in out and "of 51.2 MB in all" in out and "30 days" in out, "what they use is shown", out)
-    out = ax("restore", env={"SERANE_UNDO_GB": "-1", "SERANE_UNDO_DAYS": "zero"})
-    check("of 1.0 GB for this project" in out and "of 5.0 GB in all" in out and "30 days" in out, "bad limits are ignored", out)
+    check(len(saves()) >= 6 and disk() > MB, "the latest are kept, whatever the limit", str(len(saves())))
+    shown = (({**limit}, ("10.2 MB", "51.2 MB"), "what they use is shown"),
+             ({"SERANE_UNDO_GB": "-1", "SERANE_UNDO_DAYS": "zero"}, ("1.0 GB", "5.0 GB"), "bad limits are ignored"))
+    for env, (project, total), what in shown:
+        out = ax("restore", env=env)
+        parts = (f" of {project} for this project", f"of {total} in all", "30 days")
+        check(all(part in out for part in parts), what, out)
 
 
 def test_cleans_up_by_itself():
@@ -182,17 +220,29 @@ def test_cleans_up_by_itself():
     put("big", b"")
     peak = 0
     for i in range(60):  # one after another, so no clean-up has time to finish by itself
-        with open(f"{work}/next", "wb") as f:
-            f.write(rnd.randbytes(1 << 20))
-        turn(bash(f"cp '{work}/next' big"), prompt=f"big {i}", env=limit)
-        peak = max(peak, disk(store()))
+        large_turn(f"{work}/next", rnd.randbytes(MB), f"big {i}", env=limit)
+        peak = max(peak, disk())
     end = time.time() + 20
-    while disk(store()) > 22e6 and time.time() < end:
+    while disk() > 22e6 and time.time() < end:
         time.sleep(0.1)
-    check(os.path.exists(store() + "/cleaned") and peak < 45e6 and disk(store()) < 22e6, "it stays small without being asked",
+    check(os.path.exists(store() + "/cleaned") and peak < 45e6 and disk() < 22e6, "it stays small without being asked",
           f"peak {peak}, {len(saves())} saves")
     ok, out = sound()
     check(ok, "and sound", out)
+
+
+def save_during_clean_up(env, kill):
+    """Saves while a clean-up, which may be killed, is at work. Returns how long saving took."""
+    p = subprocess.Popen([AX, "undo-cleanup"], cwd=ws, env=env, start_new_session=True, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    time.sleep(kill[0])
+    if kill[1]:
+        os.kill(p.pid, 9)  # git is in its own process group, so it carries on
+    start = time.time()
+    ax("restore")
+    took = time.time() - start
+    p.wait()
+    return took
 
 
 def test_interrupted_clean_up():
@@ -210,81 +260,85 @@ def test_interrupted_clean_up():
         for k in range(20):
             put(f"many/{k}/{k}", rnd.randbytes(300))
         expected = tree()
-        p = subprocess.Popen([AX, "undo-cleanup"], cwd=ws, env=tight, start_new_session=True, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
-        time.sleep(rnd.random() * 0.15)
-        if i % 3 == 0:
-            os.kill(p.pid, 9)  # git is in its own process group, so it carries on
-        start = time.time()
-        ax("restore")
-        slowest = max(slowest, time.time() - start)
-        p.wait()
-        id = saves()[-1]
+        slowest = max(slowest, save_during_clean_up(tight, (rnd.random() * 0.15, i % 3 == 0)))
+        latest = saves()[-1]
         shutil.rmtree(f"{ws}/many")
         os.remove(f"{ws}/again")
-        ax("restore", id, "-y")
+        ax("restore", latest, "-y")
         if tree() != expected or not sound()[0]:
             check(False, f"round {i}", sound()[1])
     check(True, "nothing that is kept is ever lost")
     check(slowest < 5, f"and saving doesn't have to wait for it ({slowest:.1f}s at most)")
-    for name in ("index.lock", "refs/ax/timeline.lock", "packed-refs.lock", "gc.pid"):
-        open(f"{store()}/{name}", "w").close()
+    leave_behind(("index.lock", "refs/ax/timeline.lock", "packed-refs.lock", "gc.pid"))
     put("again", "x")
     ax("restore")
     subprocess.run([AX, "undo-cleanup"], cwd=ws, env=tight, check=True)
     check(get("again") == b"x" and sound()[0], "what a killed git leaves behind doesn't stop it")
 
 
+def age(path, days):
+    os.utime(path, (time.time() - days * 86400,) * 2)
+
+
+def another_project(name, days, size=1000):
+    """A second project, with saves last used `days` ago. Returns where they are."""
+    path = os.path.join(work, name)
+    os.makedirs(path)
+    with open(f"{path}/file", "wb") as f:
+        f.write(random.randbytes(size))
+    ax("restore", cwd=path)
+    found = stored(name + "-")
+    for marker in ("used", "index", "root"):
+        age(f"{found}/{marker}", days)
+    return found
+
+
 def test_other_projects():
-    base = f"{home}/.serane/undo"
-
-    def project(name, days, size=1000):
-        path = os.path.join(work, name)
-        os.makedirs(path)
-        with open(f"{path}/file", "wb") as f:
-            f.write(random.randbytes(size))
-        ax("restore", cwd=path)
-        found = next(f"{base}/{s}" for s in os.listdir(base) if s.startswith(name + "-"))
-        for f in ("used", "index", "root"):
-            os.utime(f"{found}/{f}", (time.time() - days * 86400,) * 2)
-        return found
-
     outside = os.path.join(work, "outside")
     os.makedirs(f"{outside}/objects")
     open(f"{outside}/root", "w").close()
     os.utime(f"{outside}/root", (0, 0))
-    unused, recent = project("unused", 31), project("recent", 29)
-    os.symlink(outside, f"{base}/link")
-    os.makedirs(f"{base}/not-ours")
-    os.utime(f"{base}/not-ours", (0, 0))
-    shutil.copytree(recent, f"{recent}.deleting-0123")
+    unused, recent = another_project("unused", 31), another_project("recent", 29)
+    link, foreign, halfway = f"{undo_dir()}/link", f"{undo_dir()}/not-ours", f"{recent}.deleting-0123"
+    os.symlink(outside, link)
+    os.makedirs(foreign)
+    os.utime(foreign, (0, 0))
+    shutil.copytree(recent, halfway)
     put("a", "1")
     ax("restore")
     ax("undo-cleanup")
     check(not os.path.exists(unused) and os.path.exists(recent), "saves that haven't been used for 30 days are deleted")
-    check(os.path.exists(f"{outside}/root") and os.path.islink(f"{base}/link") and os.path.isdir(f"{base}/not-ours"),
+    check(os.path.exists(f"{outside}/root") and os.path.islink(link) and os.path.isdir(foreign),
           "nothing else in the folder is, or anything it links to")
-    check(not os.path.exists(f"{recent}.deleting-0123"), "a deletion that was cut short is finished")
+    check(not os.path.exists(halfway), "a deletion that was cut short is finished")
 
-    middle, today = project("middle", 5, 3 << 20), project("today", 0.5, 3 << 20)
+    middle, today = another_project("middle", 5, 3 * MB), another_project("today", 0.5, 3 * MB)
     ax("undo-cleanup", env={"SERANE_UNDO_GB": "0.004"})
-    check(not os.path.exists(recent) and not os.path.exists(middle) and os.path.exists(today) and os.path.exists(store()),
+    gone = not os.path.exists(recent) and not os.path.exists(middle)
+    check(gone and os.path.exists(today) and os.path.exists(store()),
           "over the total limit, the least recently used go first, but none from the last day")
     ax("restore", cwd=os.path.join(work, "middle"))
-    check(any(s.startswith("middle-") for s in os.listdir(base)), "a project whose saves were deleted starts again")
+    check(any(name.startswith("middle-") for name in os.listdir(undo_dir())), "a project whose saves were deleted starts again")
 
 
 AGENT = r"""
 import json, os, sys
-def send(m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+
+def prompted(params):
+    texts = [block["text"] for block in params["prompt"]]
+    with open(sys.argv[1], "a") as log:
+        log.write(json.dumps(texts) + "\n")
+    if texts[-1] == "delete":
+        os.remove("a")
+    return {"stopReason": "end_turn"}
+
+METHODS = {"initialize": lambda params: {"protocolVersion": 1}, "session/new": lambda params: {"sessionId": "s"},
+           "session/prompt": prompted}
+
 for line in sys.stdin:
     m = json.loads(line)
-    if m.get("method") == "initialize": send({"id": m["id"], "result": {"protocolVersion": 1}})
-    elif m.get("method") == "session/new": send({"id": m["id"], "result": {"sessionId": "s"}})
-    elif m.get("method") == "session/prompt":
-        with open(sys.argv[1], "a") as f: f.write(json.dumps([b["text"] for b in m["params"]["prompt"]]) + "\n")
-        if m["params"]["prompt"][-1]["text"] == "delete": os.remove("a")
-        send({"id": m["id"], "result": {"stopReason": "end_turn"}})
+    if m.get("method") in METHODS:
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": METHODS[m["method"]](m.get("params"))}), flush=True)
 """
 
 
@@ -292,11 +346,12 @@ def test_other_agents():
     put("a", "1")
     log = os.path.join(work, "log")
     os.makedirs(f"{home}/.serane", exist_ok=True)
+    mock = {"label": "Mock", "command": sys.executable, "args": ["-c", AGENT, log]}
     with open(f"{home}/.serane/agents.json", "w") as f:
-        json.dump({"agents": {"mock": {"label": "Mock", "command": sys.executable, "args": ["-c", AGENT, log]}}}, f)
-    p = subprocess.run([AX, "-a", "mock"], input="delete\n/undo\nnext\nlast\n/exit\n", cwd=ws, env=local_env(),
-                       capture_output=True, text=True, timeout=30)
-    sent = [json.loads(l) for l in open(log)]
+        json.dump({"agents": {"mock": mock}}, f)
+    p = program("-a", "mock", input="delete\n/undo\nnext\nlast\n/exit\n", seconds=30)
+    with open(log) as f:
+        sent = [json.loads(line) for line in f]
     check(get("a") == b"1" and "1 file changed · /undo" in p.stdout and 'undid "delete"' in p.stdout,
           "what other agents change can be undone", p.stdout + p.stderr)
     check(len(sent[1]) == 2 and "The user undid file changes" in sent[1][0] and sent[1][1] == "next" and sent[2] == ["last"],
@@ -305,14 +360,8 @@ def test_other_agents():
 
 with tempfile.TemporaryDirectory() as base:
     base = os.path.realpath(base)
-    tests = [
-        test_old_saves_are_dropped,
-        test_size_limit,
-        test_cleans_up_by_itself,
-        test_interrupted_clean_up,
-        test_other_projects,
-        test_other_agents,
-    ]
+    tests = [test_old_saves_are_dropped, test_size_limit, test_cleans_up_by_itself, test_interrupted_clean_up,
+             test_other_projects, test_other_agents]
     for test in tests:
         if len(sys.argv) > 2 and test.__name__ not in sys.argv[2:]:
             continue
