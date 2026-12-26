@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -75,6 +76,9 @@ class StderrTail {
   std::string text(size_t last_n, bool gone) const;
 
  private:
+  void add(std::string_view line);
+  void end();  // stderr has closed
+
   mutable std::mutex mu_;
   mutable std::condition_variable cv_;
   bool ended_ = false;

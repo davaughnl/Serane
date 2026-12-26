@@ -70,20 +70,20 @@ void save_found(const std::string& latest) {
   write_all(found_path(), v.dump() + "\n", error);  // if this fails, the next start checks again
 }
 
+// The version the installed command reports, or "".
 std::string installed_version(const Installation& to, const std::atomic<bool>& cancel) {
   const ProcResult r = run_process({to.command, "--version"}, "/", kVersionTimeout, &cancel);
-  const std::string name = "serane ";
-  if (r.code != 0 || r.output.rfind(name, 0) != 0) return "";
+  constexpr std::string_view name = "serane ";
+  if (r.code != 0 || !r.output.starts_with(name)) return "";
   return release_version(r.output.substr(name.size(), r.output.find('\n') - name.size()));
 }
 
 std::string brew_upgrade(const std::string& brew, const std::atomic<bool>& cancel) {
   // No cleanup: this process still uses the old version's helpers.
   const EnvList quiet = {{"HOMEBREW_NO_AUTO_UPDATE", "1"}, {"HOMEBREW_NO_INSTALL_CLEANUP", "1"}, {"HOMEBREW_NO_ENV_HINTS", "1"}};
-  const std::vector<std::string> steps[] = {{brew, "update"}, {brew, "upgrade", "serane"}};
-  for (const auto& step : steps)
-    if (std::string error = run_step(step, quiet, cancel, kInstallTimeout); !error.empty()) return error;
-  return "";
+  std::string error = run_step({brew, "update"}, quiet, cancel, kInstallTimeout);
+  if (error.empty()) error = run_step({brew, "upgrade", "serane"}, quiet, cancel, kInstallTimeout);
+  return error;
 }
 
 std::string run_installer(const Installation& to, const std::string& version, const std::atomic<bool>& cancel) {
@@ -92,18 +92,22 @@ std::string run_installer(const Installation& to, const std::string& version, co
   return run_step({"/bin/sh", "-c", kInstaller}, settings, cancel, kInstallTimeout);
 }
 
+// Why the command isn't at `version` after installing it, or "".
+std::string check_installed(const Installation& to, const std::string& version, const std::atomic<bool>& cancel) {
+  const std::string now = installed_version(to, cancel);
+  if (now == version) return "";
+  if (to.kind == Installation::Kind::Homebrew) return "Homebrew doesn't have v" + version + " yet; try again later";
+  return to.command + " is still " + (now.empty() ? "another version" : "v" + now);
+}
+
 // Brings the installed serane to `version`, unless another session already has. Why it didn't, or "".
 std::string upgrade(const Installation& to, const std::string& version, const std::atomic<bool>& cancel,
                     const UpdateReport& report) {
   if (installed_version(to, cancel) == version) return "";
   report({Phase::Installing, version});
-  const bool homebrew = to.kind == Installation::Kind::Homebrew;
-  if (std::string error = homebrew ? brew_upgrade(to.brew, cancel) : run_installer(to, version, cancel); !error.empty())
-    return error;
-  const std::string now = installed_version(to, cancel);
-  if (now == version) return "";
-  if (homebrew) return "Homebrew doesn't have v" + version + " yet; try again later";
-  return to.command + " is still " + (now.empty() ? "another version" : "v" + now);
+  std::string error = to.kind == Installation::Kind::Homebrew ? brew_upgrade(to.brew, cancel)
+                                                              : run_installer(to, version, cancel);
+  return error.empty() ? check_installed(to, version, cancel) : error;
 }
 
 std::optional<Installation> homebrew_installation(const std::string& real) {
@@ -126,14 +130,24 @@ std::string installer_home(const fs::path& real) {
 // user's own arrangement, so without an install.sh home a link doesn't count.
 std::string command_on_path(const fs::path& real, const std::string& path, bool links_count) {
   std::error_code ec;
+  const auto starts_it = [&](const fs::path& command) {
+    if (!command.is_absolute() || fs::canonical(command, ec) != real || ec) return false;
+    return links_count || !fs::is_symlink(command, ec);
+  };
   for (size_t at = 0; at <= path.size();) {
     const size_t end = std::min(path.find(':', at), path.size());
     const fs::path command = fs::path(path.substr(at, end - at)) / "serane";
+    if (starts_it(command)) return command.string();
     at = end + 1;
-    if (!command.is_absolute() || fs::canonical(command, ec) != real || ec) continue;
-    if (links_count || !fs::is_symlink(command, ec)) return command.string();
   }
   return "";
+}
+
+// Looks for the latest release and keeps what it finds. "" with `error` set if it can't.
+std::string look_up(const std::atomic<bool>& cancel, std::string& error) {
+  const std::string version = latest_release(cancel, error);
+  if (!version.empty()) save_found(version);
+  return version;
 }
 }  // namespace
 
@@ -204,10 +218,9 @@ Installation find_installation(const std::string& exe, const std::string& path) 
 void run_update(const Installation& to, const std::atomic<bool>& cancel, const UpdateReport& report) {
   report({Phase::Checking});
   std::string error;
-  const std::string version = latest_release(cancel, error);
+  const std::string version = look_up(cancel, error);
   const auto failed = [&](const std::string& why) { report({Phase::Failed, version, why}); };
   if (version.empty()) return failed(error);
-  save_found(version);
   if (!newer(version, SERANE_VERSION)) return report({Phase::Current});
   if (to.kind == Installation::Kind::Other)
     return failed("v" + version +
@@ -233,20 +246,23 @@ void Updater::set(UpdateState s) {
   if (changed_) changed_();
 }
 
+// Says so if `version` is one to update to.
+void Updater::offer(const std::string& version) {
+  if (newer(version, SERANE_VERSION)) set({Phase::Available, version});
+}
+
 void Updater::check() {
   // Only where it can be installed: a build folder's serane is updated by building it.
   if (env_value("SERANE_UPDATE_CHECK") == "off" || installation_.kind == Installation::Kind::Other) return;
   const Found found = read_found();
-  if (newer(found.latest, SERANE_VERSION)) set({Phase::Available, found.latest});
+  offer(found.latest);
   const std::time_t age = std::time(nullptr) - found.checked;
   if (age >= 0 && age < kCheckEvery) return;
   work_.load([this](const std::atomic<bool>& stop) {
-    std::string error;
-    const std::string version = latest_release(stop, error);
-    if (version.empty()) return false;  // nobody asked, so nothing is said
-    save_found(version);
-    if (newer(version, SERANE_VERSION)) set({Phase::Available, version});
-    return true;
+    std::string error;  // nobody asked, so nothing is said
+    const std::string version = look_up(stop, error);
+    offer(version);
+    return !version.empty();
   });
 }
 

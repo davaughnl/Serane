@@ -78,6 +78,7 @@ class Updater {
 
  private:
   void set(UpdateState s);
+  void offer(const std::string& version);
 
   std::function<void()> changed_;
   Installation installation_;

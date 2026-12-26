@@ -6,6 +6,10 @@
 #include "read_batch.hpp"
 #include "tags.hpp"
 
+#include <string>
+#include <utility>
+#include <vector>
+
 namespace ax {
 using json::Value;
 using json::Object;
@@ -32,6 +36,43 @@ void attach_note(ToolResult& res, std::string note) {
   else append_note(res, note);
 }
 
+ToolResult failed(std::string why) { return {std::move(why), true, Value()}; }
+
+// Whether `path` is in the folder `dir`, if there is one.
+bool under(const std::string& path, const std::string& dir) { return !dir.empty() && path.starts_with(dir + "/"); }
+
+void add_section(std::string& to, const std::string& section) {
+  if (!section.empty()) to += "\n" + section;
+}
+
+// The notes that there are, in the order given.
+class Notes {
+ public:
+  void add(std::string text) {
+    if (!text.empty()) list_.push_back(std::move(text));
+  }
+  std::vector<std::string> take() { return std::move(list_); }
+
+ private:
+  std::vector<std::string> list_;
+};
+
+// Puts a note kept for this turn ahead of the news.
+void lead_with(std::string& news, std::string& kept) {
+  if (kept.empty()) return;
+  news = kept + (news.empty() ? "" : "\n\n") + news;
+  kept.clear();
+}
+
+// Every tool that describe_tool() can look up. In exec-primary mode search, read_file and bash aren't native, so
+// look through the core ones too.
+const Value* find_definition(const std::vector<Value>& lists, const std::string& tool) {
+  for (const Value& definitions : lists)
+    for (const Value& t : definitions.items())
+      if (t["name"].as_str() == tool) return &t;
+  return nullptr;
+}
+
 }  // namespace
 
 ToolResult Agent::execute(const std::string& name, const Value& input, bool back_to_back, const ToolTraits& traits,
@@ -43,28 +84,27 @@ ToolResult Agent::execute(const std::string& name, const Value& input, bool back
   const bool web = is_web_tool(name);
   if (!web && name != "mcp") {
     if (is_automation(name) || (mcp_ && mcp_->has_tool(name))) return run_external(name, input, traits);
-    return {"unknown tool: " + name, true, Value()};
+    return failed("unknown tool: " + name);
   }
-  ToolResult res;
-  if (!web) {
-    res = find_mcp(input);
-  } else {
-    if (auto early = batch.take(index)) res = std::move(*early);
-    else res = run_tool(name, input, ToolContext{cfg_.cwd, cancel_});
-    if (!res.is_error) web_links_.learn(res.text);
-  }
+  const auto fetch = [&] {
+    auto early = batch.take(index);
+    ToolResult got = early ? std::move(*early) : run_tool(name, input, ToolContext{cfg_.cwd, cancel_});
+    if (!got.is_error) web_links_.learn(got.text);
+    return got;
+  };
+  ToolResult res = web ? fetch() : find_mcp(input);
   hide_code(res.text);
   if (web) shorten(res);
   return res;
 }
 
 ToolResult Agent::run_wake(const Value& input) {
-  if (!wakes_) return {"Not run: wakes are only available in an interactive serane session.", true, Value()};
+  if (!wakes_) return failed("Not run: wakes are only available in an interactive serane session.");
   if (only_sets_process_wake(input)) {
     const double id = input["process"].as_num();
     if (!processes_.running(static_cast<int>(id)))
-      return {"Not set: process " + std::to_string(static_cast<long long>(id)) +
-                  " isn't running. You are told when a background process ends.", true, Value()};
+      return failed("Not set: process " + std::to_string(static_cast<long long>(id)) +
+                    " isn't running. You are told when a background process ends.");
   }
   std::string why;
   const bool files = !input["files"].as_str().empty() && feedback_.ensure_watcher(why);
@@ -75,7 +115,7 @@ ToolResult Agent::run_wake(const Value& input) {
 
 ToolResult Agent::run_builtin(const std::string& name, const Value& input, bool back_to_back, ReadBatch& batch,
                               size_t index, const std::string& call_id) {
-  if (std::string no = refuse(name, input); !no.empty()) return {no, true, Value()};
+  if (std::string no = refuse(name, input); !no.empty()) return failed(std::move(no));
   ToolContext ctx{cfg_.cwd, cancel_, &processes_, fe_->send_now(), {}, cfg_.feedback, cfg_.tool_previews};
   if (name == "write_file" || name == "apply_patch")
     ctx.before_replace = [this, name, input] { return feedback_.refuse_write(name, input); };
@@ -90,7 +130,7 @@ ToolResult Agent::run_builtin(const std::string& name, const Value& input, bool 
   };
   // Logs grow all the time, so don't report them as files that changed.
   const std::string logs = processes_.log_dir();
-  if (name == "read_file" && !logs.empty() && tool_path(ctx, name, input).starts_with(logs + "/")) {
+  if (name == "read_file" && under(tool_path(ctx, name, input), logs)) {
     ToolResult res = run();
     hide_code(res.text);
     return res;
@@ -110,11 +150,9 @@ ToolResult Agent::run_builtin(const std::string& name, const Value& input, bool 
 }
 
 ToolResult Agent::describe_tool(const std::string& tool) {
-  // In exec-primary mode search, read_file and bash aren't native, so look through the core ones too.
-  for (const Value& definitions : {lazy_tool_definitions(), tool_definitions(), Value(web_tool_definitions())})
-    for (const Value& t : definitions.items())
-      if (t["name"].as_str() == tool) return {t.dump(), false, Value()};
-  return {"There is no on-demand tool " + tool + ".", true, Value()};
+  const std::vector<Value> lists{lazy_tool_definitions(), tool_definitions(), Value(web_tool_definitions())};
+  if (const Value* definition = find_definition(lists, tool)) return {definition->dump(), false, Value()};
+  return failed("There is no on-demand tool " + tool + ".");
 }
 
 ToolResult Agent::run_external(const std::string& name, const Value& input, const ToolTraits& traits) {
@@ -125,10 +163,12 @@ ToolResult Agent::run_external(const std::string& name, const Value& input, cons
     stop_automation();  // terminate outstanding actions and obtain fresh references next turn
   ToolResult notes = empty_copy(res);
   feedback_.after(name, input, notes, cancel_, cfg_.feedback, true);
+  const auto hide_in = [this](Value& block) {
+    if (Value* text = block.find("text"); text && text->is_string()) hide_code(text->str_mut());
+  };
   hide_code(res.text);
   if (res.content.is_array())
-    for (Value& b : res.content.items_mut())
-      if (Value* text = b.find("text"); text && text->is_string()) hide_code(text->str_mut());
+    for (Value& b : res.content.items_mut()) hide_in(b);
   shorten(res);
   if (!notes.text.empty()) append_note(res, tagged(kNoteTag, notes.text));
   return res;
@@ -137,50 +177,47 @@ ToolResult Agent::run_external(const std::string& name, const Value& input, cons
 std::string Agent::process_news(bool flush_checks) {
   std::string news = processes_.news();
   if (cfg_.feedback && !news.empty()) {
-    const auto changes = feedback_.poll(cancel_);
-    if (!changes.empty()) news += "\n" + changes;
-    if (flush_checks) {
-      const auto checks = feedback_.flush(cancel_);
-      if (!checks.empty()) news += "\n" + checks;
-    }
+    add_section(news, feedback_.poll(cancel_));
+    if (flush_checks) add_section(news, feedback_.flush(cancel_));
   }
   const auto events = processes_.take_verification();
   if (cfg_.feedback) feedback_.verification(events);
   return news;
 }
 
+// What goes with tool results, or with the message that starts a turn or follows a compaction.
 std::vector<std::string> Agent::deliver(Boundary at) {
-  std::vector<std::string> out;
-  const auto add = [&out](std::string text) {
-    if (!text.empty()) out.push_back(std::move(text));
-  };
+  Notes out;
   if (at == Boundary::ToolResult || at == Boundary::LastToolResult) {
-    add(tagged(kNoteTag, process_news()));
-    if (cfg_.feedback && at == Boundary::LastToolResult) add(tagged(kNoteTag, feedback_.flush(cancel_)));
+    out.add(tagged(kNoteTag, process_news()));
+    if (cfg_.feedback && at == Boundary::LastToolResult) out.add(tagged(kNoteTag, feedback_.flush(cancel_)));
     save_feedback();
-    add(mcp_news());
-    return out;
+    out.add(mcp_news());
+    return out.take();
   }
   std::string news = process_news(true);
   // Notes kept for the next turn go ahead of the news: the resume note first, then what was undone.
-  const auto lead_with = [&news](const std::string& note) { news = note + (news.empty() ? "" : "\n\n") + news; };
   if (at == Boundary::TurnStart) {
-    if (!undone_.empty()) lead_with(undone_note());
-    undone_.clear();
-    if (!resume_note_.empty()) lead_with(resume_note_);
-    resume_note_.clear();
+    if (!undone_.empty()) {
+      std::string undone = undone_note();
+      lead_with(news, undone);
+      undone_.clear();
+    }
+    lead_with(news, resume_note_);
   }
   const std::string tools = mcp_news();
-  if (cfg_.instructions) add(report(instructions_.start()));
+  if (cfg_.instructions) out.add(report(instructions_.start()));
   // A child agent only gets its task: whoever delegates can name a skill's file in it.
-  if (std::exchange(plugins_due_, false) && !cfg_.policy) {
-    if (cfg_.plugins) add(tagged(kNoteTag, cfg_.plugins->skill_catalog()));
-    const char* reason = at == Boundary::Compaction || starts_with_summary() ? "compact" : resumed_ ? "resume" : "start";
-    add(tagged(kNoteTag, ask_hooks(HookEvent::SessionStart, {{"reason", reason}}).notes));
-  }
-  add(tools);
-  add(tagged(kNoteTag, news));
-  return out;
+  const auto introduce_plugins = [&] {
+    if (cfg_.plugins) out.add(tagged(kNoteTag, cfg_.plugins->skill_catalog()));
+    const bool summarized = at == Boundary::Compaction || starts_with_summary();
+    const char* reason = summarized ? "compact" : resumed_ ? "resume" : "start";
+    out.add(tagged(kNoteTag, ask_hooks(HookEvent::SessionStart, {{"reason", reason}}).notes));
+  };
+  if (std::exchange(plugins_due_, false) && !cfg_.policy) introduce_plugins();
+  out.add(tools);
+  out.add(tagged(kNoteTag, news));
+  return out.take();
 }
 
 void Agent::save_feedback() {
