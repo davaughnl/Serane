@@ -116,12 +116,45 @@ bool in_root(const std::string& word, const std::vector<std::string>& dirs, cons
 
 // ---------------------------------------------------------------- commands on files
 
+// Whether using `path` as it stands stays in root: a link there is followed to where it leads.
+bool leads_inside(const std::string& path, const std::string& root) {
+  std::error_code ec;
+  if (!fs::is_symlink(path, ec)) return true;
+  const fs::path real = fs::canonical(path, ec);
+  return !ec && removable_path(real.string(), root);
+}
+
+// Whether cp may write at `path`: a file, or a link to one, is written in place.
+bool lands_inside(const std::string& path, const std::string& root) {
+  struct stat st {};
+  if (lstat(path.c_str(), &st) != 0) return errno == ENOENT;
+  if (stat(path.c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) return ordinary_write(path, root);
+  return leads_inside(path, root);
+}
+
+// The same for everything a recursive copy may write over under `dir`. A tree too big to check asks.
+bool tree_inside(const std::string& dir, const std::string& root) {
+  std::error_code ec;
+  if (!fs::is_directory(dir, ec)) return true;
+  int left = 20000;
+  for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    const bool linked = it->is_symlink(ec) || (!ec && it->is_regular_file(ec) && !ec && it->hard_link_count(ec) > 1);
+    if (ec || --left < 0 || (linked && !lands_inside(it->path().string(), root))) return false;
+  }
+  return !ec;
+}
+
 bool removes(const Words& operands, const Words& dirs, const std::string& root) {
   return all_removable(operands, dirs, root);
 }
 
 bool moves(const Words& operands, const Words& dirs, const std::string& root) {
-  return operands.size() >= 2 && all_removable(operands, dirs, root);
+  if (operands.size() < 2 || !all_removable(operands, dirs, root)) return false;
+  // Into a linked folder is into wherever it leads.
+  return every_path({operands.back()}, dirs, true, [&](const std::string&, const std::string& p) {
+    std::error_code ec;
+    return !fs::is_directory(p, ec) || leads_inside(p, root);
+  });
 }
 
 bool copies(const Words& operands, const Words& dirs, const std::string& root) {
@@ -129,13 +162,22 @@ bool copies(const Words& operands, const Words& dirs, const std::string& root) {
   const std::string& target = operands.back();
   Words targets;
   if (has_glob(target) || !expand(target, dirs, targets)) return false;
-  // A file that is there is written in place, keeping its identity; anything else is a new entry.
+  const Words sources(operands.begin(), operands.end() - 1);
+  // A file that is there is written in place, keeping its identity; anything else is a new entry. Into a folder,
+  // the same holds for each entry the copy lands on.
   const bool safe = std::all_of(targets.begin(), targets.end(), [&](const std::string& path) {
     struct stat st {};
-    const bool file = stat(path.c_str(), &st) == 0 && !S_ISDIR(st.st_mode);
-    return file ? ordinary_write(path, root) : removable_path(path, root);
+    const bool there = stat(path.c_str(), &st) == 0;
+    if (there && !S_ISDIR(st.st_mode)) return ordinary_write(path, root);
+    if (!removable_path(path, root)) return false;
+    if (!there) return true;
+    return leads_inside(path, root) && every_path(sources, dirs, true, [&](const std::string&, const std::string& from) {
+             const std::string to = (fs::path(path) / fs::path(from).filename()).string();
+             std::error_code ec;
+             return lands_inside(to, root) && (!fs::is_directory(from, ec) || tree_inside(to, root));
+           });
   });
-  return safe && all_removable(Words(operands.begin(), operands.end() - 1), dirs, root);
+  return safe && all_removable(sources, dirs, root);
 }
 
 // Three octal digits, or comma-separated [ugoa]*[-+=][rwxX]*: no setuid, setgid or sticky bits.
@@ -155,8 +197,11 @@ bool chmod_mode(const std::string& mode) {
 }
 
 bool changes_mode(const Words& operands, const Words& dirs, const std::string& root) {
+  // chmod follows a link it is given, so what it leads to counts as well.
   return operands.size() >= 2 && chmod_mode(operands[0]) &&
-         all_removable(Words(operands.begin() + 1, operands.end()), dirs, root);
+         every_path(Words(operands.begin() + 1, operands.end()), dirs, true, [&](const std::string&, const std::string& p) {
+           return removable_path(p, root) && leads_inside(p, root);
+         });
 }
 
 bool appends(const Words& operands, const Words& dirs, const std::string& root) {
@@ -332,7 +377,16 @@ bool forbidden_git_option(const std::string& subcommand, const std::string& word
                                               "--recurse-submodules", "--edit", "--patch", "--template"};
   static const std::set<std::string> never_short = {"-c", "-e", "-p", "-x", "-X", "-i"};
   static const std::set<std::string> merges = {"merge", "rebase", "cherry-pick", "revert"};
-  if (never.count(word.substr(0, word.find('='))) || never_short.count(word)) return true;
+  if (never_short.count(word)) return true;
+  // git takes a long option cut short, such as --exe for --exec.
+  if (const std::string name = word.substr(0, word.find('=')); name.size() > 2 && name.starts_with("--")) {
+    const auto full = never.lower_bound(name);
+    if (full != never.end() && full->starts_with(name)) return true;
+  }
+  // and short ones joined, such as -qx.
+  if (subcommand == "rebase" && word.starts_with('-') && !word.starts_with("--") &&
+      word.find_first_of("xXisep") != std::string::npos)
+    return true;
   if (merges.count(subcommand) && word.starts_with("-s")) return true;  // a merge strategy is a program
   // clean: ignored files (-x, -X) or interactive
   return subcommand == "clean" && word[0] == '-' && word[1] != '-' && word.find_first_of("xXi") != std::string::npos;

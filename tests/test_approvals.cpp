@@ -176,6 +176,18 @@ void workspace_changes(const Sandbox& box) {
                  "rm -rf link/notes.txt", "rm -rf $HOME", "rm -rf src/../..", "mv src ../other/", "cp src/a.cpp ../other/",
                  "cp ../other/notes.txt src/", "cp -L link src/x", "chmod u+s src/a.cpp", "chmod 4755 src/a.cpp",
                  "chmod +x ../other/notes.txt", "rm -rf node_modules/.cache"});
+  // A planted link must not carry cp, mv or chmod out of the folder.
+  fs::create_directories(box.ws + "/dest/src/deep");
+  fs::create_directory_symlink(box.root + "/other", box.ws + "/dest/src/deep/out");
+  fs::create_symlink(box.root + "/other/notes.txt", box.ws + "/dest/a.cpp");
+  fs::create_symlink(box.root + "/other/notes.txt", box.ws + "/lnk");
+  box.auto_asks({"cp src/a.cpp dest", "cp src/a.cpp dest/", "cp -r src dest", "cp src/a.cpp link", "mv src/a.cpp link",
+                 "chmod 600 lnk", "chmod 700 link", "chmod +x l*k"});
+  allowed({"cp scripts/run.sh dest", "mv src/b.py dest", "chmod 755 dest/src"});
+  // git reads a shortened long option and joined short ones.
+  box.auto_asks({"git rebase --exe=x main", "git rebase --ex x main", "git rebase -qx x main", "git rebase -xmake main",
+                 "git rebase -qi main", "git rebase --inter main"});
+  allowed({"git rebase -q main", "git rebase --onto main dev", "git rebase --continue", "git commit --amend --no-edit"});
   // sed scripts that write or run things.
   box.auto_asks({sed_i + "'s/a/b/w out' src/a.cpp", sed_i + "'1e date' src/a.cpp", sed_i + "'s/a/b/e' src/a.cpp",
                  "sed -i.bak/../../x 's/a/b/' src/a.cpp"});
