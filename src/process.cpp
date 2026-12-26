@@ -1,4 +1,5 @@
 // Running commands and reporting on them.
+#include "login_env.hpp"
 #include "process_internal.hpp"
 
 namespace ax {
@@ -174,6 +175,15 @@ struct Processes::Launch {
     if (p->tty) spec.env = {{"TERM", "dumb"}, {"PAGER", "cat"}, {"GIT_PAGER", "cat"}};
     else if (read_only) spec.env = git_safe_env();
     if (ctx.on_call && !read_only) offer_calls();
+    add_login_env();
+  }
+
+  // What this process lacks of the login shell's environment. What is set above wins.
+  void add_login_env() {
+    for (auto& entry : command_login_env(ctx.cancel)) {
+      const bool set = std::any_of(spec.env.begin(), spec.env.end(), [&](const auto& e) { return e.first == entry.first; });
+      if (!set) spec.env.push_back(std::move(entry));
+    }
   }
 
   void offer_calls() {

@@ -61,6 +61,9 @@ int open_exit_fd(pid_t pid);
 // pipe() with both ends close-on-exec.
 bool make_pipe(int fds[2]);
 
+// Providers' keys and other variables that child processes don't get.
+std::vector<std::string> withheld_keys();
+
 // Spawns argv with pipes for stdin/stdout/stderr, in its own process group.
 bool spawn_process(const std::vector<std::string>& argv, const EnvList& env, const std::string& cwd,
                    Process& p, std::string& error, bool keep_keys = false);

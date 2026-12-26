@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <iterator>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <set>
@@ -15,6 +17,7 @@
 #include <vector>
 
 #include "provider.hpp"
+#include "rpc.hpp"
 #include "run_process.hpp"
 #include "tools.hpp"
 #include "util.hpp"
@@ -94,6 +97,36 @@ std::string user_shell() {
   return pw && pw->pw_shell && pw->pw_shell[0] == '/' ? pw->pw_shell : "/bin/sh";
 }
 
+std::set<std::string> adopted;  // set by load_login_env, so a newer capture may replace them
+
+// What the login environment came from: the shell and its startup files, by size and modification time.
+std::string startup_stamp() {
+  const std::string home = expand_home("~") + "/", own = env_value("ZDOTDIR");
+  std::string out = user_shell();
+  const auto add = [&out](const std::string& path) {
+    std::error_code time_error, size_error;
+    const auto time = std::filesystem::last_write_time(path, time_error);
+    const auto size = std::filesystem::file_size(path, size_error);
+    if (!time_error && !size_error)
+      out += "|" + path + ":" + std::to_string(time.time_since_epoch().count()) + ":" + std::to_string(size);
+  };
+  for (const char* name : {".profile", ".bash_profile", ".bash_login", ".bashrc", ".zshenv", ".zprofile", ".zshrc",
+                           ".zlogin", ".config/fish/config.fish"}) {
+    add(home + name);
+    if (own.starts_with('/') && name[1] == 'z') add(own + "/" + name);
+  }
+  for (const char* path : {"/etc/profile", "/etc/bash.bashrc", "/etc/zshenv", "/etc/zprofile", "/etc/zshrc", "/etc/environment"})
+    add(path);
+  return out;
+}
+
+// The capture commands use, and the startup files it was made from.
+struct Captured {
+  std::mutex mu;
+  std::string stamp;
+  EnvList changes;
+} captured;
+
 }  // namespace
 
 // The login shell's folders come before the system ones, and after the others this process already has.
@@ -137,7 +170,7 @@ EnvList login_env_changes(const EnvList& login) {
       if (!current || merged != current) out.emplace_back(name, std::move(merged));
       continue;
     }
-    const bool taken = current || about_the_shell(name) || (have_api && api.includes(name));
+    const bool taken = (current && !adopted.count(name)) || about_the_shell(name) || (have_api && api.includes(name));
     if (!taken) out.emplace_back(name, value);
   }
   return out;
@@ -147,7 +180,7 @@ namespace {
 
 // The environment a login shell ends up with, or nothing if it couldn't say.
 std::optional<EnvList> shell_env(const std::string& shell, const std::string& home, const EnvList& keys,
-                                 const std::string& id, bool interactive) {
+                                 const std::string& id, bool interactive, const std::atomic<bool>* cancel) {
   constexpr long kInteractiveMs = 5000, kLoginOnlyMs = 2000;
   // The command has the marker in two pieces, so a shell that prints its commands can't fake it.
   const std::string mark = "printf %s%s AXENV " + id;
@@ -156,7 +189,7 @@ std::optional<EnvList> shell_env(const std::string& shell, const std::string& ho
   argv.insert(argv.end(), {"-c", mark + "; /usr/bin/env -0; " + mark});
   // In its own session: an interactive shell would otherwise try to take over our terminal.
   const ProcResult result =
-      run_process(argv, home, interactive ? kInteractiveMs : kLoginOnlyMs, nullptr, keys, {}, true);
+      run_process(argv, home, interactive ? kInteractiveMs : kLoginOnlyMs, cancel, keys, {}, true);
   EnvList login;
   if (!result.spawn_error.empty() || result.dropped || !parse_env_dump(result.output, "AXENV" + id, login))
     return std::nullopt;
@@ -165,9 +198,12 @@ std::optional<EnvList> shell_env(const std::string& shell, const std::string& ho
 
 }  // namespace
 
-bool load_login_env() {
+namespace {
+
+// The login shell's environment, or nothing if it didn't say.
+std::optional<EnvList> ask_shell(const std::atomic<bool>* cancel) {
   const std::string home = expand_home("~");
-  if (!home.starts_with('/')) return false;
+  if (!home.starts_with('/')) return std::nullopt;
   const std::string shell = user_shell();
 
   // Startup files may check these, for example to fetch a key only if there isn't one.
@@ -178,11 +214,41 @@ bool load_login_env() {
   // Many people set PATH in the interactive startup file (.zshrc, .bashrc), but
   // that file may need a terminal, so fall back to the login files alone.
   const std::string id = std::to_string(std::random_device{}());
-  std::optional<EnvList> login = shell_env(shell, home, keys, id, true);
-  if (!login) login = shell_env(shell, home, keys, id, false);
+  std::optional<EnvList> login = shell_env(shell, home, keys, id, true, cancel);
+  if (!login && !(cancel && cancel->load())) login = shell_env(shell, home, keys, id, false, cancel);
+  return login;
+}
+
+}  // namespace
+
+bool load_login_env() {
+  const std::string stamp = startup_stamp();
+  const std::optional<EnvList> login = ask_shell(nullptr);
+  captured.stamp = stamp;  // commands inherit what is set here, so none asks again until a startup file changes
   if (!login) return false;
-  for (const auto& [name, value] : login_env_changes(*login)) setenv(name.c_str(), value.c_str(), 1);
+  for (const auto& [name, value] : login_env_changes(*login)) {
+    if (name != "PATH") adopted.insert(name);
+    setenv(name.c_str(), value.c_str(), 1);
+  }
   return true;
+}
+
+EnvList command_login_env(const std::atomic<bool>* cancel) {
+  std::lock_guard<std::mutex> lock(captured.mu);
+  const std::string stamp = startup_stamp();
+  if (stamp == captured.stamp) return captured.changes;
+  const std::optional<EnvList> login = ask_shell(cancel);
+  if (cancel && cancel->load()) return {};  // ask again next time
+  EnvList changes;
+  if (login) {
+    const std::vector<std::string> held = withheld_keys();
+    for (auto& entry : login_env_changes(*login))
+      if (std::find(held.begin(), held.end(), entry.first) == held.end() && entry.first != "SERANE_CALLS")
+        changes.push_back(std::move(entry));
+  }
+  captured.stamp = stamp;
+  captured.changes = changes;
+  return changes;
 }
 
 }  // namespace ax

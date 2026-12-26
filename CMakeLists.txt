@@ -187,6 +187,7 @@ if(Python3_FOUND)
   serane_e2e(team_editor team_editor TIMEOUT 120)
   serane_e2e(skills skills TIMEOUT 120)
   serane_e2e(nested_instructions nested_instructions)
+  serane_e2e(login_env login_env)
 endif()
 
 option(SERANE_SANITIZE "Build with AddressSanitizer + UBSan" OFF)

@@ -436,6 +436,11 @@ A skill is a folder with a `SKILL.md`: a `name` and `description` header, then i
 trust the folder's skills. The model is told names and descriptions, and reads a skill when a task needs it. Of two with one
 name, yours counts. `/skills` lists them.
 
+### Login shell environment
+
+Commands get what your login shell's environment has and serane's doesn't, such as `PATH` entries. It is read at the first
+command, again after a shell startup file changes, and kept in memory only. Variables serane was started with win, and
+providers' keys are withheld as before.
 
 ### Safety
 
@@ -767,7 +772,7 @@ The macOS build links system libcurl, zlib and libc++. QuickJS is included by de
 | `src/task_group.cpp` | The `task` tool: checks a group, runs child agents in parallel, enforces their limits |
 | `src/feedback.cpp` | Syntax checks after edits, workspace change reports, stale-read notes, the `write_file` guard |
 | `src/instructions.cpp` | Finds and loads `AGENTS.md` files |
-| `src/login_env.cpp` | Loads the login shell's environment for `serane acp` |
+| `src/login_env.cpp` | Loads the login shell's environment, for `serane acp` and for commands |
 | `src/process.cpp` | `bash` and `process`: long-running commands, terminals, saved output |
 | `src/ssh.cpp`, `src/ssh_scripts.cpp` | `serane ssh`: the connection, and the scripts that run on the server |
 | `src/relay.cpp`, `src/relay_tunnel.cpp` | Pass on a server's model requests, adding the credentials here |
