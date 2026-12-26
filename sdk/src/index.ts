@@ -77,9 +77,9 @@ function eventOf({ sessionUpdate, ...data }: any): AgentEvent | undefined {
 }
 
 // The `serane acp` command line for these options.
-function agentArgs({ approvals = "auto", provider, model, effort }: Options): string[] {
+function agentArgs({ approvals, provider, model, effort }: Options): string[] {
   const flags = [["-s", provider], ["-m", model], ["-e", effort]] as const;
-  return ["acp", "--approvals", approvals, ...flags.flatMap(([flag, value]) => value ? [flag, value] : [])];
+  return ["acp", "--approvals", approvals ?? "auto", ...flags.flatMap(([flag, value]) => value ? [flag, value] : [])];
 }
 
 class Conversation implements Session {
@@ -156,8 +156,8 @@ export class Serane {
   private readonly sessions = new Map<string, Conversation>();
 
   private constructor(options: Options) {
-    const { binary = "serane", env } = options;
-    this.peer = new Peer(binary, agentArgs(options), { ...process.env, ...env }, message => this.receive(message));
+    const { binary, env } = options;
+    this.peer = new Peer(binary ?? "serane", agentArgs(options), { ...process.env, ...env }, message => this.receive(message));
   }
 
   static async connect(options: Options = {}): Promise<Serane> {
@@ -183,9 +183,9 @@ export class Serane {
     }
   }
 
-  async createSession({ cwd = ".", mcpServers = [], onPermission }: SessionOptions = {}): Promise<Session> {
+  async createSession({ cwd, mcpServers, onPermission }: SessionOptions = {}): Promise<Session> {
     const { sessionId } = await this.peer.call<{ sessionId: string }>("session/new", {
-      cwd: resolve(cwd), mcpServers
+      cwd: resolve(cwd ?? "."), mcpServers: mcpServers ?? []
     });
     const session = new Conversation(sessionId, this.peer, onPermission);
     this.sessions.set(sessionId, session);

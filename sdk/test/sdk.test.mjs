@@ -44,3 +44,12 @@ test("spawn failure and unexpected EOF", async t => {
   const s = await client.createSession();
   await assert.rejects(s.prompt("exit"), /disconnected/);
 });
+
+test("null options mean the defaults, for callers without types", async t => {
+  const client = await Serane.connect({
+    binary: fileURLToPath(new URL("./agent.mjs", import.meta.url)), provider: "demo", model: "tiny", approvals: null
+  });
+  t.after(() => client.close());
+  const s = await client.createSession({ cwd: null, mcpServers: null });
+  assert.equal((await s.prompt("ok")).text, "okreject");
+});
