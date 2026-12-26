@@ -1,15 +1,17 @@
 # Migrating to Serane
 
-Serane is free and open source under Apache-2.0, and you bring your own provider key or plan. Install it with Homebrew, the
-install script or a source build.
+Serane is free and open source under Apache-2.0, and you bring your own provider key or plan. No release is published
+yet, so build it from source.
 
 ## First five minutes
 
 ```sh
-brew install davaughnl/tap/serane
-# or: curl -fsSL https://raw.githubusercontent.com/davaughnl/Serane/master/install.sh | sh
-serane -s openai
+git clone https://github.com/davaughnl/Serane.git serane && cd serane
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel
+./build/serane -s openai
 ```
+
+Put `serane` on your `PATH` as [the README](../README.md#build) shows.
 
 Use `/login` to sign in with ChatGPT or save a provider key, then `/model` to choose a model. Ask a read-only question first,
 then try a small edit and `/undo`.
@@ -27,6 +29,10 @@ then try a small edit and `/undo`.
 | Run Serane as an editor agent | `serane acp` |
 | Undo the last turn's file changes | `/undo` in a session, or `serane undo` |
 | Browse or resume conversations | `/history`, `/resume` |
+| Script one task with JSON output | `serane ask --json "..."` |
+| Name a conversation | `/rename <title>` |
+| Manage "don't ask again" rules | `/permissions` |
+| Use skills | `SKILL.md` folders in `~/.serane/skills` or `~/.agents/skills`, then `/skills` |
 | Change approvals | `/approvals`, or `--approvals auto\|ask\|read\|sudo` |
 
 The provider flag is **`-s` (long form `--provider`), not `-p`**, which Serane rejects as an unknown option. `-a` selects

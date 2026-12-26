@@ -1,6 +1,6 @@
 # FAQ and troubleshooting
 
-Install Serane with `brew install davaughnl/tap/serane`, the install script or a source build, then run `serane -s openai`.
+No release is published yet, so [build Serane from source](../README.md#quick-start), then run `serane -s openai`.
 Serane is free and open source under Apache-2.0; you pay your model provider, not Serane.
 
 ## Why does `serane` run an old build, or not run at all?
@@ -41,6 +41,16 @@ Check the MCP configuration for parse errors, and that you trusted the project f
 configuration can choose commands and tools, so it doesn't run just because a repository contains it. `/mcp` in a session
 shows server status and what is trusted (a changed `.mcp.json` is asked about again), and `serane mcp` lists the configured tools.
 
+## Why did it stop asking about a command?
+
+You chose "Don't ask again" for it in this folder. `/permissions` lists the rules and `/permissions remove <number>|all`
+drops them.
+
+## Where did my half-typed message go?
+
+Start `serane` in the same folder. Unsent input is restored there after a crash or a closed terminal, and is not sent until
+you press Enter.
+
 ## Does Serane phone home?
 
 There is no telemetry. Traffic goes to your model provider, to Exa for web search, to the MCP/ACP services you configured,
@@ -48,6 +58,8 @@ and to the update check. [Privacy](privacy.md) has the data-flow table and opt-o
 `SERANE_UPDATE_CHECK=off`.
 
 ## How do updates work?
+
+There is no release to update to yet. Once one is published, this applies.
 
 Serane checks for a new release when a session starts, at most once every 6 hours, and `/update` installs it (Homebrew
 installs update with `brew upgrade`). If no update is offered, check that GitHub is reachable and that `SERANE_UPDATE_CHECK`

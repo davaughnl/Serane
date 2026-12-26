@@ -14,45 +14,54 @@ Serane is a coding agent for your terminal, written in C++20. Use an API key, yo
 drive Claude Code, Codex and other agents over ACP. It is free and open source under the
 [Apache License, Version 2.0](LICENSE): you pay your provider for model use, not Serane.
 
-| Verified measurement | Serane |
+| Measured on the 1.0.0 build of 2026-12-25 | Serane |
 |---|---|
 | Download, Linux x86-64 release (static, .tar.zst) | **2.34 MB** |
 | Binary on disk, the same release build, stripped | **5.72 MB** |
 | Fixed token prefix | **~1,893 tokens** core, **~1,460** with `--tools exec` |
 | Repeat file search | **0.78 ms** |
 
-<sub>Release sizes are for the static, text-only Linux x86-64 build (libcurl and mbedTLS built in, runs on any distribution), built with Zig 0.17.1 as the release workflow does. The download is the whole release archive packed with `zstd -19` (2.76 MB as .tar.gz). A source build linked against system libraries is smaller: see [Numbers](#numbers-release-build). The token prefix is the system prompt plus default tool definitions, captured through a mock provider endpoint and estimated at four characters per token. Repeat search is the median files-mode search in this repository (about 510 files) with the workspace snapshot cached. Token and search figures come from the same release build and the [proof package](benchmarks/proof/README.md) scripts.</sub>
+<sub>These were measured before the features added since, and have not been re-measured. Release sizes are for the static, text-only Linux x86-64 build (libcurl and mbedTLS built in, runs on any distribution), built with Zig 0.17.1 as the release workflow does. The download is the whole release archive packed with `zstd -19` (2.76 MB as .tar.gz). A source build linked against system libraries is smaller: see [Numbers](#numbers-release-build). The token prefix is the system prompt plus default tool definitions, captured through a mock provider endpoint and estimated at four characters per token. Repeat search is the median files-mode search in this repository (about 510 files) with the workspace snapshot cached. Token and search figures come from the same release build and the [proof package](benchmarks/proof/README.md) scripts.</sub>
+
+> **No release is published yet.** [Build from source](#quick-start). The Homebrew and install-script commands, `/update`,
+> `serane ssh` and the first-use browser-control download all fetch from a GitHub release, so they won't work until one is
+> out.
 
 ## What it does
 
-- **Works in your codebase.** Reads, searches, edits, runs commands and reports what changed, with checks after edits.
-- **Keeps you in control.** Approval modes choose what runs automatically, and snapshots undo and restore project files.
-- **Feels at home in the terminal.** A clean text interface in any terminal, and messages you can queue while it works.
-- **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
-- **Fixes servers.** `serane ssh user@server "why is nginx down?"` works there for one session, then removes itself. Your
-  keys stay on your computer.
-- **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Serane itself as an ACP agent.
-- **Stays small.** See the [numbers](#numbers-release-build) for every build and how it was measured.
+**Works in your codebase**
+
+- Reads, searches, edits, patches many files at once and runs commands, with syntax checks after edits.
+- Chains steps in one request with `exec`, and runs long commands as processes it can check, type into or stop.
+- Follows `AGENTS.md`, including nested ones as it reaches their folders, and loads [Agent Skills](#skills) on demand.
+- Gives commands your login shell's environment, so it finds the tools you do.
+
+**Keeps you in control**
+
+- [Approval modes](#approvals) choose what runs unasked. "Don't ask again" is kept per folder, and `/permissions` takes it
+  back.
+- [Undo and restore](#undo) put project files back, including changes a command made. Undo never writes to your git
+  repository.
+- Private key material is [removed from model requests](#safety).
+- A project's MCP servers are [trusted by their definitions](#mcp-servers): change one and Serane shows you and asks again.
+
+**Doesn't lose your work**
+
+- Conversations are saved as they happen. Resume, fork, rename, attach or [hand off](#saved-conversations) to another model.
+- What you typed and hadn't sent comes back after a crash.
+- `serane usage` shows tokens and cost per day and model.
+
+**Fits where you work**
+
+- Use an API key, your ChatGPT plan or a local model, or drive Claude Code, Codex and other agents over ACP.
+- [`serane ask --json`](#scripts) gives scripts one JSON object with the reply, tool calls, tokens and cost.
+- [`serane ssh`](#servers-over-ssh) works on a server for one session while your keys stay on your computer.
+- [MCP servers](#mcp-servers), [plugins](#plugins), [team mode](#team-mode), web search, browser and computer use.
+- Runs as an ACP agent in editors, and has a [Node.js SDK](sdk/README.md).
 
 ## Quick start
 
-Install with Homebrew:
-
-```sh
-brew install davaughnl/tap/serane
-```
-
-Or with the install script:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/davaughnl/Serane/master/install.sh | sh
-```
-
-The script installs to `~/.local/share/serane` and `~/.local/bin`, without sudo. It prefers the smaller .tar.zst download
-when a zstd extractor is available, falls back to .tar.gz, and verifies the SHA-256 checksum either way. The Linux builds are
-static, so they run on any distribution.
-
-Or build from source (see [Build](#build) for prerequisites and putting it on your `PATH`):
+Build from source (see [Build](#build) for prerequisites and putting it on your `PATH`):
 
 ```sh
 git clone https://github.com/davaughnl/Serane.git serane
@@ -61,6 +70,17 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ./build/serane --help
 ```
+
+Once a release is published, you will also be able to install with Homebrew or the install script:
+
+```sh
+brew install davaughnl/tap/serane
+# or
+curl -fsSL https://raw.githubusercontent.com/davaughnl/Serane/master/install.sh | sh
+```
+
+The script installs to `~/.local/share/serane` and `~/.local/bin`, without sudo, and verifies the download's SHA-256
+checksum. The Linux builds are static, so they run on any distribution.
 
 Serane runs on macOS 13 or later and on Linux. There is no native Windows build; on Windows, run the Linux version inside
 WSL2.
@@ -83,6 +103,8 @@ Or pick a provider with `-s` (for example `serane -s anthropic`, `serane -s xai`
 serane                          # interactive session
 serane "add tests for the parser" # one-shot task
 serane ask --json "why did the build fail?"  # one-shot task with a JSON result
+serane -c                       # continue the last conversation in this folder
+serane usage                    # tokens and cost per day and model
 serane -a claude                # drive Claude Code over ACP
 serane agents                   # list available ACP agents
 serane mcp                      # list tools from configured MCP servers
@@ -214,8 +236,8 @@ but keeps overwrite protection. See [SPEC.md](SPEC.md).
 
 ### Approvals
 
-serane asks before doing something it can't take back, as a short list: **↑↓** and **Enter**, or **y**, **a**, **n** or a
-number at once. "Don't ask again" always needs **Enter** (`a` or `2`), so typing an instruction can't save a rule. Typing
+serane asks before doing something it can't take back, as a short list: **↑↓** and **Enter**, a number at once, or **y**,
+**a** or **n** then **Enter**. "Don't ask again" always needs **Enter** (`a` or `2`), so typing an instruction can't save a rule. Typing
 anything else answers "No" and tells the model what to do instead.
 
 The approval mode sets what runs without asking: `--approvals <mode>`, `$SERANE_APPROVALS`, or `/approvals` to switch.
@@ -480,6 +502,13 @@ providers' keys are withheld as before.
   single MCP server, set it in that server's `env`. Agents run with `serane -a` still get them all. This prevents accidental
   leaks, but doesn't stop a command that looks for keys: it can read files, such as the keys saved with `/login`, and the
   environment serane started with (`ps eww` on macOS). Other variables, such as `GITHUB_TOKEN`, are passed on.
+
+**Private keys**
+
+- Every model request, file read and search has private key material removed: PEM and OpenSSH key blocks, and lines printed
+  with a key file's name. A key that was re-encoded or cut apart, key lines printed with neither, PuTTY `.ppk` files and
+  what an agent run with `-a` reads itself are not caught. Your screen and saved conversations still show what a command
+  printed.
 
 **Writes**
 
@@ -772,7 +801,7 @@ one).
 
 ## Numbers (release build)
 
-Linux x86-64, version 1.0.0:
+Linux x86-64, the 1.0.0 build of 2026-12-25, measured before the features added since:
 
 | Build | Binary, stripped | Compressed |
 |---|---|---|
@@ -800,6 +829,10 @@ The macOS build links system libcurl, zlib and libc++. QuickJS is included by de
 | `src/responses.cpp` | The Responses API: converts requests and history (its replies are parsed in `stream.cpp`) |
 | `src/provider.cpp` | The providers, how serane chooses one, and `serane models` |
 | `src/session.cpp` | Saved conversations: an append-only log, with locking and crash recovery |
+| `src/ask.cpp` | `serane ask --json`: collects a run and prints it as one object |
+| `src/permissions.cpp` | Saved "don't ask again" rules, and trust in MCP server definitions |
+| `src/private_keys.cpp` | Removes private key material from what a model is sent |
+| `src/usage_report.cpp` | `serane usage` |
 | `src/history.cpp` | Shows saved conversations, and turns them into reference for the model |
 | `src/handoff.cpp`, `src/repl_handoff.cpp` | `/handoff`: the account another model gets, and switching to it |
 | `src/connect.cpp`, `src/credentials.cpp` | `/login` and `/logout`, and the API keys they save |

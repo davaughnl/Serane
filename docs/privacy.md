@@ -29,7 +29,12 @@ Everything under `~/.serane` is local and readable only by you:
   skips saving.
 - `undo/`: undo snapshots, including ignored files such as `.env`, not encrypted. `--no-undo` saves nothing.
 - `usage.jsonl`: per-request token counts. `SERANE_USAGE_LOG=off` turns it off.
+- `drafts/`: input typed and not yet sent, with private keys removed. `--no-save` keeps none.
+- `permissions.json`, `mcp_trust.json`, `trusted`: what you allowed with "Don't ask again" and which project folders and MCP
+  servers you trust. Secret values in a server's environment or headers are stored only as digests.
 - `models.json`, `mcp.json`, `defaults.json`, `update.json`: configuration and the last update-check result
+
+Private key material is removed from model requests ([what is and isn't caught](../README.md#safety)).
 
 Commands, MCP servers and syntax checks don't get your providers' API keys unless you name them in `SERANE_PASS_KEYS`.
 

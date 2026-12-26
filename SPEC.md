@@ -201,7 +201,7 @@ benchmark shows it helps.
 - [x] One-shot mode (`serane "prompt"`) and interactive REPL. One-shot exits 0 only when the turn finished (`end_turn`), 130 if
       interrupted, otherwise 1; `--max-turns` limits model requests per prompt
 - [x] Unit tests and CLI end-to-end tests against a mock API (`cli_test.py`), both in CTest; ASan/UBSan build.
-      The other scripts in `tests/e2e` are run by hand.
+      Most scripts in `tests/e2e` are in CTest too.
 
 ## Phase 1 — protocols: MCP + ACP  (core done; remaining items below)
 
@@ -583,7 +583,8 @@ benchmark shows it helps.
         a retry, but not compaction. The unfinished reply can't be kept (its thinking is unsigned), so a note says what
         the user had seen. Commands become processes, calls that haven't started don't run, and others finish first.
       - Only a turn that ends normally, or one that was cut short to send now, sends the queue. Otherwise it goes back
-        in the box. A draft stays there when a turn ends. The queue is only in memory until it is sent.
+        in the box. A draft stays there when a turn ends. Unsent input, queued
+        messages included, is kept in `~/.serane/drafts` and put back after a restart.
       - The box is below a scroll region, so output, scrollback and selection work as usual. Its thread is the only
         reader of stdin, and is stopped before an approval is shown. With `serane -a`, once a turn is cancelled, every
         approval the agent asks for is answered `cancelled`. Ctrl-Z, SIGTERM and SIGHUP put the terminal back.

@@ -42,6 +42,9 @@ Serane has no servers of its own and sends no telemetry or analytics. Traffic go
 - API keys saved with `/login` are in `~/.serane/keys.json`, created owner-only (`0600` in a `0700` folder) and not
   encrypted. ChatGPT sign-in tokens are in `~/.serane/chatgpt.json`.
 - Commands, MCP servers and syntax checks don't get your providers' API keys unless you name them in `SERANE_PASS_KEYS`.
+- Private key material (PEM and OpenSSH key blocks, and lines printed with a key file's name) is removed from model
+  requests, file reads and searches. Re-encoded or cut-up keys, PuTTY `.ppk` files and what another agent reads itself are
+  not caught.
 - Saved conversations are in `~/.serane/sessions`, readable only by you and not encrypted. They can contain anything the
   model saw, including secrets. `--no-save` keeps a conversation off disk.
 - Undo snapshots are in `~/.serane/undo`. They include ignored files such as `.env`, so they hold another copy of any secrets
