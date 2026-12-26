@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <iterator>
 #include <set>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "agent.hpp"
@@ -27,50 +29,68 @@ struct Past {
   bool incomplete = false;        // part of it, or of one before it, is missing
 };
 
-// Walks from the conversation back through those it was handed over from, putting older turns in front.
+// The turns a conversation had when it was handed over, or all of it.
+size_t handed_over(const HandoffSource& source, const Chat& chat) { return std::min(source.turns, chat.turns.size()); }
+
+// Walks from the conversation back through those it was handed over from, then puts their turns in order.
 // Only the newest has to be readable: earlier ones may have been deleted since.
 bool read_past(HandoffSource source, Past& past, std::string& error) {
-  for (int depth = 0; !source.id.empty(); ++depth) {
+  std::vector<std::vector<Chat::Turn>> chain;  // newest conversation first
+  while (!source.id.empty()) {
     Chat chat;
     std::string problem;
-    if (depth == kMaxChain || !read_chat(source.id, chat, problem)) {
-      if (depth == 0) {
+    if (static_cast<int>(chain.size()) == kMaxChain || !read_chat(source.id, chat, problem)) {
+      if (chain.empty()) {
         error = problem;
         return false;
       }
       past.incomplete = true;
       break;
     }
-    const size_t count = std::min(source.turns, chat.turns.size());
+    const size_t count = handed_over(source, chat);
     past.incomplete |= chat.incomplete && count == chat.turns.size();
-    past.turns.insert(past.turns.begin(), std::make_move_iterator(chat.turns.begin()),
-                      std::make_move_iterator(chat.turns.begin() + static_cast<std::ptrdiff_t>(count)));
+    chat.turns.resize(count);
     source = chat.info.handoff;
-    if (depth == 0) past.own = count, past.info = std::move(chat.info);
+    if (chain.empty()) past.own = count, past.info = std::move(chat.info);
+    chain.push_back(std::move(chat.turns));
   }
+  for (auto part = chain.rbegin(); part != chain.rend(); ++part)
+    std::move(part->begin(), part->end(), std::back_inserter(past.turns));
   return true;
+}
+
+bool runs_commands(std::string_view tool) {
+  return tool == "bash" || tool == "process" || tool == "exec" || tool == "task";
+}
+
+// The last `max` bytes of `text`, not starting inside a character. Sets `cut` if something is missing.
+std::string_view tail_of(std::string_view text, size_t max, bool& cut) {
+  if (text.size() <= max) return text;
+  cut = true;
+  text.remove_prefix(text.size() - max);
+  while (!text.empty() && (static_cast<unsigned char>(text.front()) & 0xC0) == 0x80) text.remove_prefix(1);
+  return text;
 }
 
 // The end of a command's output, since what it did is often only there. What was read from files is left out:
 // it's long, and may be old. Every line is marked, so output can't pass itself off as a message.
 std::string quoted_output(const Chat::Item& item, size_t max) {
-  const std::string_view tool = item.tool;
-  if (!item.done || (tool != "bash" && tool != "process" && tool != "exec" && tool != "task")) return "";
-  std::string_view text = item.end.empty() ? item.output : item.end;
+  if (!item.done || !runs_commands(item.tool)) return "";
   bool cut = !item.end.empty();
-  if (text.size() > max) {
-    text.remove_prefix(text.size() - max);
-    while (!text.empty() && (static_cast<unsigned char>(text.front()) & 0xC0) == 0x80) text.remove_prefix(1);
-    cut = true;
-  }
+  std::string_view text = tail_of(cut ? item.end : item.output, max, cut);
   if (text.find_first_not_of(" \t\r\n") == std::string_view::npos) return "";
   std::string out = cut ? "\n  | […]" : "";
-  for (;;) {
-    const size_t end = text.find('\n');
+  size_t end = 0;
+  do {
+    end = text.find('\n');
     out.append("\n  | ").append(text.substr(0, end));
-    if (end == std::string_view::npos) return out;
-    text.remove_prefix(end + 1);
-  }
+    if (end != std::string_view::npos) text.remove_prefix(end + 1);
+  } while (end != std::string_view::npos);
+  return out;
+}
+
+bool changed_a_file(const Chat::Item& item) {
+  return item.kind == Chat::Item::Call && item.done && !item.failed && is_file_write_tool(item.tool);
 }
 
 // The files that turns [from, to) changed, one per line, each once.
@@ -79,8 +99,7 @@ std::string changed_files(const std::vector<Chat::Turn>& turns, size_t from, siz
   std::string out;
   for (size_t i = from; i < to; ++i)
     for (const Chat::Item& item : turns[i].items) {
-      const bool change = item.kind == Chat::Item::Call && is_file_write_tool(item.tool) && item.done && !item.failed;
-      if (!change) continue;
+      if (!changed_a_file(item)) continue;
       const std::string what = item.text.substr(std::min(item.text.size(), item.tool.size() + 1));
       if (!seen.insert(what).second) continue;
       if (out.size() + what.size() > kMaxFiles) return out + "\n- and more";
@@ -151,9 +170,8 @@ bool handoff_config(const Config& now, const std::string& provider, const std::s
   const std::string id = provider.empty() ? now.provider : provider;
   const Provider* p = find_provider(id);
   const bool same = p && p->id == now.provider;
-  std::string chosen = model;
   // Not $SERANE_MODEL: that was chosen for the provider serane started with.
-  if (chosen.empty() && p) chosen = same ? now.model : p->models[0].id;
+  const std::string chosen = !model.empty() || !p ? model : same ? now.model : p->models[0].id;
   out = now;
   if (!set_provider(out, id, chosen, error)) return false;
   if (!same) apply_defaults(out, !model.empty(), false);

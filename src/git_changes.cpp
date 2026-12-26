@@ -7,7 +7,11 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "run_process.hpp"
 #include "shell_policy.hpp"
@@ -51,46 +55,50 @@ bool read_link(const std::string& path, std::string& out) {
 bool read_start(const std::string& path, size_t size, std::string& out) {
   const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return false;
-  out.resize(size);
-  size_t got = 0;
-  while (got < size) {
-    const ssize_t n = ::read(fd, out.data() + got, size - got);
-    if (n <= 0) break;
-    got += static_cast<size_t>(n);
-  }
+  out.clear();
+  char chunk[16384];
+  ssize_t n = 0;
+  while (out.size() < size && (n = ::read(fd, chunk, std::min(sizeof chunk, size - out.size()))) > 0)
+    out.append(chunk, static_cast<size_t>(n));
   ::close(fd);
-  out.resize(got);
   return true;
 }
 
-// Up to `limit` bytes of a file in the repository, not following a symlink at its end.
-bool read_head(const std::string& path, size_t limit, std::string& out, bool& link) {
+// Up to `limit` bytes of a file in the repository. For a symlink at its end, where it points instead.
+struct Head {
+  std::string body;
+  bool link = false;
+};
+
+std::optional<Head> read_head(const std::string& path, size_t limit) {
   struct stat st;
-  link = false;
-  if (lstat(path.c_str(), &st) != 0) return false;
-  if (S_ISLNK(st.st_mode)) return link = read_link(path, out);
-  return S_ISREG(st.st_mode) && read_start(path, std::min<size_t>(limit, static_cast<size_t>(st.st_size)), out);
+  if (lstat(path.c_str(), &st) != 0) return std::nullopt;
+  Head head;
+  head.link = S_ISLNK(st.st_mode);
+  const bool read = head.link ? read_link(path, head.body)
+                              : S_ISREG(st.st_mode) &&
+                                    read_start(path, std::min<size_t>(limit, static_cast<size_t>(st.st_size)), head.body);
+  if (!read) return std::nullopt;
+  return head;
 }
 
 bool is_binary(const std::string& body) { return body.find('\0') != std::string::npos; }
 
 void count_untracked(const std::string& top, ChangedFile& f) {
-  std::string body;
-  bool link = false;
-  if (!read_head(top + "/" + f.path, kMaxUntrackedBytes, body, link) || is_binary(body)) return;  // unknown
+  const std::optional<Head> head = read_head(top + "/" + f.path, kMaxUntrackedBytes);
+  if (!head || is_binary(head->body)) return;  // unknown
+  const std::string& body = head->body;
   const bool open_end = !body.empty() && body.back() != '\n';
   f.added = static_cast<int>(std::count(body.begin(), body.end(), '\n') + open_end);
   f.removed = 0;
 }
 
-// The pieces of `text` between separators, without an empty one at the end.
-std::vector<std::string> split(const std::string& text, char separator) {
-  std::vector<std::string> out;
-  for (size_t at = 0, end = 0; at < text.size(); at = end + 1) {
-    end = std::min(text.find(separator, at), text.size());
-    out.push_back(text.substr(at, end - at));
-  }
-  return out;
+// Takes what is before the first `separator` off the front of `rest`, and the separator.
+std::string_view take(std::string_view& rest, char separator) {
+  const size_t end = std::min(rest.find(separator), rest.size());
+  const std::string_view piece = rest.substr(0, end);
+  rest.remove_prefix(std::min(end + 1, rest.size()));
+  return piece;
 }
 
 // The branch named by porcelain's "## " line, or "" when detached.
@@ -111,114 +119,121 @@ char status_of(char x, char y) {
   return x == 'A' ? 'A' : 'M';
 }
 
-// One "added\tremoved\tpath" record of --numstat. For a rename the path is empty.
-struct Numstat {
-  std::string added, removed, path;
-};
+// git prints "-" for a binary file.
+int line_total(std::string_view n) { return n == "-" ? -1 : std::atoi(std::string(n).c_str()); }
 
-bool parse_counts(const std::string& record, Numstat& out) {
-  const size_t first = record.find('\t');
-  const size_t second = first == std::string::npos ? first : record.find('\t', first + 1);
-  if (second == std::string::npos) return false;
-  out = {record.substr(0, first), record.substr(first + 1, second - first - 1), record.substr(second + 1)};
-  return true;
+// What a line inside a hunk shows; other kinds of line show nothing.
+std::optional<DiffLine> hunk_line(std::string_view line) {
+  if (line.empty()) return DiffLine{' ', ""};
+  const char kind = line.front();
+  if (kind == '+' || kind == '-' || kind == ' ') return DiffLine{kind, std::string(line.substr(1))};
+  if (kind == '\\') return DiffLine{'~', std::string(line.substr(2))};
+  return std::nullopt;
 }
 
-// git prints "-" for a binary file.
-int line_total(const std::string& n) { return n == "-" ? -1 : std::atoi(n.c_str()); }
+// The "@@ -a,b +c,d @@" of a hunk's first line, without what follows it.
+std::string hunk_range(std::string_view line) {
+  const size_t close = line.find("@@", 2);
+  return std::string(close == std::string_view::npos ? line : line.substr(0, close + 2));
+}
 
-// Adds what one line of a hunk shows; other kinds of line show nothing.
-void add_hunk_line(const std::string& line, FileDiff& diff) {
-  if (line.empty()) diff.lines.push_back({' ', ""});
-  else if (line[0] == '+' || line[0] == '-' || line[0] == ' ') diff.lines.push_back({line[0], line.substr(1)});
-  else if (line[0] == '\\') diff.lines.push_back({'~', line.substr(2)});
+FileDiff with_note(FileDiff diff, std::string text) {
+  diff.lines.push_back({'~', std::move(text)});
+  return diff;
 }
 
 // An untracked file has nothing to compare with: all of it is shown as added.
 FileDiff new_file_diff(const std::string& top, const std::string& path) {
   FileDiff diff{.path = path};
-  const auto note = [&diff](std::string text) {
-    diff.lines.push_back({'~', std::move(text)});
-    return diff;
-  };
-  std::string body;
-  bool link = false;
-  if (!read_head(top + "/" + path, kMaxUntrackedBytes, body, link)) return note("can't read this file");
-  if (link) return note("a symlink to " + body);
-  if (is_binary(body)) {
+  const std::optional<Head> head = read_head(top + "/" + path, kMaxUntrackedBytes);
+  if (!head) return with_note(std::move(diff), "can't read this file");
+  if (head->link) return with_note(std::move(diff), "a symlink to " + head->body);
+  if (is_binary(head->body)) {
     diff.binary = true;
     return diff;
   }
-  note("new file");
-  size_t at = 0;
-  for (size_t end = 0; at < body.size() && diff.lines.size() < kMaxDiffLines; at = end + 1) {
-    end = std::min(body.find('\n', at), body.size());
-    diff.lines.push_back({'+', body.substr(at, end - at)});
-  }
-  diff.cut = at < body.size();
+  diff = with_note(std::move(diff), "new file");
+  std::string_view rest = head->body;
+  while (!rest.empty() && diff.lines.size() < kMaxDiffLines) diff.lines.push_back({'+', std::string(take(rest, '\n'))});
+  diff.cut = !rest.empty();
   return diff;
+}
+
+// Line totals for the files git status named.
+void add_counts(const std::string& top, const std::atomic<bool>* stop, GitChanges& g) {
+  const ProcResult num = git(top, {"diff", base_of(top, stop), "-M", "--numstat", "-z", "--no-ext-diff", "--no-textconv"}, stop);
+  if (ok(num)) apply_numstat(num.output, g.files);
+  for (ChangedFile& f : g.files) {
+    if (stop && stop->load()) return;
+    if (f.status == '?') count_untracked(top, f);
+    g.added += std::max(0, f.added);
+    g.removed += std::max(0, f.removed);
+  }
 }
 
 }  // namespace
 
 std::vector<ChangedFile> parse_porcelain(const std::string& z, std::string& branch) {
   std::vector<ChangedFile> out;
-  const std::vector<std::string> fields = split(z, '\0');
-  for (size_t i = 0; i < fields.size(); ++i) {
-    const std::string& entry = fields[i];
+  std::string_view rest = z;
+  while (!rest.empty()) {
+    const std::string_view entry = take(rest, '\0');
     if (entry.starts_with("## ")) {
-      branch = branch_name(std::string_view(entry).substr(3));
+      branch = branch_name(entry.substr(3));
       continue;
     }
     if (entry.size() < 4 || entry[2] != ' ' || entry[0] == '!') continue;  // '!': ignored
     const char x = entry[0], y = entry[1];
-    ChangedFile file{.path = entry.substr(3), .status = status_of(x, y), .staged = x != ' ' && x != '?'};
-    if ((x == 'R' || x == 'C') && i + 1 < fields.size()) file.from = fields[++i];  // with -z, the old path follows
+    ChangedFile file{.path = std::string(entry.substr(3)), .status = status_of(x, y), .staged = x != ' ' && x != '?'};
+    if ((x == 'R' || x == 'C') && !rest.empty()) file.from = take(rest, '\0');  // with -z, the old path follows
     out.push_back(std::move(file));
   }
-  std::stable_sort(out.begin(), out.end(), [](const ChangedFile& a, const ChangedFile& b) { return a.path < b.path; });
+  std::ranges::stable_sort(out, {}, &ChangedFile::path);
   return out;
 }
 
+// Records are "added\tremoved\tpath". A rename's path is empty, and the old path and the new one follow.
 void apply_numstat(const std::string& z, std::vector<ChangedFile>& files) {
-  const std::vector<std::string> fields = split(z, '\0');
-  for (size_t i = 0; i < fields.size(); ++i) {
-    // A rename's record is followed by the old path and the new one.
-    Numstat stat;
-    if (!parse_counts(fields[i], stat)) continue;
-    if (stat.path.empty()) {
-      if (i + 2 >= fields.size()) break;
-      stat.path = fields[i += 2];
+  std::string_view rest = z;
+  while (!rest.empty()) {
+    const std::string_view record = take(rest, '\0');
+    const size_t first = record.find('\t');
+    if (first == std::string_view::npos) continue;
+    const size_t second = record.find('\t', first + 1);
+    if (second == std::string_view::npos) continue;
+    std::string_view path = record.substr(second + 1);
+    if (path.empty()) {
+      take(rest, '\0');
+      if (rest.empty()) return;
+      path = take(rest, '\0');
     }
     for (ChangedFile& file : files) {
-      if (file.path != stat.path) continue;
-      file.added = line_total(stat.added);
-      file.removed = line_total(stat.removed);
+      if (file.path != path) continue;
+      file.added = line_total(record.substr(0, first));
+      file.removed = line_total(record.substr(first + 1, second - first - 1));
     }
   }
 }
 
 FileDiff parse_unified(const std::string& path, const std::string& out, size_t max_lines) {
   FileDiff diff{.path = path};
-  bool in_hunk = false;
-  for (size_t at = 0, end = 0; at < out.size();) {
-    end = std::min(out.find('\n', at), out.size());
-    const std::string line = out.substr(at, end - at);
-    at = end + 1;
+  std::string_view rest = out;
+  bool in_hunk = false;  // outside one is the header: diff --git, index, ---, +++
+  while (!rest.empty()) {
+    const std::string_view line = take(rest, '\n');
     if (line.starts_with("Binary files ") || line.starts_with("GIT binary patch")) diff.binary = true;
     if (line.starts_with("@@")) {
       in_hunk = true;
-      const size_t close = line.find("@@", 2);
-      diff.lines.push_back({'~', close == std::string::npos ? line : line.substr(0, close + 2)});
+      diff.lines.push_back({'~', hunk_range(line)});
     } else if (!in_hunk) {
-      continue;  // the header: diff --git, index, ---, +++
+      continue;
     } else if (line.starts_with("diff --git ")) {
       in_hunk = false;
-    } else {
-      add_hunk_line(line, diff);
+    } else if (std::optional<DiffLine> shown = hunk_line(line)) {
+      diff.lines.push_back(std::move(*shown));
     }
     if (diff.lines.size() >= max_lines) {
-      diff.cut = at < out.size();
+      diff.cut = !rest.empty();
       break;
     }
   }
@@ -240,15 +255,7 @@ GitChanges read_git_changes(const std::string& cwd, const std::atomic<bool>* sto
   }
   g.repo = true;
   g.files = parse_porcelain(st.output, g.branch);
-  if (g.files.empty()) return g;
-  ProcResult num = git(top, {"diff", base_of(top, stop), "-M", "--numstat", "-z", "--no-ext-diff", "--no-textconv"}, stop);
-  if (ok(num)) apply_numstat(num.output, g.files);
-  for (ChangedFile& f : g.files) {
-    if (stop && stop->load()) break;
-    if (f.status == '?') count_untracked(top, f);
-    g.added += std::max(0, f.added);
-    g.removed += std::max(0, f.removed);
-  }
+  if (!g.files.empty()) add_counts(top, stop, g);
   return g;
 }
 
@@ -257,19 +264,15 @@ FileDiff read_file_diff(const std::string& cwd, const ChangedFile& file, const s
   const std::string top = top_of(cwd, stop);
   if (top.empty()) return diff;
   if (file.status == '?') return new_file_diff(top, file.path);
-  const auto note = [&diff](std::string text) {
-    diff.lines.push_back({'~', std::move(text)});
-    return diff;
-  };
   std::vector<std::string> args{"diff", base_of(top, stop), "-M", "--no-ext-diff", "--no-textconv", "-U3", "--"};
   if (!file.from.empty()) args.push_back(file.from);
   args.push_back(file.path);
   const ProcResult result = git(top, std::move(args), stop);
-  if (!ok(result)) return note("git diff failed");
+  if (!ok(result)) return with_note(std::move(diff), "git diff failed");
   diff = parse_unified(file.path, result.output, kMaxDiffLines);
   if (result.dropped) diff.cut = true;
-  if (diff.lines.empty() && !diff.binary) return note(file.status == 'R' ? "renamed, with no other changes" : "no changes in its text");
-  return diff;
+  if (!diff.lines.empty() || diff.binary) return diff;
+  return with_note(std::move(diff), file.status == 'R' ? "renamed, with no other changes" : "no changes in its text");
 }
 
 }  // namespace ax

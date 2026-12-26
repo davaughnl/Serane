@@ -1,8 +1,12 @@
 // The first-party browser and computer helpers. They are MCP servers, but their names, lifetime and approval
 // rules belong to the agent, apart from any server a project provides.
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <memory>
 #include <set>
+#include <string>
+#include <utility>
 
 #include "agent.hpp"
 #include "agent_internal.hpp"
@@ -24,44 +28,54 @@ McpServerConfig helper_config(const std::string& name, const std::string& playwr
   const auto root = helper_root();
   if (root.empty()) return server;
   server.cwd = root.string();
-  if (name == "browser") {
-    server.command = "node";
-    server.args = {(root / "browser.mjs").string()};
-    server.env = {{"NODE_OPTIONS", ""}, {"NODE_PATH", ""}, {"SERANE_PLAYWRIGHT", playwright}};
-  } else {
+  if (name != "browser") {
     server.command = (root / "serane-computer").string();
+    return server;
   }
+  server.command = "node";
+  server.args = {(root / "browser.mjs").string()};
+  server.env = {{"NODE_OPTIONS", ""}, {"NODE_PATH", ""}, {"SERANE_PLAYWRIGHT", playwright}};
   return server;
+}
+
+// Connects to a helper, which has to offer exactly the one tool of its name. Null with `error` if it can't.
+std::unique_ptr<McpClient> start_helper(const std::string& name, const std::string& playwright, const std::string& cwd,
+                                        const std::atomic<bool>* cancel, std::string& error) {
+  auto client = std::make_unique<McpClient>(helper_config(name, playwright));
+  if (!client->connect(cwd, error, cancel) || client->tools().size() != 1 || client->tools()[0].name != name)
+    return nullptr;
+  return client;
 }
 
 bool is_integer(const Value& v) {
   return v.is_number() && std::trunc(v.as_num()) == v.as_num() && std::abs(v.as_num()) <= 1e9;
 }
 
+// The last saved definition with this name, or null.
 const Value* definition_of(const Array& defs, const std::string& name) {
-  const Value* found = nullptr;
-  for (const Value& d : defs)
-    if (d["name"].as_str() == name) found = &d;
-  return found;
+  const auto found = std::find_if(defs.rbegin(), defs.rend(), [&](const Value& d) { return d["name"].as_str() == name; });
+  return found == defs.rend() ? nullptr : &*found;
 }
 
-// Why the value of a parameter doesn't fit its schema, or "".
-std::string check_parameter(const std::string& key, const Value& value, const Value& property) {
-  const std::string& type = property["type"].as_str();
-  if ((type == "integer" && !is_integer(value)) || (type == "string" && !value.is_string()))
-    return "Invalid type for " + key;
-  if (!property.find("enum")) return "";
-  for (const Value& option : property["enum"].items())
-    if (option.as_str() == value.as_str()) return "";
-  return "Unsupported " + key;
+bool fits_type(const Value& value, const std::string& type) {
+  if (type == "integer") return is_integer(value);
+  return type != "string" || value.is_string();
 }
 
+bool allowed_value(const Value& value, const Value& property) {
+  if (!property.find("enum")) return true;
+  const auto& options = property["enum"].items();
+  return std::ranges::any_of(options, [&](const Value& option) { return option.as_str() == value.as_str(); });
+}
+
+// Why the input doesn't fit the schema, or "".
 std::string check_parameters(const Value& input, const Value& schema) {
   std::set<std::string> keys;
   for (const auto& [key, value] : input.members()) {
     const Value* property = schema["properties"].find(key);
     if (!property || !keys.insert(key).second) return "Unknown or duplicate parameter: " + key;
-    if (std::string why = check_parameter(key, value, *property); !why.empty()) return why;
+    if (!fits_type(value, (*property)["type"].as_str())) return "Invalid type for " + key;
+    if (!allowed_value(value, *property)) return "Unsupported " + key;
   }
   return "";
 }
@@ -75,19 +89,21 @@ void Agent::stop_automation() {
 
 bool Agent::prepare_automation(Array& defs) {
   if (cfg_.policy) return true;
-  for (const std::string name : {"browser", "computer"}) {
-    const bool browser = name == "browser";
-    if (!(browser ? cfg_.browser : cfg_.computer_use)) continue;
+  const std::pair<std::string, bool> helpers[] = {{"browser", cfg_.browser}, {"computer", cfg_.computer_use}};
+  const auto warn = [&](const std::string& message) { fe_->notice(Frontend::Level::Warn, message); };
+  const auto fail = [&](const std::string& message) {
+    fe_->notice(Frontend::Level::Error, message);
+    automation_.clear();
+    return false;
+  };
+  for (const auto& [name, wanted] : helpers) {
+    if (!wanted) continue;
     const Value* saved = definition_of(defs, name);
     if (resumed_ && !saved) {
-      fe_->notice(Frontend::Level::Warn, name + " was absent from the saved tools. Start a new conversation to enable it.");
+      warn(name + " was absent from the saved tools. Start a new conversation to enable it.");
       continue;
     }
-    const auto fail = [&](const std::string& message) {
-      fe_->notice(Frontend::Level::Error, message);
-      automation_.clear();
-      return false;
-    };
+    const bool browser = name == "browser";
     std::string error, playwright;
     if (browser) {
       const auto downloading = [&] {
@@ -98,17 +114,17 @@ bool Agent::prepare_automation(Array& defs) {
         return fail("Cannot get Playwright for browser control: " + visible(error) +
                     ". For a serane built from source, run npm ci --prefix automation --ignore-scripts and configure again.");
     }
-    auto client = std::make_unique<McpClient>(helper_config(name, playwright));
-    if (!client->connect(cfg_.cwd, error, cancel_) || client->tools().size() != 1 || client->tools()[0].name != name)
+    std::unique_ptr<McpClient> client = start_helper(name, playwright, cfg_.cwd, cancel_, error);
+    if (!client)
       return fail("Cannot start " + name + " helper: " + visible(error) +
                   (browser ? ". Check that Node.js 20 or newer is installed." : ". Requires macOS 14+ and the installed helper."));
     const McpTool& tool = client->tools().front();
-    if (saved && !agent_detail::same((*saved)["input_schema"], tool.input_schema)) {
-      fe_->notice(Frontend::Level::Warn, name + " schema changed. Start a new conversation to enable it.");
+    if (!saved) {
+      defs.emplace_back(Object{{"name", name}, {"description", tool.description}, {"input_schema", tool.input_schema}});
+    } else if (!agent_detail::same((*saved)["input_schema"], tool.input_schema)) {
+      warn(name + " schema changed. Start a new conversation to enable it.");
       continue;
     }
-    if (!saved)
-      defs.emplace_back(Object{{"name", name}, {"description", tool.description}, {"input_schema", tool.input_schema}});
     automation_[name] = std::move(client);
   }
   return true;

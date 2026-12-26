@@ -22,7 +22,11 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <optional>
 #include <random>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "agent.hpp"
@@ -69,62 +73,91 @@ std::string random_bytes(size_t n) {
   return out;
 }
 
+// A random (version 4) UUID.
 std::string new_host_id() {
-  std::string b = random_bytes(16);
-  b[6] = static_cast<char>((b[6] & 0x0F) | 0x40);  // UUID version 4
-  b[8] = static_cast<char>((b[8] & 0x3F) | 0x80);
-  std::string id = hex_encode(b);
-  for (int at : {20, 16, 12, 8}) id.insert(at, 1, '-');
-  return "urn:uuid:" + id;
+  std::string bytes = random_bytes(16);
+  const auto stamp = [&](size_t at, int keep, int set) { bytes[at] = static_cast<char>((bytes[at] & keep) | set); };
+  stamp(6, 0x0F, 0x40);  // the version
+  stamp(8, 0x3F, 0x80);  // the variant
+  const std::string hex = hex_encode(bytes);
+  std::string id = "urn:uuid:";
+  size_t from = 0;
+  for (const size_t digits : {8, 4, 4, 4, 12}) {
+    if (from) id += '-';
+    id += hex.substr(from, digits);
+    from += digits;
+  }
+  return id;
 }
 
 // --- Query strings
 
 using Params = std::vector<std::pair<std::string, std::string>>;
 
+// The value of a hex digit, or -1.
+int hex_digit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
 std::string url_encode(const std::string& s) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
   std::string out;
-  for (unsigned char c : s) {
-    if (std::isalnum(c) || std::strchr("-_.~", c)) {
-      out.push_back(static_cast<char>(c));
-      continue;
-    }
-    char escaped[4];
-    std::snprintf(escaped, sizeof escaped, "%%%02X", c);
-    out += escaped;
+  for (const unsigned char c : s) {
+    if (std::isalnum(c) || std::string_view("-_.~").find(static_cast<char>(c)) != std::string_view::npos)
+      out += static_cast<char>(c);
+    else
+      out += {'%', kHex[c >> 4], kHex[c & 15]};
   }
   return out;
 }
 
 std::string url_decode(std::string_view s) {
-  const auto hex = [&](size_t at) { return std::isxdigit(static_cast<unsigned char>(s[at])) != 0; };
   std::string out;
-  for (size_t i = 0; i < s.size(); ++i) {
-    if (s[i] == '%' && i + 2 < s.size() && hex(i + 1) && hex(i + 2)) {
-      out.push_back(static_cast<char>(std::strtol(std::string(s.substr(i + 1, 2)).c_str(), nullptr, 16)));
-      i += 2;
-    } else {
-      out.push_back(s[i] == '+' ? ' ' : s[i]);
+  while (!s.empty()) {
+    size_t used = 1;
+    char c = s.front() == '+' ? ' ' : s.front();
+    if (c == '%' && s.size() >= 3) {
+      const int high = hex_digit(s[1]), low = hex_digit(s[2]);
+      if (high >= 0 && low >= 0) {
+        c = static_cast<char>(high << 4 | low);
+        used = 3;
+      }
     }
+    out += c;
+    s.remove_prefix(used);
   }
   return out;
 }
 
 std::string encode(const Params& params) {
   std::string out;
-  for (const auto& [k, v] : params) out += (out.empty() ? "" : "&") + k + "=" + url_encode(v);
+  const char* separator = "";
+  for (const auto& [name, value] : params) {
+    out += separator + name + "=" + url_encode(value);
+    separator = "&";
+  }
   return out;
+}
+
+// What is before the first `mark` in `rest`, which is left with what follows it.
+std::string_view cut(std::string_view& rest, char mark) {
+  const size_t at = rest.find(mark);
+  const std::string_view head = rest.substr(0, at);
+  rest.remove_prefix(at == std::string_view::npos ? rest.size() : at + 1);
+  return head;
 }
 
 // The pairs of a query string, as an object. A part without "=" is left out.
 Value decode_query(std::string_view query) {
   Value out(Object{});
   while (!query.empty()) {
-    const size_t amp = std::min(query.find('&'), query.size());
-    const std::string_view pair = query.substr(0, amp);
-    if (const size_t eq = pair.find('='); eq != std::string_view::npos)
-      out.set(url_decode(pair.substr(0, eq)), url_decode(pair.substr(eq + 1)));
-    query.remove_prefix(std::min(amp + 1, query.size()));
+    std::string_view value = cut(query, '&');
+    if (value.find('=') == std::string_view::npos) continue;
+    const std::string_view name = cut(value, '=');
+    out.set(url_decode(name), url_decode(value));
   }
   return out;
 }
@@ -132,44 +165,58 @@ Value decode_query(std::string_view query) {
 // --- The stored session
 
 bool has_scope(const std::string& scopes, const std::string& scope) {
-  return (" " + scopes + " ").find(" " + scope + " ") != std::string::npos;
+  std::string_view rest = scopes;
+  while (!rest.empty())
+    if (cut(rest, ' ') == scope) return true;
+  return false;
 }
 
+// A file descriptor, closed with its owner.
+class Fd {
+ public:
+  explicit Fd(int fd = -1) : fd_(fd) {}
+  ~Fd() { reset(); }
+  Fd(const Fd&) = delete;
+  Fd& operator=(const Fd&) = delete;
+
+  void reset(int fd = -1) {
+    if (fd_ >= 0) close(fd_);
+    fd_ = fd;
+  }
+  int get() const { return fd_; }
+  explicit operator bool() const { return fd_ >= 0; }
+
+ private:
+  int fd_;
+};
+
 // Refresh tokens can be used once, so only one serane may use one at a time. Waits for the lock unless
-// cancelled; -1 if it can't be had.
-int lock_file(const std::string& path) {
-  const int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-  if (fd < 0) return -1;
+// cancelled.
+bool wait_for_lock(int fd) {
   while (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-    if ((errno != EINTR && errno != EWOULDBLOCK) || g_cancel.load()) {
-      close(fd);
-      return -1;
-    }
+    if ((errno != EINTR && errno != EWOULDBLOCK) || g_cancel.load()) return false;
     usleep(20000);
   }
-  return fd;
+  return true;
 }
 
 // {"host_id", "client_id", "need_consent", "session": {...}}. The host and client ids
 // outlive the session, so signing in again doesn't register serane again.
 class Store {
  public:
-  Store() : dir_(expand_home("~/.serane")) {
+  Store() : data(Object{}), dir_(expand_home("~/.serane")) {
     if (dir_[0] != '/') return;
     mkdir(dir_.c_str(), 0700);
-    lock_ = lock_file(dir_ + "/chatgpt.lock");
-    std::string text;
-    if (locked() && current_text(path(), text) && json::try_parse(text, data) && data.is_object()) return;
-    data = Value(Object{});
+    lock_.reset(open((dir_ + "/chatgpt.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600));
+    if (lock_ && !wait_for_lock(lock_.get())) lock_.reset();
+    if (locked()) read();
   }
-  ~Store() {
-    if (locked()) close(lock_);
-  }
-  Store(const Store&) = delete;
-  Store& operator=(const Store&) = delete;
 
-  bool locked() const { return lock_ >= 0; }
+  bool locked() const { return static_cast<bool>(lock_); }
   std::string path() const { return dir_ + "/chatgpt.json"; }
+  const std::string& client_id() const { return data["client_id"].as_str(); }
+  const Value& session() const { return data["session"]; }
+  const std::string& refresh_token() const { return session()["refresh_token"].as_str(); }
 
   bool save(std::string& error) {
     if (!locked()) {
@@ -179,51 +226,73 @@ class Store {
     return make_private(error) && write_all(path(), data.dump() + "\n", error);
   }
 
+  bool forget_session(std::string& error) {
+    data.set("session", Value());
+    return save(error);
+  }
+
   Value data;
 
  private:
+  // A file that isn't there, or doesn't hold an object, counts as empty.
+  void read() {
+    std::string text;
+    Value stored;
+    if (current_text(path(), text) && json::try_parse(text, stored) && stored.is_object()) data = std::move(stored);
+  }
+
   // Private from the start: write_all() keeps the permissions of a file that exists.
   bool make_private(std::string& error) const {
-    const int fd = open(path().c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-    const bool ok = fd >= 0 && fchmod(fd, 0600) == 0;
-    if (!ok) error = "cannot write " + path() + ": " + std::strerror(errno);
-    if (fd >= 0) close(fd);
-    return ok;
+    const Fd file(open(path().c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
+    if (file && fchmod(file.get(), 0600) == 0) return true;
+    error = "cannot write " + path() + ": " + std::strerror(errno);
+    return false;
   }
 
   std::string dir_;
-  int lock_ = -1;
+  Fd lock_;
 };
 
 // --- Talking to the sign-in server
 
-// Posts to one of the sign-in endpoints. False if the request failed or was refused; `code` is then the OAuth
-// error, or "" if the server couldn't be reached or had a problem of its own.
-bool post(const std::string& path, const Params& params, Value& reply, std::string& code, std::string& error) {
+// What came of a request to a sign-in endpoint. `error` is "" if it was accepted. `code` is the OAuth error of a
+// refusal, or "" if the server couldn't be reached or had a problem of its own.
+struct Reply {
+  Value body;
+  std::string code, error;
+
+  bool ok() const { return error.empty(); }
+};
+
+std::string oauth_code(const std::string& error_body) {
+  Value v;
+  if (!json::try_parse(error_body, v)) return "";
+  return v["error"].is_string() ? v["error"].as_str() : v["error"]["code"].as_str();
+}
+
+Reply post(const std::string& path, const Params& params) {
   HttpClient http;
   std::string body;
   const std::string form = encode(params);
   const HttpResult r = http.fetch(issuer() + path, {}, &form, body, g_cancel, kHttpMs);
-  code.clear();
+  Reply reply;
   if (r.aborted) {
-    error = "interrupted";
+    reply.error = "interrupted";
   } else if (!r.error.empty()) {
-    error = "network error: " + r.error;
-  } else if (r.status == 200) {
-    if (body.empty() || json::try_parse(body, reply)) return true;
-    error = "the sign-in server's reply isn't valid JSON";
-  } else {
-    Value v;
-    if (r.status < 500 && json::try_parse(r.error_body, v))
-      code = v["error"].is_string() ? v["error"].as_str() : v["error"]["code"].as_str();
-    error = "HTTP " + std::to_string(r.status) + " " + api_error_text(r.error_body);
+    reply.error = "network error: " + r.error;
+  } else if (r.status != 200) {
+    if (r.status < 500) reply.code = oauth_code(r.error_body);
+    reply.error = "HTTP " + std::to_string(r.status) + " " + api_error_text(r.error_body);
+  } else if (!body.empty() && !json::try_parse(body, reply.body)) {
+    reply.error = "the sign-in server's reply isn't valid JSON";
   }
-  return false;
+  return reply;
 }
 
 // Leaves the session untouched unless the reply is complete.
 bool take_tokens(const Value& reply, Value& session, std::string& error) {
-  if (reply["access_token"].as_str().empty() || reply["refresh_token"].as_str().empty()) {
+  for (const char* required : {"access_token", "refresh_token"}) {
+    if (!reply[required].as_str().empty()) continue;
     error = "the sign-in server didn't send the tokens";
     return false;
   }
@@ -233,17 +302,16 @@ bool take_tokens(const Value& reply, Value& session, std::string& error) {
   return true;
 }
 
-bool revoke(const std::string& refresh_token, const std::string& client_id, std::string& error) {
-  Value reply;
-  std::string code;
-  for (int attempt = 0; attempt < 3; ++attempt) {
-    if (attempt) sleep(1u << (attempt - 1));
-    if (post("/api/accounts/oauth/revoke",
-             {{"token", refresh_token}, {"token_type_hint", "refresh_token"}, {"client_id", client_id}}, reply, code, error))
-      return true;
-    if (!code.empty() || g_cancel.load()) break;
+// "" once the token is revoked, else why it may not be. Tries three times unless the server refuses it.
+std::string revoke(const std::string& refresh_token, const std::string& client_id) {
+  const Params params{{"token", refresh_token}, {"token_type_hint", "refresh_token"}, {"client_id", client_id}};
+  Reply reply = post("/api/accounts/oauth/revoke", params);
+  for (const unsigned wait : {1u, 2u}) {
+    if (reply.ok() || !reply.code.empty() || g_cancel.load()) break;
+    sleep(wait);
+    reply = post("/api/accounts/oauth/revoke", params);
   }
-  return false;
+  return reply.error;
 }
 
 // --- The browser's way back
@@ -251,13 +319,15 @@ bool revoke(const std::string& refresh_token, const std::string& client_id, std:
 // Reads the first line of a request, without waiting long: browsers open connections they don't use.
 std::string request_line(int fd) {
   using std::chrono::steady_clock;
-  std::string in;
-  const auto end = steady_clock::now() + std::chrono::seconds(2);
-  while (in.find('\n') == std::string::npos && in.size() < 32768) {
-    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - steady_clock::now()).count();
+  const auto deadline = steady_clock::now() + std::chrono::seconds(2);
+  const auto readable = [&] {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - steady_clock::now()).count();
     pollfd p{fd, POLLIN, 0};
-    if (left <= 0 || poll(&p, 1, static_cast<int>(left)) <= 0) break;
-    char buf[4096];
+    return left > 0 && poll(&p, 1, static_cast<int>(left)) > 0;
+  };
+  std::string in;
+  char buf[4096];
+  while (in.find('\n') == std::string::npos && in.size() < 32768 && readable()) {
     const ssize_t n = recv(fd, buf, sizeof buf, 0);
     if (n <= 0) break;
     in.append(buf, static_cast<size_t>(n));
@@ -265,17 +335,20 @@ std::string request_line(int fd) {
   return in.substr(0, in.find_first_of("\r\n"));
 }
 
+void send_all(int fd, std::string_view rest) {
+  while (!rest.empty()) {
+    const ssize_t n = send(fd, rest.data(), rest.size(), 0);
+    if (n <= 0) return;
+    rest.remove_prefix(static_cast<size_t>(n));
+  }
+}
+
 void respond(int fd, const char* status, const std::string& text) {
   const std::string body = "<!doctype html><meta charset=utf-8><title>serane</title><p>" + text;
-  const std::string out = std::string("HTTP/1.1 ") + status +
-                          "\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: "
-                          "no-referrer\r\nConnection: close\r\nContent-Length: " +
-                          std::to_string(body.size()) + "\r\n\r\n" + body;
-  for (size_t done = 0; done < out.size();) {
-    const ssize_t n = send(fd, out.data() + done, out.size() - done, 0);
-    if (n <= 0) break;
-    done += static_cast<size_t>(n);
-  }
+  send_all(fd, std::string("HTTP/1.1 ") + status +
+                   "\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: "
+                   "no-referrer\r\nConnection: close\r\nContent-Length: " +
+                   std::to_string(body.size()) + "\r\n\r\n" + body);
 }
 
 // The query of a request for the callback page, or nothing.
@@ -289,20 +362,17 @@ Value callback_params(const std::string& line) {
 class CallbackServer {
  public:
   CallbackServer() : fd_(socket(AF_INET, SOCK_STREAM, 0)) {
-    if (fd_ >= 0 && !listen_on_loopback()) shut();
+    if (fd_ && !listen_on_loopback()) fd_.reset();
   }
-  ~CallbackServer() { shut(); }
-  CallbackServer(const CallbackServer&) = delete;
-  CallbackServer& operator=(const CallbackServer&) = delete;
 
-  bool listening() const { return fd_ >= 0; }
+  bool listening() const { return static_cast<bool>(fd_); }
   std::string redirect_uri() const { return "http://127.0.0.1:" + std::to_string(port_) + kCallback; }
 
   // Waits for the browser to come back with our `state`. Anything else that connects is ignored.
   bool wait(const std::string& state, Value& params, std::string& error) const {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(kLoginWaitMs);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kLoginWaitMs);
     while (!g_cancel.load()) {
-      if (std::chrono::steady_clock::now() >= end) {
+      if (std::chrono::steady_clock::now() >= deadline) {
         error = "timed out waiting for the browser";
         return false;
       }
@@ -314,13 +384,13 @@ class CallbackServer {
 
  private:
   bool listen_on_loopback() {
-    fcntl(fd_, F_SETFD, FD_CLOEXEC);
+    fcntl(fd_.get(), F_SETFD, FD_CLOEXEC);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     socklen_t len = sizeof addr;
-    if (bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || listen(fd_, 16) != 0 ||
-        getsockname(fd_, reinterpret_cast<sockaddr*>(&addr), &len) != 0)
+    auto* generic = reinterpret_cast<sockaddr*>(&addr);
+    if (bind(fd_.get(), generic, len) != 0 || listen(fd_.get(), 16) != 0 || getsockname(fd_.get(), generic, &len) != 0)
       return false;
     port_ = ntohs(addr.sin_port);
     return true;
@@ -328,25 +398,22 @@ class CallbackServer {
 
   // Answers a connection if one arrives shortly. True if it was the browser coming back.
   bool serve_one(const std::string& state, Value& params) const {
-    pollfd p{fd_, POLLIN, 0};
+    pollfd p{fd_.get(), POLLIN, 0};
     if (poll(&p, 1, 100) <= 0) return false;
-    const int fd = accept(fd_, nullptr, nullptr);
-    if (fd < 0) return false;
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-    Value got = callback_params(request_line(fd));
-    const bool ours = got["state"].as_str() == state;
-    respond(fd, ours ? "200 OK" : "404 Not Found", ours ? "You can close this tab and go back to serane." : "Not found.");
-    close(fd);
-    if (ours) params = std::move(got);
-    return ours;
+    const Fd client(accept(fd_.get(), nullptr, nullptr));
+    if (!client) return false;
+    fcntl(client.get(), F_SETFD, FD_CLOEXEC);
+    Value got = callback_params(request_line(client.get()));
+    if (got["state"].as_str() != state) {
+      respond(client.get(), "404 Not Found", "Not found.");
+      return false;
+    }
+    respond(client.get(), "200 OK", "You can close this tab and go back to serane.");
+    params = std::move(got);
+    return true;
   }
 
-  void shut() {
-    if (fd_ >= 0) close(fd_);
-    fd_ = -1;
-  }
-
-  int fd_;
+  Fd fd_;
   int port_ = 0;
 };
 
@@ -545,29 +612,32 @@ bool session_is_over(const std::string& code) {
   return std::ranges::find(kDead, code) != std::end(kDead);
 }
 
-// Replaces the tokens in `store`, which has `left` seconds on its access token. True if `token` can be used.
-bool refresh(Store& store, int64_t left, bool rejected, std::string& token, std::string& error) {
-  Value session = store.data["session"];
-  Value reply;
-  std::string code;
-  if (!post("/api/accounts/oauth/token",
-            {{"grant_type", "refresh_token"}, {"client_id", store.data["client_id"].as_str()},
-             {"refresh_token", session["refresh_token"].as_str()}, {"resource", kResource}},
-            reply, code, error)) {
-    if (session_is_over(code)) {
-      store.data.set("session", Value());
-      std::string ignored;
-      store.save(ignored);
-      error = "your ChatGPT sign-in has ended; run `serane login` to sign in again";
-      return false;
-    }
-    if (left > 0 && !rejected) {  // it still works for now
-      error.clear();
-      return true;
-    }
-    error = "couldn't refresh the ChatGPT sign-in: " + error;
+Reply request_refresh(const Store& store) {
+  return post("/api/accounts/oauth/token", {{"grant_type", "refresh_token"},
+                                            {"client_id", store.client_id()},
+                                            {"refresh_token", store.refresh_token()},
+                                            {"resource", kResource}});
+}
+
+// After a refresh that was refused or didn't get through. True if the access token can be used all the same.
+bool after_failed_refresh(Store& store, const Reply& reply, bool still_works, std::string& error) {
+  if (session_is_over(reply.code)) {
+    std::string ignored;
+    store.forget_session(ignored);
+    error = "your ChatGPT sign-in has ended; run `serane login` to sign in again";
     return false;
   }
+  if (still_works) {
+    error.clear();
+    return true;
+  }
+  error = "couldn't refresh the ChatGPT sign-in: " + reply.error;
+  return false;
+}
+
+// Replaces the tokens in `store` with the ones in `reply`. True if the new access token can be used.
+bool keep_new_tokens(Store& store, const Value& reply, std::string& token, std::string& error) {
+  Value session = store.session();
   if (!take_tokens(reply, session, error)) return false;
   store.data.set("session", session);
   // The old refresh token no longer works, so the new one must not be lost.
@@ -583,49 +653,6 @@ bool refresh(Store& store, int64_t left, bool rejected, std::string& token, std:
 
 // --- Signing in
 
-// What outlasts a session: the ids, and whether to ask for consent again.
-struct Registration {
-  std::string host_id, client_id;
-  bool consent = false, first = false;
-};
-
-// Makes a host id the first time.
-bool load_registration(Registration& out, std::string& why) {
-  Store store;
-  if (store.data["host_id"].as_str().empty()) {
-    store.data.set("host_id", new_host_id());
-    if (!store.save(why)) return false;
-  }
-  out.host_id = store.data["host_id"].as_str();
-  out.client_id = store.data["client_id"].as_str();
-  out.consent = store.data["need_consent"].as_bool();
-  out.first = out.client_id.empty();
-  return true;
-}
-
-// The secrets of one sign-in.
-struct Attempt {
-  std::string redirect;
-  std::string state = base64url(random_bytes(32)), nonce = base64url(random_bytes(32)),
-              verifier = base64url(random_bytes(48));
-};
-
-std::string authorize_url(const Registration& reg, const Attempt& attempt) {
-  Params params = {{"client_id", reg.first ? kNewClient : reg.client_id}};
-  if (reg.first) params.emplace_back("agent_name_hint", "serane");
-  params.insert(params.end(), {{"ext_agent_host_id", reg.host_id},
-                               {"response_type", "code"},
-                               {"redirect_uri", attempt.redirect},
-                               {"scope", kScopes},
-                               {"resource", kResource},
-                               {"state", attempt.state},
-                               {"nonce", attempt.nonce},
-                               {"code_challenge_method", "S256"},
-                               {"code_challenge", base64url(sha256(attempt.verifier))}});
-  if (reg.consent) params.emplace_back("prompt", "consent");
-  return issuer() + "/api/accounts/authorize?" + encode(params);
-}
-
 void open_browser(const std::string& url) {
 #ifdef __APPLE__
   const char* opener = "/usr/bin/open";
@@ -633,32 +660,6 @@ void open_browser(const std::string& url) {
   const char* opener = "xdg-open";
 #endif
   if (test_server().empty()) run_process({opener, url}, "/", 10000, &g_cancel);
-}
-
-// Why what the browser brought back can't be used, or "". Takes the client id of a new registration.
-std::string check_callback(const Value& back, Registration& reg) {
-  if (const std::string& e = back["error"].as_str(); !e.empty())
-    return e == "access_denied" ? "it was declined in the browser" : e + " " + back["error_description"].as_str();
-  const std::string& issued = back["client_id"].as_str();
-  if (reg.first) reg.client_id = issued;
-  if (reg.client_id.empty() || reg.client_id == kNewClient) return "the registration wasn't completed";
-  if (!issued.empty() && issued != reg.client_id) return "the reply is for a different registration";
-  if (back["code"].as_str().empty()) return "the browser came back without a code";
-  return "";
-}
-
-bool exchange_code(const std::string& code, const Registration& reg, const Attempt& attempt, Value& session,
-                   std::string& error) {
-  Value reply;
-  std::string refusal;
-  if (!post("/api/accounts/oauth/token",
-            {{"grant_type", "authorization_code"}, {"client_id", reg.client_id}, {"code", code},
-             {"code_verifier", attempt.verifier}, {"redirect_uri", attempt.redirect}, {"resource", kResource}},
-            reply, refusal, error)) {
-    if (refusal == "invalid_client") error += " (to register serane again, delete ~/.serane/chatgpt.json)";
-    return false;
-  }
-  return take_tokens(reply, session, error);
 }
 
 bool verify_id_token(const Value& session, const std::string& client_id, const std::string& nonce, Value& claims,
@@ -674,25 +675,128 @@ bool verify_id_token(const Value& session, const std::string& client_id, const s
   return check_id_token(session["id_token"].as_str(), jwks, issuer(), client_id, nonce, now_s(), claims, error);
 }
 
-// Without permission to use the plan there is no session to keep, but the registration is remembered.
-bool keep_session(const Registration& reg, Value session, const Value& claims, bool allowed, std::string& error) {
-  // An earlier session isn't revoked: that could end this one too, since they share a registration.
-  Store store;
-  session.set("issuer", claims["iss"]);
-  session.set("subject", claims["sub"]);
-  session.set("email", claims["email"]);
-  store.data.set("host_id", reg.host_id);
-  store.data.set("client_id", reg.client_id);
-  store.data.set("need_consent", !allowed);
-  store.data.set("session", allowed ? session : Value());
-  return store.save(error);
-}
+// Why a step of signing in failed, if it did.
+using Failure = std::optional<std::string>;
 
-std::string welcome(const std::string& email, bool first) {
-  std::string out = "Signed in to ChatGPT" + (email.empty() ? "" : " as " + visible(email)) + ".\n";
-  if (first) out += "You're using your ChatGPT plan: requests count towards its limits, not an OpenAI API bill.\n";
-  return out + "Manage usage: " + kUsage + "\n";
-}
+// One sign-in, step by step.
+class SignIn {
+ public:
+  // Reads what outlasts a session, and makes a host id the first time. The lock isn't held after this, while the
+  // user is in the browser.
+  bool load(std::string& why) {
+    Store store;
+    if (store.data["host_id"].as_str().empty()) {
+      store.data.set("host_id", new_host_id());
+      if (!store.save(why)) return false;
+    }
+    host_id_ = store.data["host_id"].as_str();
+    client_id_ = store.client_id();
+    consent_ = store.data["need_consent"].as_bool();
+    first_ = client_id_.empty();
+    return true;
+  }
+
+  // Sends the user to the browser, and waits for what it brings back.
+  Failure ask_browser(const std::function<void(const std::string&)>& show_url, Value& back) {
+    const CallbackServer server;
+    if (!server.listening()) return std::string("couldn't listen for the browser: ") + std::strerror(errno);
+    redirect_ = server.redirect_uri();
+    const std::string url = authorize_url();
+    show_url(url);
+    open_browser(url);
+    std::string error;
+    if (!server.wait(state_, back, error)) return error;
+    return std::nullopt;
+  }
+
+  // Checks what the browser brought back, and takes the client id of a new registration.
+  Failure accept_callback(const Value& back) {
+    if (const std::string& e = back["error"].as_str(); !e.empty())
+      return e == "access_denied" ? "it was declined in the browser" : e + " " + back["error_description"].as_str();
+    const std::string& issued = back["client_id"].as_str();
+    if (first_) client_id_ = issued;
+    if (client_id_.empty() || client_id_ == kNewClient) return "the registration wasn't completed";
+    if (!issued.empty() && issued != client_id_) return "the reply is for a different registration";
+    if (back["code"].as_str().empty()) return "the browser came back without a code";
+    return std::nullopt;
+  }
+
+  Failure exchange(const std::string& code) {
+    const Reply reply = post("/api/accounts/oauth/token", {{"grant_type", "authorization_code"},
+                                                           {"client_id", client_id_},
+                                                           {"code", code},
+                                                           {"code_verifier", verifier_},
+                                                           {"redirect_uri", redirect_},
+                                                           {"resource", kResource}});
+    if (reply.code == "invalid_client")
+      return reply.error + " (to register serane again, delete ~/.serane/chatgpt.json)";
+    if (!reply.ok()) return reply.error;
+    std::string error;
+    if (!take_tokens(reply.body, session_, error)) return error;
+    return std::nullopt;
+  }
+
+  // Checks the ID token and stores the session. The tokens are already issued, so a failure has to revoke() them.
+  Failure finish() {
+    std::string error;
+    if (!verify_id_token(session_, client_id_, nonce_, claims_, error)) return error;
+    const bool allowed = has_scope(session_["scope"].as_str(), kPlanScope);
+    if (!keep(allowed, error)) return error;
+    if (!allowed)
+      return "you signed in, but didn't let serane use your ChatGPT plan. Run `serane login` to allow it, or use an API key";
+    return std::nullopt;
+  }
+
+  void revoke_tokens() const { revoke(session_["refresh_token"].as_str(), client_id_); }
+
+  std::string welcome() const {
+    const std::string& email = claims_["email"].as_str();
+    std::string out = "Signed in to ChatGPT" + (email.empty() ? "" : " as " + visible(email)) + ".\n";
+    if (first_) out += "You're using your ChatGPT plan: requests count towards its limits, not an OpenAI API bill.\n";
+    return out + "Manage usage: " + kUsage + "\n";
+  }
+
+ private:
+  std::string authorize_url() const {
+    Params params = {{"client_id", first_ ? kNewClient : client_id_}};
+    if (first_) params.emplace_back("agent_name_hint", "serane");
+    params.insert(params.end(), {{"ext_agent_host_id", host_id_},
+                                 {"response_type", "code"},
+                                 {"redirect_uri", redirect_},
+                                 {"scope", kScopes},
+                                 {"resource", kResource},
+                                 {"state", state_},
+                                 {"nonce", nonce_},
+                                 {"code_challenge_method", "S256"},
+                                 {"code_challenge", base64url(sha256(verifier_))}});
+    if (consent_) params.emplace_back("prompt", "consent");
+    return issuer() + "/api/accounts/authorize?" + encode(params);
+  }
+
+  // Without permission to use the plan there is no session to keep, but the registration is remembered.
+  // An earlier session isn't revoked: that could end this one too, since they share a registration.
+  bool keep(bool allowed, std::string& error) {
+    Store store;
+    session_.set("issuer", claims_["iss"]);
+    session_.set("subject", claims_["sub"]);
+    session_.set("email", claims_["email"]);
+    store.data.set("host_id", host_id_);
+    store.data.set("client_id", client_id_);
+    store.data.set("need_consent", !allowed);
+    store.data.set("session", allowed ? session_ : Value());
+    return store.save(error);
+  }
+
+  // What outlasts a session: the ids, and whether to ask for consent again.
+  std::string host_id_, client_id_;
+  bool consent_ = false, first_ = false;
+  // The secrets of this sign-in.
+  std::string redirect_;
+  const std::string state_ = base64url(random_bytes(32)), nonce_ = base64url(random_bytes(32)),
+                    verifier_ = base64url(random_bytes(48));
+  // What it got.
+  Value session_{Object{}}, claims_;
+};
 
 }  // namespace
 
@@ -704,54 +808,36 @@ bool chatgpt_token(std::string& token, std::string& error, const std::string& re
     error = g_cancel.load() ? "interrupted" : "couldn't lock " + store.path();
     return false;
   }
-  const Value& session = store.data["session"];
-  if (session["refresh_token"].as_str().empty()) {
+  if (store.refresh_token().empty()) {
     error = "not signed in to ChatGPT; run `serane login`";
     return false;
   }
-  token = session["access_token"].as_str();
-  const int64_t left = static_cast<int64_t>(session["expires_at"].as_num()) - now_s();
+  token = store.session()["access_token"].as_str();
+  const int64_t left = static_cast<int64_t>(store.session()["expires_at"].as_num()) - now_s();
   // Another serane may have replaced the rejected token already.
   if (left > kRefreshEarly && (rejected.empty() || token != rejected)) return true;
-  return refresh(store, left, !rejected.empty(), token, error);
+  const Reply reply = request_refresh(store);
+  if (!reply.ok()) return after_failed_refresh(store, reply, left > 0 && rejected.empty(), error);
+  return keep_new_tokens(store, reply.body, token, error);
 }
 
 bool chatgpt_sign_in(const std::function<void(const std::string&)>& show_url, std::string& done, std::string& why) {
-  Registration reg;
-  if (!load_registration(reg, why)) return false;  // the lock isn't held while the user is in the browser
+  SignIn flow;
+  if (!flow.load(why)) return false;
 
-  const auto fail = [&](const std::string& reason) {
-    why = "couldn't sign in: " + reason;
-    return false;
-  };
-  Attempt attempt;
   Value back;
-  std::string error;
-  {
-    const CallbackServer server;
-    if (!server.listening()) return fail(std::string("couldn't listen for the browser: ") + std::strerror(errno));
-    attempt.redirect = server.redirect_uri();
-    const std::string url = authorize_url(reg, attempt);
-    show_url(url);
-    open_browser(url);
-    if (!server.wait(attempt.state, back, error)) return fail(error);
+  Failure failure = flow.ask_browser(show_url, back);
+  if (!failure) failure = flow.accept_callback(back);
+  if (!failure) failure = flow.exchange(back["code"].as_str());
+  if (!failure) {
+    failure = flow.finish();
+    if (failure) flow.revoke_tokens();
   }
-  if (const std::string reason = check_callback(back, reg); !reason.empty()) return fail(reason);
-
-  Value session(Object{}), claims;
-  if (!exchange_code(back["code"].as_str(), reg, attempt, session, error)) return fail(error);
-  // Fails the sign-in after the tokens were issued, so they are revoked first.
-  const auto abandon = [&](const std::string& reason) {
-    std::string ignored;
-    revoke(session["refresh_token"].as_str(), reg.client_id, ignored);
-    return fail(reason);
-  };
-  if (!verify_id_token(session, reg.client_id, attempt.nonce, claims, error)) return abandon(error);
-  const bool allowed = has_scope(session["scope"].as_str(), kPlanScope);
-  if (!keep_session(reg, session, claims, allowed, error)) return abandon(error);
-  if (!allowed)
-    return abandon("you signed in, but didn't let serane use your ChatGPT plan. Run `serane login` to allow it, or use an API key");
-  done = welcome(claims["email"].as_str(), reg.first);
+  if (failure) {
+    why = "couldn't sign in: " + *failure;
+    return false;
+  }
+  done = flow.welcome();
   return true;
 }
 
@@ -763,32 +849,33 @@ int chatgpt_login() {
         std::fflush(stdout);
       },
       done, why);
-  if (ok) std::printf("%sTo use it: serane -s chatgpt\n", done.c_str());
-  else std::fprintf(stderr, "serane: %s\n", visible(why).c_str());
-  return ok ? 0 : g_cancel.load() ? 130 : 1;
+  if (!ok) {
+    std::fprintf(stderr, "serane: %s\n", visible(why).c_str());
+    return g_cancel.load() ? 130 : 1;
+  }
+  std::printf("%sTo use it: serane -s chatgpt\n", done.c_str());
+  return 0;
 }
 
 bool chatgpt_sign_out(std::string& done, std::string& why) {
-  std::string error;
   Store store;
   if (!store.locked()) {
     why = "couldn't lock " + store.path();
     return false;
   }
-  const std::string token = store.data["session"]["refresh_token"].as_str();
-  if (token.empty()) {
+  if (store.refresh_token().empty()) {
     done = "Not signed in to ChatGPT.\n";
     return true;
   }
-  const bool revoked = revoke(token, store.data["client_id"].as_str(), error);
-  store.data.set("session", Value());
-  if (!store.save(why)) {
+  const std::string unconfirmed = revoke(store.refresh_token(), store.client_id());
+  if (!store.forget_session(why)) {
     why = "couldn't delete the sign-in: " + why;
     return false;
   }
   done = "Signed out of ChatGPT.\n";
-  if (!revoked) done += "OpenAI didn't confirm it (" + visible(error) + "). To make sure, disconnect serane in ChatGPT's settings.\n";
-  return revoked;
+  if (!unconfirmed.empty())
+    done += "OpenAI didn't confirm it (" + visible(unconfirmed) + "). To make sure, disconnect serane in ChatGPT's settings.\n";
+  return unconfirmed.empty();
 }
 
 int chatgpt_logout() {
