@@ -29,6 +29,7 @@
 #include "ssh_scripts.hpp"
 #include "tools.hpp"
 #include "update.hpp"
+#include "util.hpp"
 
 namespace fs = std::filesystem;
 
@@ -91,8 +92,7 @@ int run_here(const std::vector<std::string>& argv, bool no_input = false) {
   if (pid == 0) {
     for (const int s : {SIGINT, SIGTERM, SIGHUP, SIGPIPE}) signal(s, SIG_DFL);
     if (no_input) {
-      const int null = open("/dev/null", O_RDONLY);
-      if (null >= 0) dup2(null, STDIN_FILENO);
+      if (const int null = open("/dev/null", O_RDONLY); null >= 0) dup2(null, STDIN_FILENO);
     }
     execv(args[0], args.data());
     _exit(255);
@@ -196,7 +196,7 @@ bool worked(const ProcResult& r) { return r.spawn_error.empty() && !r.interrupte
 
 // The serane to copy there: $SERANE_SSH_BINARY (for development), or this version's release.
 bool find_binary(const RemoteHost& host, std::string& path, std::string& error) {
-  if (const char* own = std::getenv("SERANE_SSH_BINARY"); own && *own) return path = expand_home(own), true;
+  if (const std::string own = env_value("SERANE_SSH_BINARY"); !own.empty()) return path = expand_home(own), true;
   if (host.os != "Linux" || host.arch.empty()) {
     error = "that server isn't supported: serane ssh works with Linux on x86_64 and arm64";
     return false;
@@ -226,7 +226,7 @@ std::string files_script(const SshOptions& opt, const Config& cfg, const RemoteH
   // Settings of the user's that hold for the model, wherever it works.
   for (const char* name : {"SERANE_CONTEXT_WINDOW", "SERANE_COMPACT_AT", "SERANE_CACHE_RETENTION", "SERANE_CACHE_WARMING",
                            "SERANE_FOLD_RESULTS", "NO_COLOR"})
-    if (const char* v = std::getenv(name); v && *v) run.env.emplace_back(name, v);
+    if (const std::string v = env_value(name); !v.empty()) run.env.emplace_back(name, v);
   run.args = {"-s", cfg.provider, "-m", cfg.model, "-e", cfg.effort, "--approvals", opt.approvals, "--no-save", "--no-mcp", "--no-plugins", "--no-team",
               // It would copy the folder first, which on a server can be anything, and be deleted with the rest.
               "--no-undo"};
@@ -405,10 +405,8 @@ int run_ssh(const std::vector<std::string>& args) {
   cfg.cwd = fs::current_path().string();
   if (!opt.effort.empty()) cfg.effort = opt.effort;
   if (!set_provider(cfg, opt.provider, opt.model, error)) return fail(error);
-  const char* model = std::getenv("SERANE_MODEL");
-  apply_defaults(cfg, !opt.model.empty() || (model && *model), !opt.effort.empty());
-  const char* web = std::getenv("SERANE_WEB");
-  cfg.web = opt.web && !(web && std::string(web) == "off");
+  apply_defaults(cfg, !opt.model.empty() || !env_value("SERANE_MODEL").empty(), !opt.effort.empty());
+  cfg.web = opt.web && env_value("SERANE_WEB") != "off";
   return run_session(opt, cfg);
 }
 

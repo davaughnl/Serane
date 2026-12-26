@@ -1,36 +1,23 @@
 #include "undo_internal.hpp"
 
-#include <dirent.h>
-#include <fcntl.h>
 #include <strings.h>
-#include <sys/file.h>
-#include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
-#include <algorithm>
-#include <cctype>
-#include <cerrno>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
 #include <future>
-#include <random>
-#include <thread>
 #include <tuple>
 
-#include "term_ui.hpp"
-#include "tools.hpp"
 #include "file_io.hpp"
-
 
 namespace ax {
 namespace fs = std::filesystem;
 using namespace undo_detail;
+
+Undo::Stamp Undo::Stamp::of(const struct stat& st) {
+  return {static_cast<uint32_t>(st.st_mode), static_cast<int64_t>(st.st_size), ns(st, false), ns(st, true),
+          static_cast<uint64_t>(st.st_ino)};
+}
 
 bool Undo::real_parents(const std::string& path, std::map<std::string, bool>& folders) const {
   for (size_t end = path.find('/'); end != std::string::npos; end = path.find('/', end + 1)) {
@@ -108,8 +95,7 @@ void Undo::add(Scan& s, const std::string& listed, bool ignored, std::vector<std
   // The same file under another name, such as one that differs only in case.
   if (st.st_nlink == 1 && !s.inodes.emplace(static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)).second) return;
   s.bytes += st.st_size;
-  s.files[path] = Stamp{static_cast<uint32_t>(st.st_mode), static_cast<int64_t>(st.st_size), ns(st, false), ns(st, true),
-                        static_cast<uint64_t>(st.st_ino)};
+  s.files[path] = Stamp::of(st);
 }
 
 bool Undo::scan_repo(Scan& s, const std::string& prefix, int depth, std::string& error, const std::atomic<bool>* cancel) {
@@ -231,8 +217,6 @@ bool Undo::scan(Scan& s, std::string& error, const std::atomic<bool>* cancel) {
   return true;
 }
 
-// --- Saving
-
 bool Undo::save(const Mark& mark, std::string& error, const std::atomic<bool>* cancel, std::set<std::string>* changed) {
   const auto held = lock(error, cancel);
   if (!held) return false;
@@ -248,9 +232,7 @@ bool Undo::save_locked(const Mark& mark, const std::string& kind, const std::str
                        const std::atomic<bool>* cancel, std::set<std::string>* changed) {
   auto index_stamp = [&] {
     struct stat st {};
-    if (stat((dir_ + "/index").c_str(), &st) != 0) return Stamp{};
-    return Stamp{static_cast<uint32_t>(st.st_mode), static_cast<int64_t>(st.st_size), ns(st, false), ns(st, true),
-                 static_cast<uint64_t>(st.st_ino)};
+    return stat((dir_ + "/index").c_str(), &st) != 0 ? Stamp{} : Stamp::of(st);
   };
   std::string out, tip, tip_tree;
   for (int attempt = 0;; ++attempt) {
@@ -327,8 +309,5 @@ bool Undo::save_locked(const Mark& mark, const std::string& kind, const std::str
   }
   return true;
 }
-
-// --- Reading what was saved
-
 
 }  // namespace ax

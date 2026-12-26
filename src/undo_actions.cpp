@@ -1,32 +1,9 @@
 #include "undo_internal.hpp"
 
-#include <dirent.h>
-#include <fcntl.h>
-#include <strings.h>
-#include <sys/file.h>
-#include <sys/resource.h>
-#include <sys/statvfs.h>
-#include <sys/time.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include <sys/stat.h>
 
-#include <algorithm>
-#include <cctype>
-#include <cerrno>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
-#include <future>
-#include <random>
-#include <thread>
-#include <tuple>
-
-#include "term_ui.hpp"
-#include "tools.hpp"
 #include "file_io.hpp"
-
+#include "term_ui.hpp"
 
 namespace ax {
 namespace fs = std::filesystem;
@@ -146,9 +123,7 @@ std::string Undo::unchanged(const std::string& path, struct stat& st, bool& exis
   if (S_ISDIR(st.st_mode)) return "there is a folder there";
   const auto it = last_.files.find(path);
   if (it == last_.files.end()) return "what is there now isn't saved";
-  const Stamp now{static_cast<uint32_t>(st.st_mode), static_cast<int64_t>(st.st_size), ns(st, false), ns(st, true),
-                  static_cast<uint64_t>(st.st_ino)};
-  return now == it->second ? "" : "it has just changed";
+  return Stamp::of(st) == it->second ? "" : "it has just changed";
 }
 
 std::string Undo::remove_file(const std::string& path) {

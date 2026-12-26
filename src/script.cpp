@@ -287,7 +287,8 @@ void install(JSContext* ctx, ScriptHost& host) {
   JS_FreeValue(ctx, global);
 }
 
-std::string describe_error(JSContext* ctx, JSValueConst e) {
+// Takes ownership of the thrown value.
+std::string describe_error(JSContext* ctx, JSValue e) {
   std::string text = str(ctx, e);
   if (JS_IsError(e)) {
     JSValue stack = JS_GetPropertyStr(ctx, e, "stack");
@@ -298,6 +299,7 @@ std::string describe_error(JSContext* ctx, JSValueConst e) {
     }
     JS_FreeValue(ctx, stack);
   }
+  JS_FreeValue(ctx, e);
   return text;
 }
 
@@ -308,9 +310,7 @@ bool run_jobs(JSRuntime* rt, std::string& error) {
     const int r = JS_ExecutePendingJob(rt, &job_ctx);
     if (r == 0) return true;
     if (r < 0) {
-      JSValue e = JS_GetException(job_ctx);
-      error = describe_error(job_ctx, e);
-      JS_FreeValue(job_ctx, e);
+      error = describe_error(job_ctx, JS_GetException(job_ctx));
       return false;
     }
   }
@@ -334,18 +334,12 @@ static ScriptOutcome run_in_engine(const std::string& code, ScriptHost& host, co
   Clock::duration waited{};
   JSValue done = JS_Eval(ctx, code.c_str(), code.size(), "exec.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_ASYNC);
   if (JS_IsException(done)) {
-    JSValue e = JS_GetException(ctx);
-    error = describe_error(ctx, e);
-    JS_FreeValue(ctx, e);
+    error = describe_error(ctx, JS_GetException(ctx));
   } else {
     for (;;) {
       if (!run_jobs(rt, error)) break;
       const JSPromiseStateEnum s = JS_PromiseState(ctx, done);
-      if (s == JS_PROMISE_REJECTED) {
-        JSValue e = JS_PromiseResult(ctx, done);
-        error = describe_error(ctx, e);
-        JS_FreeValue(ctx, e);
-      }
+      if (s == JS_PROMISE_REJECTED) error = describe_error(ctx, JS_PromiseResult(ctx, done));
       if (s != JS_PROMISE_PENDING || st.exited || !st.abort.empty() || st.over_time) break;
       if (st.timers.empty()) {
         error = "The script is waiting for a promise that nothing will settle.";
@@ -374,7 +368,7 @@ static ScriptOutcome run_in_engine(const std::string& code, ScriptHost& host, co
       if (JS_IsException(r)) {
         JSValue e = JS_GetException(ctx);
         if (!st.exited && st.abort.empty() && !st.over_time) error = describe_error(ctx, e);
-        JS_FreeValue(ctx, e);
+        else JS_FreeValue(ctx, e);
         if (!error.empty() || st.exited || !st.abort.empty() || st.over_time) break;
       }
       JS_FreeValue(ctx, r);

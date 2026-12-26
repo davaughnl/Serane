@@ -110,9 +110,8 @@ class Undo {
     uint32_t mode = 0;
     int64_t size = 0, mtime = 0, ctime = 0;
     uint64_t ino = 0;
-    bool operator==(const Stamp& o) const {
-      return mode == o.mode && size == o.size && mtime == o.mtime && ctime == o.ctime && ino == o.ino;
-    }
+    bool operator==(const Stamp&) const = default;
+    static Stamp of(const struct stat& st);
   };
   struct Scan {
     std::map<std::string, Stamp> files;
@@ -130,8 +129,7 @@ class Undo {
   struct File {
     std::string mode, blob;  // "" if it didn't exist
     uint32_t perm = 0;
-    bool operator==(const File& o) const { return mode == o.mode && blob == o.blob && perm == o.perm; }
-    bool operator!=(const File& o) const { return !(*this == o); }
+    bool operator==(const File&) const = default;
   };
   // What isn't in the files themselves; see kMeta.
   struct Meta {

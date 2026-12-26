@@ -1,34 +1,15 @@
 #include "undo_internal.hpp"
 
-#include <dirent.h>
-#include <fcntl.h>
-#include <strings.h>
-#include <sys/file.h>
 #include <sys/resource.h>
-#include <sys/statvfs.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
-#include <unistd.h>
 
-#include <algorithm>
-#include <cctype>
-#include <cerrno>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
-#include <future>
 #include <random>
-#include <thread>
-#include <tuple>
 
-#include "term_ui.hpp"
-#include "tools.hpp"
+#include "file_io.hpp"
 #include "run_process.hpp"
 #include "shell_policy.hpp"
-#include "file_io.hpp"
-
 
 namespace ax {
 namespace fs = std::filesystem;
@@ -40,8 +21,6 @@ std::string Undo::new_turn() {
   std::snprintf(buf, sizeof buf, "%08x%08x", rnd(), rnd());
   return buf;
 }
-
-// --- git
 
 EnvList Undo::env() const {
   const std::vector<std::pair<const char*, const char*>> config = {
@@ -129,7 +108,7 @@ bool Undo::open(std::string& error) {
   if (home_dir.empty() || home_dir[0] != '/') return no("HOME isn't set");
   if (which("git").empty()) return no("it needs git");
   const fs::path home = fs::weakly_canonical(home_dir, ec);
-  if (ec || inside(home, cwd)) return no("it doesn't work in your home folder, or one that contains it");
+  if (ec || path_inside(home, cwd)) return no("it doesn't work in your home folder, or one that contains it");
 
   fs::path root = cwd;
   std::string top;
@@ -140,7 +119,7 @@ bool Undo::open(std::string& error) {
   if (r.spawn_error.empty() && r.code == 0 && !top.empty() && top[0] == '/') {
     if (top.back() == '\n') top.pop_back();
     const fs::path found = fs::canonical(top, ec);
-    if (!ec && inside(cwd, found) && !inside(home, found)) root = found;
+    if (!ec && path_inside(cwd, found) && !path_inside(home, found)) root = found;
   }
   cwd_ = cwd.string();
   root_ = root.string();
@@ -163,7 +142,7 @@ std::unique_ptr<Undo> Undo::elsewhere() {
   if (ec) return nullptr;
   int64_t latest = last_turn(dir_);
   std::unique_ptr<Undo> out;
-  for (fs::path root = cwd_; !inside(home, root); root = root.parent_path()) {
+  for (fs::path root = cwd_; !path_inside(home, root); root = root.parent_path()) {
     const std::string dir = undo + "/" + saves_name(root);
     std::string saved;
     const int64_t when = dir == dir_ ? 0 : last_turn(dir);
@@ -475,8 +454,5 @@ void Undo::clean_others(const Limits& limits) const {
     total -= o.size;
   }
 }
-
-// --- Finding the files
-
 
 }  // namespace ax

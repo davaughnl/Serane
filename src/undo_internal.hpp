@@ -24,12 +24,12 @@
 #include <vector>
 
 #include "tools.hpp"
+#include "util.hpp"
 
 namespace ax {
 namespace undo_detail {
 
 namespace fs = std::filesystem;
-
 
 constexpr int64_t kMaxFile = 50 << 20;
 constexpr int64_t kMaxIgnoredFile = 5 << 20;
@@ -50,10 +50,6 @@ constexpr const char* kRef = "refs/ax/timeline";
 // out ("u<path>") and the project's refs ("r<id> <ref>").
 constexpr const char* kMeta = ".ax-undo-meta";
 constexpr const char* kNone = "0000000000000000000000000000000000000000";
-
-inline bool inside(const fs::path& p, const fs::path& dir) {
-  return std::mismatch(dir.begin(), dir.end(), p.begin(), p.end()).first == dir.end();
-}
 
 // Calls `use` for each NUL-ended part, however the text is split.
 class Parts {
@@ -235,6 +231,5 @@ class Undo::Lock {
  private:
   int fd_ = -1;
 };
-
 
 }  // namespace ax
