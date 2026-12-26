@@ -1,0 +1,152 @@
+#include "workspace.hpp"
+#include "digest.hpp"
+#include "run_process.hpp"
+#include "shell_policy.hpp"
+#include "tools.hpp"
+#include "util.hpp"
+
+#include <sys/stat.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+
+namespace fs = std::filesystem;
+
+namespace ax {
+namespace {
+
+constexpr size_t kMaxGitFiles = 100000, kMaxWalkFiles = 20000;
+constexpr long kSnapshotTimeoutMs = 5000;
+
+int64_t nanoseconds(const timespec& t) { return static_cast<int64_t>(t.tv_sec) * 1000000000 + t.tv_nsec; }
+Snapshot failed(std::string why) {
+  Snapshot none;
+  none.problem = std::move(why);
+  return none;
+}
+
+// Nothing when git can't list this folder, as outside a repository.
+std::optional<Snapshot> git_snapshot(const std::string& cwd, const std::atomic<bool>* cancel) {
+  Snapshot snap;
+  size_t count = 0;
+  Parts paths([&](std::string path) {
+    if (++count <= kMaxGitFiles) add_to_snapshot(snap, cwd, std::move(path));
+  });
+  // Read the list as it arrives: in a large repository it is bigger than the capture limit.
+  auto add = [&](std::string_view chunk) { return paths.feed(chunk) && count <= kMaxGitFiles; };
+  const auto r = run_process({"git", "-C", cwd, "ls-files", "-z", "-co", "--exclude-standard"}, cwd,
+                                   kSnapshotTimeoutMs, cancel, git_safe_env(), add);
+  if (count > kMaxGitFiles) return failed("there are more than " + std::to_string(kMaxGitFiles) + " files");
+  if (r.timed_out) return failed("listing the files took too long");
+  if (r.interrupted) return failed("listing the files was cancelled");
+  if (!r.spawn_error.empty() || r.code != 0) return std::nullopt;
+  snap.ok = snap.git = true;
+  return snap;
+}
+
+Snapshot walk_snapshot(const std::string& cwd, const std::atomic<bool>* cancel) {
+  Snapshot snap;
+  std::error_code ec;
+  fs::recursive_directory_iterator it(cwd, fs::directory_options::skip_permission_denied, ec), end;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kSnapshotTimeoutMs);
+  for (; !ec && it != end; it.increment(ec)) {
+    if (cancel && cancel->load()) return failed("listing the files was cancelled");
+    if (std::chrono::steady_clock::now() >= deadline) return failed("listing the files took too long");
+    const std::string name = it->path().filename().string();
+    std::error_code status_error;
+    if (it->symlink_status(status_error).type() == fs::file_type::directory) {
+      if (skipped_dir(name)) it.disable_recursion_pending();
+      continue;
+    }
+    if (name == ".DS_Store") continue;
+    if (snap.files.size() >= kMaxWalkFiles)
+      return failed("there are more than " + std::to_string(kMaxWalkFiles) + " files and git can't list them");
+    add_to_snapshot(snap, cwd, it->path().lexically_relative(cwd).string());
+  }
+  if (ec) return failed("the folder can't be read: " + ec.message());
+  snap.ok = true;
+  return snap;
+}
+
+}  // namespace
+
+FileStamp to_stamp(const struct stat& st) {
+#ifdef __APPLE__
+  const timespec modified = st.st_mtimespec, changed = st.st_ctimespec;
+#else
+  const timespec modified = st.st_mtim, changed = st.st_ctim;
+#endif
+  return {nanoseconds(modified), static_cast<int64_t>(st.st_size), static_cast<uint32_t>(st.st_mode),
+          nanoseconds(changed),  static_cast<uint64_t>(st.st_ino), static_cast<uint64_t>(st.st_dev)};
+}
+
+bool skipped_dir(const std::string& name) {
+  static const std::set<std::string> heavy = {"node_modules", "target", "dist",   "out", "__pycache__",
+                                              "venv",         "vendor", "Pods",   "DerivedData"};
+  return name.empty() || name.starts_with('.') || name.starts_with("build") || name.starts_with("cmake-build-") ||
+         heavy.count(name);
+}
+
+bool in_dependency_dir(const std::string& path) {
+  static const std::set<std::string> dependencies = {
+      "node_modules", "bower_components", ".venv",  "venv", "__pycache__", "site-packages", ".tox",
+      ".gradle",      ".cache",           ".git",   "Pods", "DerivedData", "vendor"};
+  for (const auto& part : fs::path(path).parent_path())
+    if (dependencies.count(part.string())) return true;
+  return false;
+}
+
+std::string relative_path(const std::string& cwd, const std::string& abs_path) {
+  const std::string rel = fs::path(abs_path).lexically_relative(cwd).string();
+  return rel.empty() || rel.starts_with("..") ? abs_path : rel;
+}
+
+FileStamp stamp_of(const std::string& abs_path) {
+  struct stat st {};
+  if (stat(abs_path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return {};
+  return to_stamp(st);
+}
+
+std::string file_digest(const std::string& path) {
+  const FileStamp before = stamp_of(path);
+  if (before.size < 0 || before.size > (16 << 20)) return "";
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return "";
+  Sha256 digest;
+  char buffer[8192];
+  int64_t count = 0;
+  while (in.read(buffer, sizeof buffer) || in.gcount()) {
+    count += in.gcount();
+    if (count > before.size) return "";
+    digest.update(std::string_view(buffer, static_cast<size_t>(in.gcount())));
+  }
+  if (!in.eof() || count != before.size || stamp_of(path) != before) return "";
+  return digest.finish();
+}
+
+void add_to_snapshot(Snapshot& snap, const std::string& cwd, std::string rel) {
+  struct stat st {};
+  if (lstat((fs::path(cwd) / rel).c_str(), &st) != 0) return;
+  if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) snap.files.insert_or_assign(std::move(rel), to_stamp(st));
+}
+
+Snapshot take_snapshot(const std::string& cwd, const std::atomic<bool>* cancel) {
+  if (auto listed = git_snapshot(cwd, cancel)) return std::move(*listed);
+  return walk_snapshot(cwd, cancel);
+}
+
+ChangeSet diff_snapshots(const Snapshot& before, const Snapshot& after) {
+  ChangeSet changes;
+  for (const auto& [path, stamp] : after.files) {
+    const auto old = before.files.find(path);
+    if (old == before.files.end()) changes.created.push_back(path);
+    else if (old->second != stamp) changes.modified.push_back(path);
+  }
+  for (const auto& [path, stamp] : before.files)
+    if (!after.files.count(path)) changes.deleted.push_back(path);
+  return changes;
+}
+
+}  // namespace ax
