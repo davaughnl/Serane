@@ -107,6 +107,9 @@ void parsing() {
 }
 
 void matching() {
+  expect(applied("a\nb\r\nc\n", "@@\n-a\n+A\n") == "A\nb\r\nc\n", "each line keeps its own ending");
+  expect(applied("a\nb\r\nc\n", "@@\n-b\n+B\n+B2\n") == "a\nB\r\nB2\r\nc\n", "new lines end like the one replaced");
+  expect(applied("a\r\nb", "@@\n b\n+c\n") == "a\r\nb\r\nc", "a CRLF file without a last newline stays one");
   const std::string file = "a\nb\nc\nb\nd\n", second = "a\nb\nc\nB\nd\n", first = "a\nB\nc\nb\nd\n";
   struct Applies {
     std::string original, body, result, what;
@@ -137,6 +140,23 @@ void matching() {
 }
 
 void applying() {
+  {  // Move to keeps the permissions, and a move that can't remove the old file changes nothing.
+    const std::string dir = temp_dir();
+    const ToolContext ctx{dir, nullptr};
+    write(dir + "/run.sh", "echo hi\n");
+    fs::permissions(dir + "/run.sh", fs::perms::owner_all);
+    ToolResult r = apply_patch(patch("*** Update File: run.sh\n*** Move to: tool.sh\n"), ctx);
+    expect(!r.is_error && fs::status(dir + "/tool.sh").permissions() == fs::perms::owner_all, "a moved script stays executable");
+    if (geteuid() != 0) {
+      write(dir + "/ro/f", "x\n");
+      fs::permissions(dir + "/ro", fs::perms::owner_read | fs::perms::owner_exec);
+      r = apply_patch(patch("*** Update File: ro/f\n*** Move to: moved\n"), ctx);
+      expect(r.is_error && fs::exists(dir + "/ro/f") && !fs::exists(dir + "/moved") && r.changes.empty(),
+             "a move that can't delete the old file fails: " + r.text);
+      fs::permissions(dir + "/ro", fs::perms::owner_all);
+    }
+    fs::remove_all(dir);
+  }
   const std::string dir = temp_dir();
   const ToolContext ctx{dir, nullptr};
   write(dir + "/src/a.ts", "export const a = 1;\nexport const b = 2;\n");

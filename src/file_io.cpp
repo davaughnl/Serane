@@ -42,6 +42,7 @@ bool read_all(const fs::path& p, std::string& out, std::string& error) {
   std::error_code ec;
   if (!fs::exists(p, ec)) error = "file not found: " + p.string();
   else if (fs::is_directory(p, ec)) error = p.string() + " is a directory (use bash ls)";
+  else if (!fs::is_regular_file(p, ec)) error = p.string() + " is not a regular file";  // a pipe would block
   else if (const auto size = fs::file_size(p, ec); !ec && size > kMaxBytes)
     error = "file too large (" + std::to_string(size) + " bytes)";
   else if (!try_read_text(p, out)) error = "cannot open " + p.string();

@@ -37,6 +37,8 @@ bool secret_name(const fs::path& p) {
     parent = dir;
   }
   const std::string name = lowered(p.filename().string());
+  // A process's environment, API keys included. serane's own is at /proc/self/environ.
+  if (name == "environ" && p.string().starts_with("/proc/")) return true;
   const std::string extension = fs::path(name).extension().string();
   if (files.count(name) || extensions.count(extension)) return true;
   return name.starts_with(".env.") && !env_samples.count(extension);

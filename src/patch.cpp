@@ -336,20 +336,24 @@ class SectionMatcher {
   std::vector<Edit> edits_;
 };
 
-// The lines with the edits made. Edits don't overlap, and ones at the same place keep their order.
-std::vector<std::string> spliced(const std::vector<std::string>& lines, std::vector<Edit>& edits) {
+// The lines with the edits made. Edits don't overlap, and ones at the same place keep their order. `crlf` says
+// which lines end in \r\n: kept ones as before, new ones as the line they are put at.
+std::vector<std::string> spliced(const std::vector<std::string>& lines, std::vector<Edit>& edits, std::vector<bool>& crlf) {
   std::stable_sort(edits.begin(), edits.end(), [](const Edit& a, const Edit& b) { return a.at < b.at; });
   std::vector<std::string> out;
+  std::vector<bool> ends;
   size_t kept = 0;  // lines of the original dealt with
   auto keep_to = [&](size_t to) {
-    for (; kept < to; ++kept) out.push_back(lines[kept]);
+    for (; kept < to; ++kept) out.push_back(lines[kept]), ends.push_back(crlf[kept]);
   };
   for (const Edit& e : edits) {
     keep_to(e.at);
     out.insert(out.end(), e.insert.begin(), e.insert.end());
+    ends.insert(ends.end(), e.insert.size(), !crlf.empty() && crlf[std::min(e.at, crlf.size() - 1)]);
     kept += e.remove;
   }
   keep_to(lines.size());
+  crlf = std::move(ends);
   return out;
 }
 
@@ -395,10 +399,17 @@ struct Step {
     }
     const bool added = file->kind == PatchFile::Kind::Add;
     if (!write_all(to, after, why, [this] { return stale(); })) return false;
-    result.changes.push_back({to, sha256(after), added, false});
     if (moves()) {
       std::error_code ec;
-      fs::remove(from, ec);
+      fs::permissions(to, fs::status(from, ec).permissions(), ec);  // a moved script stays executable
+      if (!fs::remove(from, ec) && ec) {
+        why = "can't move it: " + ec.message();
+        fs::remove(to, ec);  // it wasn't there before
+        return false;
+      }
+    }
+    result.changes.push_back({to, sha256(after), added, false});
+    if (moves()) {
       result.changes.push_back({from, "", false, true});
       done += "\nM " + file->path + " -> " + file->move_to;
     } else {
@@ -478,20 +489,22 @@ bool apply_chunks(const std::string& original, const std::vector<PatchChunk>& ch
   const bool ends_with_newline = original.empty() || original.back() == '\n';
   std::vector<std::string> lines = original.empty() ? std::vector<std::string>{} : split_lines(original);
   if (!original.empty() && ends_with_newline) lines.pop_back();
+  std::vector<bool> crlf;
+  for (size_t nl = original.find('\n'); nl != std::string::npos; nl = original.find('\n', nl + 1))
+    crlf.push_back(nl > 0 && original[nl - 1] == '\r');
+  // A last line without a newline ends like the one before it, if lines are added after it.
+  if (crlf.size() < lines.size()) crlf.push_back(!crlf.empty() && crlf.back());
 
   SectionMatcher matcher(lines, path);
   for (const PatchChunk& c : chunks)
     if (!matcher.add(c, error)) return false;
 
-  const std::string eol = original.find("\r\n") != std::string::npos ? "\r\n" : "\n";
   out.clear();
-  const char* gap = "";
-  for (const std::string& line : spliced(lines, matcher.edits())) {
-    out += gap;
-    out += line;
-    gap = eol.c_str();
+  const std::vector<std::string> result = spliced(lines, matcher.edits(), crlf);
+  for (size_t i = 0; i < result.size(); ++i) {
+    out += result[i];
+    if (i + 1 < result.size() || ends_with_newline) out += crlf[i] ? "\r\n" : "\n";
   }
-  if (ends_with_newline && *gap) out += eol;  // unless no lines are left
   return true;
 }
 

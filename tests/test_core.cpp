@@ -960,6 +960,26 @@ static void test_safe_writes() {
   }
 }
 
+// Reading a pipe or a device is refused instead of waiting forever, or reading without end.
+static void test_read_special_files() {
+  const TempDir tmp("fifo");
+  CHECK(mkfifo((tmp.path + "/pipe").c_str(), 0600) == 0);
+  std::atomic<bool> done{false};
+  std::thread writer([&] {  // lets a read that does block finish, so that the test fails instead of hanging
+    for (int i = 0; !done; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      if (i < 100) continue;
+      if (const int fd = open((tmp.path + "/pipe").c_str(), O_WRONLY | O_NONBLOCK); fd >= 0) close(fd);
+    }
+  });
+  const ToolResult r = run_tool("read_file", args({{"path", "pipe"}}), ToolContext{tmp.path, nullptr});
+  done = true;
+  writer.join();
+  CHECK(r.is_error && has(r.text, "not a regular file"));
+  std::string out, error;
+  CHECK(!read_all("/dev/null", out, error) && has(error, "not a regular file"));
+}
+
 static void test_output_and_snapshots() {
   const TempDir tmp("out");
   std::string dir = tmp.path;
@@ -1133,6 +1153,17 @@ static std::string flat(const std::vector<DiffLine>& lines) {
 }
 
 // Approvals show everything, and text can't hide part of itself.
+// The timeout holds for a program that prints faster than it is read.
+static void test_timeout_under_output() {
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::now();
+  const ProcResult p = run_process({"yes"}, "/tmp", 500, nullptr, {}, [&](std::string_view) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    return Clock::now() - start < std::chrono::seconds(8);  // so that a failure ends
+  });
+  CHECK(p.timed_out && Clock::now() - start < std::chrono::seconds(5));
+}
+
 static void test_approval_details() {
   const TempDir tmp("ap");
   std::string dir = tmp.path;
@@ -1762,6 +1793,7 @@ int main() {
   test_write_guard();
   test_partial_reads();
   test_safe_writes();
+  test_read_special_files();
   test_output_and_snapshots();
   test_snapshot_reuse();
   test_process_exit();
@@ -1773,6 +1805,7 @@ int main() {
   test_feedback();
   test_mcp_config();
   test_mcp_catalog();
+  test_timeout_under_output();
   test_bash_rules();
   test_compaction_stream();
   test_hashes();

@@ -77,6 +77,8 @@ fs::path resolve(const ToolContext& ctx, const std::string& p) {
 
 // Images and video are told apart from text by how the file starts.
 MediaKind sniff(const std::string& path) {
+  std::error_code ec;
+  if (!fs::is_regular_file(path, ec)) return MediaKind::None;  // opening a pipe waits for a writer
   std::FILE* f = std::fopen(path.c_str(), "rb");
   if (!f) return MediaKind::None;
   char head[64];

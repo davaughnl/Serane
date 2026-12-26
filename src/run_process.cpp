@@ -25,11 +25,13 @@ class Capture {
 
   bool stopped() const { return stopped_; }  // by the sink
 
-  // Reads what is there. Returns the last read() result: 0 once every writer has closed.
+  // Reads what is there, at most about 1 MB so that the caller can check the time between. Returns the last read() result: 0 once every writer has closed.
   ssize_t drain(int fd) {
-    for (;;) {
+    for (size_t got = 0;;) {
       const ssize_t r = read(fd, buffer_, sizeof buffer_);
       if (r <= 0 || !add({buffer_, static_cast<size_t>(r)})) return r;
+      got += static_cast<size_t>(r);
+      if (got >= 1 << 20) return r;  // a program that never stops printing would otherwise never time out
     }
   }
 
