@@ -1,6 +1,8 @@
 // The interactive /team editor: the roster, what each member runs on, and adding or changing members.
 #include <algorithm>
 #include <memory>
+#include <optional>
+#include <string_view>
 
 #include "acp.hpp"
 #include "mcp.hpp"
@@ -33,6 +35,12 @@ const std::vector<Template>& templates() {
       {"writer", "Writes and updates documentation.", "Be short and exact, and check what you write against the code.", true},
   };
   return t;
+}
+
+// What follows prefix in an item's command, if it starts with it.
+std::optional<std::string> after(const std::string& command, std::string_view prefix) {
+  if (!command.starts_with(prefix)) return std::nullopt;
+  return command.substr(prefix.size());
 }
 
 // No model, provider or agent of its own.
@@ -123,7 +131,7 @@ class TeamDialog {
     if (picked == "switch") turn(!on_);
     else if (picked == "lead") change_lead();
     else if (picked == "add") return add();
-    else if (const Role* role = team_.find(picked.substr(5))) change(role->name);  // role:<name>
+    else if (const auto name = after(picked, "role:"); name && team_.find(*name)) change(*name);
     return picked;
   }
 
@@ -195,9 +203,10 @@ class TeamDialog {
         repl_.connect();
         continue;
       }
-      if (picked->rfind("agent:", 0) == 0) return RunsOn{picked->substr(6), "", ""};
-      if (picked->rfind("model:", 0) != 0) return RunsOn{};
-      const ListedModel& m = models->models[static_cast<size_t>(std::stoul(picked->substr(6)))];
+      if (const auto agent = after(*picked, "agent:")) return RunsOn{*agent, "", ""};
+      const auto index = after(*picked, "model:");
+      if (!index) return RunsOn{};  // the same as the lead
+      const ListedModel& m = models->models[std::stoul(*index)];
       return RunsOn{"", m.provider, m.id};
     }
   }

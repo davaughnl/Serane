@@ -4,6 +4,12 @@
 
 namespace ax {
 
+std::string_view freeform_parameter(std::string_view tool) {
+  if (tool == "apply_patch") return "patch";
+  if (tool == "exec") return "code";
+  return "";
+}
+
 namespace {
 
 using json::Array;
@@ -38,45 +44,25 @@ Value function_tool(const Value& t) {
                       {"strict", false}});
 }
 
-std::string lower_first(std::string text) {
-  if (!text.empty() && text[0] >= 'A' && text[0] <= 'Z') text[0] = static_cast<char>(text[0] - 'A' + 'a');
-  return text;
-}
-
 // The model writes the parameter's text as the whole input. Its description says what that text is.
 Value custom_tool(const Value& t, const Value& parameter) {
-  const std::string what = lower_first(parameter["description"].as_str());
+  std::string what = parameter["description"].as_str();
+  if (!what.empty() && what[0] >= 'A' && what[0] <= 'Z') what[0] = static_cast<char>(what[0] - 'A' + 'a');
   return Value(Object{{"type", "custom"},
                       {"name", t["name"]},
                       {"description", t["description"].as_str() + "\n\nThe input is " + what + ", as raw text, not JSON."},
                       {"format", Value(Object{{"type", "text"}})}});
 }
 
-// The schema of the parameter `t` takes as raw text, or null if it is offered as a function.
-const Value* raw_parameter(const ResponsesRequest& req, const Value& t) {
-  if (!req.custom_tools) return nullptr;
-  const std::string_view name = freeform_parameter(t["name"].as_str());
-  return name.empty() ? nullptr : t["input_schema"]["properties"].find(std::string(name));
-}
-
 Array tool_defs(const ResponsesRequest& req, const Value& tools) {
   Array defs;
   for (const Value& t : tools.items()) {
-    const Value* parameter = raw_parameter(req, t);
+    const std::string_view raw = req.custom_tools ? freeform_parameter(t["name"].as_str()) : std::string_view();
+    const Value* parameter = raw.empty() ? nullptr : t["input_schema"]["properties"].find(std::string(raw));
     defs.push_back(parameter ? custom_tool(t, *parameter) : function_tool(t));
   }
   return defs;
 }
-
-}  // namespace
-
-std::string_view freeform_parameter(std::string_view tool) {
-  if (tool == "apply_patch") return "patch";
-  if (tool == "exec") return "code";
-  return "";
-}
-
-namespace {
 
 // Independent calls in one response save a round trip each; ChatGPT's backend wants it asked for. Lite
 // requests take one call per response, as Codex asks for them.
@@ -142,44 +128,21 @@ Value call_of(const Value& item, const char* type, const char* key, Value input)
   return Value(Object{{"type", type}, {"call_id", item["call_id"]}, {"name", item["name"]}, {key, std::move(input)}});
 }
 
-// An image of a tool result, moved to the parts of a message, under a line saying which call it is from.
-void move_image(const Value& image, const std::string& id, Array& parts) {
-  parts.push_back(text_part("Image returned by tool call " + id + ":"));
-  parts.push_back(image_part(image));
-}
-
-// The text of a tool result. Results can't reliably hold images, so those go to `images`, to follow in a message.
-std::string result_text(const Value& result, const std::string& id, Array& images) {
-  std::string text = result["content"].as_str();
-  for (const Value& c : result["content"].items()) {
-    if (!text.empty()) text += "\n";
-    const bool image = c["type"].as_str() == "image";
-    text += image ? "[image: in the message after the results]" : c["text"].as_str();
-    if (image) move_image(c, id, images);
-  }
-  return result["is_error"].as_bool() ? "[failed]\n" + text : text;  // there is no error flag
-}
-
 }  // namespace
 
 // A call the history has in one form, written in the form this request offers its tool in. Converted items
 // lose their id, which belongs to the other form.
-Value InputWriter::call_item(const Value& item) {
+Value InputWriter::call_item(const Value& item) const {
   const std::string free(freeform_parameter(item["name"].as_str()));
   if (free.empty()) return item;
-  return custom_tools_ ? as_custom_call(item, free) : as_function_call(item, free);
-}
-
-Value InputWriter::as_function_call(const Value& item, const std::string& free) {
-  if (item["type"].as_str() != "custom_tool_call") return item;
-  return call_of(item, "function_call", "arguments", Value(Object{{free, item["input"]}}).dump());
-}
-
-Value InputWriter::as_custom_call(const Value& item, const std::string& free) {
+  const std::string& type = item["type"].as_str();
+  if (!custom_tools_ && type == "custom_tool_call")
+    return call_of(item, "function_call", "arguments", Value(Object{{free, item["input"]}}).dump());
   Value args;
-  const bool convertible = item["type"].as_str() == "function_call" &&
-                           json::try_parse(item["arguments"].as_str(), args) && args[free].is_string();
-  return convertible ? call_of(item, "custom_tool_call", "input", args[free]) : item;
+  if (custom_tools_ && type == "function_call" && json::try_parse(item["arguments"].as_str(), args) &&
+      args[free].is_string())
+    return call_of(item, "custom_tool_call", "input", args[free]);
+  return item;
 }
 
 void InputWriter::append(const Value& message, Array& out) {
@@ -195,21 +158,16 @@ void InputWriter::append_reply(const Value& message, Array& out) {
   }
   const bool same_model = message["model"].as_str() == model_;
   for (const Value& item : message["items"].items()) {
-    if (item["type"].as_str() == "reasoning") append_reasoning(item, same_model, out);
-    else append_item(item, same_model, out);
+    if (item["type"].as_str() == "reasoning") {
+      // Without its encrypted content, a reasoning item only refers to something the API didn't store.
+      if (same_model && !item["encrypted_content"].as_str().empty()) out.push_back(item);
+      continue;
+    }
+    // An item's id ties it to the reasoning before it.
+    Value written = call_item(same_model ? item : without(item, "id"));
+    if (written["type"].as_str() == "custom_tool_call") custom_calls_.insert(written["call_id"].as_str());
+    out.push_back(std::move(written));
   }
-}
-
-void InputWriter::append_reasoning(const Value& item, bool same_model, Array& out) {
-  // Without its encrypted content, a reasoning item only refers to something the API didn't store.
-  if (same_model && !item["encrypted_content"].as_str().empty()) out.push_back(item);
-}
-
-void InputWriter::append_item(const Value& item, bool same_model, Array& out) {
-  // An item's id ties it to the reasoning before it.
-  Value written = call_item(same_model ? item : without(item, "id"));
-  if (written["type"].as_str() == "custom_tool_call") custom_calls_.insert(written["call_id"].as_str());
-  out.push_back(std::move(written));
 }
 
 // What went to the model: results first, then any text and images in one message.
@@ -224,10 +182,23 @@ void InputWriter::append_sent(const Value& content, Array& out) {
   if (!parts.empty()) out.push_back(user_item(std::move(parts)));
 }
 
+// A tool result as its call's output. Results can't reliably hold images, so those go to `images`, to follow
+// in a message.
 Value InputWriter::result_item(const Value& result, Array& images) const {
   const std::string& id = result["tool_use_id"].as_str();
+  std::string text = result["content"].as_str();
+  for (const Value& c : result["content"].items()) {
+    if (!text.empty()) text += "\n";
+    if (c["type"].as_str() != "image") {
+      text += c["text"].as_str();
+      continue;
+    }
+    text += "[image: in the message after the results]";
+    images.push_back(text_part("Image returned by tool call " + id + ":"));
+    images.push_back(image_part(c));
+  }
+  if (result["is_error"].as_bool()) text = "[failed]\n" + text;  // there is no error flag
   const char* kind = custom_calls_.count(id) ? "custom_tool_call_output" : "function_call_output";
-  const std::string text = result_text(result, id, images);
   return Value(Object{{"type", kind}, {"call_id", id}, {"output", text}});
 }
 

@@ -68,7 +68,7 @@ def browser(origin):
         assert page["elements"][0][2] == "City"
         assert page["elements"][1][2] == "Greet"
         state.update({k: page[k] for k in ("origin", "tab", "revision")})
-        return call("inspect",ref=1)
+        return call("inspect", ref=1)
 
     def inspect(body):
         assert unpack(body)["width"] > 0
@@ -113,15 +113,16 @@ def browser(origin):
 
 
 def desktop(bundle):
-    state = {"app": bundle}
+    state, buttons = {"app": bundle}, []
+
     def call(action, **args):
-        return [["computer",dict(state,action=action,**args)]]
+        return [["computer", dict(state, action=action, **args)]]
 
     def fill(body):
         page = unpack(body)
         state["revision"] = page["revision"]
         ref = next(r[0] for r in page["elements"] if r[1] == "AXTextField")
-        return call("fill",ref=ref,text="Oslo")
+        return call("fill", ref=ref, text="Oslo")
 
     def filled(body):
         assert unpack(body)["dispatched"] == "fill"
@@ -131,25 +132,19 @@ def desktop(bundle):
         page = unpack(body)
         assert page["app"] == bundle
         state["revision"] = page["revision"]
+        buttons.extend(r[0] for r in page["elements"] if r[1:3] == ["AXButton", "Run test"])
         return call("screenshot")
 
     def click(body):
         unpack(body)
         assert result(body)["content"][1]["type"] == "image", str(result(body))[:300]
-        first = unpack(api_body[0])
-        ref = next(r[0] for r in first["elements"] if r[1:3] == ["AXButton","Run test"])
-        return call("click",ref=ref)
-
-    api_body = []
-    def start(body):
-        api_body.append(body)
-        return snapshot(body)
+        return call("click", ref=buttons[0])
 
     def verify(body):
         assert unpack(body)["dispatched"] == "click"
         return call("snapshot")
 
-    api = run([call("snapshot"),fill,filled,start,click,verify,"done"],"--computer-use",
+    api = run([call("snapshot"), fill, filled, snapshot, click, verify, "done"], "--computer-use",
               env={"SERANE_COMPUTER_APPS":bundle})
     assert "Clicked Oslo" in str(unpack(api.bodies[-1]))
     print("passed scoped macOS window snapshot, screenshot, AXValue and AXPress")

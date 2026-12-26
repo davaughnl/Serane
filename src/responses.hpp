@@ -52,12 +52,8 @@ class InputWriter {
  private:
   void append_reply(const json::Value& message, json::Array& out);
   void append_sent(const json::Value& content, json::Array& out);
-  void append_reasoning(const json::Value& item, bool same_model, json::Array& out);
-  void append_item(const json::Value& item, bool same_model, json::Array& out);
   json::Value result_item(const json::Value& result, json::Array& images) const;
-  json::Value call_item(const json::Value& item);
-  static json::Value as_function_call(const json::Value& item, const std::string& free);
-  static json::Value as_custom_call(const json::Value& item, const std::string& free);
+  json::Value call_item(const json::Value& item) const;
   std::string model_;
   bool custom_tools_;
   std::set<std::string> custom_calls_;  // call ids written as custom tool calls, whose outputs must match

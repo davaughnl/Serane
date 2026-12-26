@@ -109,11 +109,10 @@ void Repl::effort_command(const std::string& arg) {
 bool Repl::settings_command(const std::string& input) {
   const size_t split = input.find_first_of(" \t");
   const std::string name = input.substr(0, split);
-  const auto command = name == "/approvals" ? &Repl::approvals_command
-                       : name == "/effort" ? &Repl::effort_command
-                                           : nullptr;
-  if (!command) return false;
-  (this->*command)(trimmed(split == std::string::npos ? "" : input.substr(split), " \t"));
+  if (name != "/approvals" && name != "/effort") return false;
+  const std::string arg = trimmed(split == std::string::npos ? "" : input.substr(split), " \t");
+  if (name == "/approvals") approvals_command(arg);
+  else effort_command(arg);
   return true;
 }
 

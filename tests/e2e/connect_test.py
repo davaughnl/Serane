@@ -70,30 +70,43 @@ class Providers:
         self.env = {"LYBER_BASE_URL": url + "/lyber", "GROQ_BASE_URL": url + "/groq", "SERANE_CACHE_WARMING": "off"}
 
 
-def settle(t, quiet):
-    """Waits until nothing has been drawn for a while. A key sent between two questions would go to the prompt."""
-    last = start = time.time()
-    while time.time() - last < quiet and time.time() - start < 10:
-        before = len(t.raw)
-        t.pump(0.05)
-        if len(t.raw) != before: last = time.time()
+class Session(Terminal):
+    """serane in a PTY, with a home folder of its own under `tmp`."""
 
+    def __init__(self, api, tmp, home, env=None):
+        ws = os.path.join(tmp, "ws")
+        os.makedirs(ws, exist_ok=True)
+        self.home = pathlib.Path(tmp, home)
+        self.home.mkdir(exist_ok=True)
+        super().__init__(api, ws, str(self.home), args=("--no-undo",), env={**api.env, **(env or {})})
+        self.settle(0.5)
 
-def start(api, tmp, home, env=None):
-    ws = os.path.join(tmp, "ws")
-    os.makedirs(ws, exist_ok=True)
-    os.makedirs(os.path.join(tmp, home), exist_ok=True)
-    t = Terminal(api, ws, os.path.join(tmp, home), args=("--no-undo",), env={**api.env, **(env or {})})
-    t.keys = lambda *all: [(t.send(k), settle(t, 0.35)) for k in all]
-    t.file = lambda name: json.loads(pathlib.Path(tmp, home, ".serane", name).read_text())
-    settle(t, 0.5)
-    return t
+    def settle(self, quiet=0.5):
+        """Waits until nothing has been drawn for a while. A key sent between two questions would go to the prompt."""
+        last = start = time.time()
+        while time.time() - last < quiet and time.time() - start < 10:
+            before = len(self.raw)
+            self.pump(0.05)
+            if len(self.raw) != before: last = time.time()
 
+    def keys(self, *keys):
+        for key in keys:
+            self.send(key)
+            self.settle(0.35)
 
-def stop(t):
-    t.send("\x04")
-    until(t.exited, "serane to exit", pump=t.pump)
-    check(os.WIFEXITED(t.status) and os.WEXITSTATUS(t.status) == 0, "it exits cleanly", str(t.status))
+    def seen(self, text):
+        """Waits for text to have been drawn."""
+        until(lambda: text.encode() in self.raw, text, pump=self.pump)
+
+    def saved(self, name):
+        return json.loads((self.home / ".serane" / name).read_text())
+
+    def wait_for_exit(self):
+        until(self.exited, "serane to exit", pump=self.pump)
+
+    def leave(self):
+        self.keys("/exit\n")
+        self.wait_for_exit()
 
 
 def unready_role(tmp):
@@ -103,43 +116,44 @@ def unready_role(tmp):
     home.mkdir(parents=True)
     (home / "team.json").write_text(json.dumps({"enabled": True, "roles": {
         "far": {"description": "Far.", "provider": "groq"}, "near": {"description": "Near."}}}))
-    t = start(api, tmp, "home2", env={"LYBER_API_KEY": KEYS["lyber"]})
+    t = Session(api, tmp, "home2", env={"LYBER_API_KEY": KEYS["lyber"]})
     t.keys("hi\r")
     until(lambda: api.asked, "the request", pump=t.pump)
     task = next(x["function"]["description"] for x in api.asked[0][2]["tools"] if x["function"]["name"] == "task")
     check("near: Near." in task and "far: Far." not in task, "a teammate that isn't ready is left out, and the rest work", task)
-    settle(t, 0.5)
-    stop(t)
+    t.settle()
+    t.send("\x04")
+    t.wait_for_exit()
+    check(os.WIFEXITED(t.status) and os.WEXITSTATUS(t.status) == 0, "it exits cleanly", str(t.status))
 
 
 def plain(tmp):
     api = Providers()
-    t = start(api, tmp, "home3")
-    seen = watch(t)
-    seen("Connect a provider")
+    t = Session(api, tmp, "home3")
+    t.seen("Connect a provider")
     t.keys("lyber", "\r")
-    seen("Lyber API key")
+    t.seen("Lyber API key")
     t.keys(KEYS["lyber"] + "\n")
-    seen("connected Lyber")
-    seen("Select one of Lyber's models")
+    t.seen("connected Lyber")
+    t.seen("Select one of Lyber's models")
     t.keys("kimi", "\r")
-    seen("model set to kimi (Lyber)")
+    t.seen("model set to kimi (Lyber)")
     check(KEYS["lyber"].encode() not in t.raw, "the plain interface doesn't show the key either")
     t.keys("hello\n")
     until(lambda: api.asked, "the message", pump=t.pump)
     check(api.asked[0][2]["model"] == "kimi", "and the model answers")
-    seen("hello from lyber")
-    settle(t, 0.5)
+    t.seen("hello from lyber")
+    t.settle()
     t.keys("/team\n")
-    seen("Your team")
+    t.seen("Your team")
     t.keys("\r", "2")
-    seen("What does researcher run on?")
+    t.seen("What does researcher run on?")
     t.keys("\r")
-    seen("added researcher")
-    check("researcher" in t.file("team.json")["roles"], "teammates can be added there too")
+    t.seen("added researcher")
+    check("researcher" in t.saved("team.json")["roles"], "teammates can be added there too")
     t.keys(ESC)
-    settle(t, 0.5)
-    leave(t)
+    t.settle()
+    t.leave()
 
 
 class ExaHandler(Handler):
@@ -153,63 +167,51 @@ class ExaHandler(Handler):
         self.reply(200, json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"isError": not ok, "content": content}}).encode())
 
 
-def watch(t):
-    """Waits for text to have been drawn."""
-    return lambda text: until(lambda: text.encode() in t.raw, text, pump=t.pump)
-
-
-def leave(t):
-    t.keys("/exit\n")
-    until(t.exited, "serane to exit", pump=t.pump)
-
-
 def web(tmp):
     """An Exa key for web search is checked and kept like a provider's, without switching the model."""
     api, keys = Providers(), []
     env = {"EXA_MCP_URL": address(serve(ExaHandler, keys=keys)), "LYBER_API_KEY": KEYS["lyber"]}
-    t = start(api, tmp, "home6", env=env)
-    seen = watch(t)
+    t = Session(api, tmp, "home6", env=env)
     t.keys("/login exa\n")
-    seen("Exa web search API key")
+    t.seen("Exa web search API key")
     t.keys("exa-bad\n")
-    seen("didn't accept it")
+    t.seen("didn't accept it")
     check(not pathlib.Path(tmp, "home6", ".serane", "keys.json").exists(), "a bad Exa key isn't saved")
     t.keys("exa-good\n")
-    seen("connected Exa web search")
-    check(keys == ["exa-bad", "exa-good"] and t.file("keys.json") == {"EXA_API_KEY": "exa-good"}, "a good one is", str(keys))
+    t.seen("connected Exa web search")
+    check(keys == ["exa-bad", "exa-good"] and t.saved("keys.json") == {"EXA_API_KEY": "exa-good"}, "a good one is", str(keys))
     check(b"exa-good" not in t.raw, "without showing it")
     t.keys("/logout exa\n")
-    seen("forgot the key for Exa web search")
-    check(t.file("keys.json") == {}, "and /logout exa forgets it")
-    leave(t)
+    t.seen("forgot the key for Exa web search")
+    check(t.saved("keys.json") == {}, "and /logout exa forgets it")
+    t.leave()
 
 
 def browser(tmp):
     """Signing in to ChatGPT, whose success provider_test.py covers: stopping it, or declining, leaves the session usable."""
     api = Providers()
-    t = start(api, tmp, "home4", env={"SERANE_TEST_CHATGPT": api.url})
-    seen = watch(t)
+    t = Session(api, tmp, "home4", env={"SERANE_TEST_CHATGPT": api.url})
 
     def sign_in():
         t.keys("chatgpt", "\r")
-        seen("Waiting for you to sign in to ChatGPT")
+        t.seen("Waiting for you to sign in to ChatGPT")
 
-    seen("Connect a provider")
+    t.seen("Connect a provider")
     sign_in()
     t.keys("\x03")
-    seen("sign-in cancelled")
+    t.seen("sign-in cancelled")
     t.raw = b""
     sign_in()
     url = re.search(rb"http://127\.0\.0\.1:\d+/api/accounts/authorize\?\S+", t.raw)[0].decode()
     asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
     denial = urllib.parse.urlencode({"error": "access_denied", "state": asked["state"]})
     urllib.request.urlopen(asked["redirect_uri"] + "?" + denial, timeout=5)
-    seen("it was declined in the browser")
+    t.seen("it was declined in the browser")
     t.keys("lyber", "\r", KEYS["lyber"] + "\n")
-    seen("connected Lyber")
+    t.seen("connected Lyber")
     check(True, "a sign-in that is stopped or declined leaves the session usable")
-    t.keys("\r", "/exit\n")
-    until(t.exited, "serane to exit", pump=t.pump)
+    t.keys("\r")
+    t.leave()
 
 
 if __name__ == "__main__":

@@ -59,6 +59,18 @@ static void test_flags() {
   CHECK(p.options.ssh_args == std::vector<std::string>({"-p", "2222", "-i", "key"}));
 }
 
+static void test_switches() {
+  const Parsed p = parse({"-y", "box", "--no-web", "--no-thinking", "check", "disks"});
+  CHECK(p.ok);
+  CHECK(p.options.host == "box");
+  CHECK(p.options.prompt == "check disks");
+  CHECK(p.options.approvals == "sudo");
+  CHECK(!p.options.web);
+  CHECK(!p.options.thinking);
+  CHECK(parse({"--sudo", "box"}).options.approvals == "sudo");
+  CHECK(parse({"-h", "--nope"}).options.help);  // nothing after -h is read
+}
+
 static void test_rejected_options() {
   const std::vector<std::string> rejected[] = {
       {},

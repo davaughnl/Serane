@@ -18,7 +18,7 @@ def settle(t, quiet=0.3):
 
 
 class Session:
-    def __init__(self, tmp, name, team=None):
+    def __init__(self, tmp, name, team=None, agents=()):
         self.home = pathlib.Path(tmp, name, "home", ".serane")
         ws = pathlib.Path(tmp, name, "ws")
         self.home.mkdir(parents=True)
@@ -26,8 +26,14 @@ class Session:
         self.file = self.home / "team.json"
         if team is not None:
             self.file.write_text(team)
+        bin = pathlib.Path(tmp, name, "bin")
+        bin.mkdir()
+        for agent in agents:  # found on PATH, so offered; never started
+            (bin / agent).write_text("#!/bin/sh\n")
+            (bin / agent).chmod(0o755)
         api = Api(["ok"])
-        env = {"ANTHROPIC_API_KEY": "test", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server.server_port}"}
+        env = {"ANTHROPIC_API_KEY": "test", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server.server_port}",
+               "PATH": f"{bin}:/usr/bin:/bin"}
         self.t = Terminal(api, str(ws), str(self.home.parent), args=("--no-undo",), env=env)
         until(lambda: b"Ctrl-D quits" in self.t.raw, "the session", pump=self.t.pump)
         settle(self.t)
@@ -137,6 +143,20 @@ def add_your_own(tmp):
     s.close()
 
 
+def pick_an_agent_or_a_model(tmp):
+    # Choice 2 is the first thing after the lead's model: an installed agent, else another model.
+    for name, agents, on, chosen in (
+            ("agent", ("claude-agent-acp",), "", [("agent", '"claude"'), ("edits", "false")]),
+            ("model", (), "anthropic", [("provider", '"anthropic"'), ("model", '"first"'), ("tools", '["read_file","bash"]')])):
+        s = Session(tmp, name, agents=agents)
+        s.shows("Your team", "/team\r")
+        s.shows("What does reviewer run on?", ENTER, "1")
+        s.shows(f"added reviewer, on {on}", "2")
+        s.saved(role_file(("description", f'"{ABOUT}"'), ("instructions", f'"{HOW}"'), *chosen), f"the picked {name} is saved")
+        s.keys(ESC)
+        s.close()
+
+
 def keep_and_reset(tmp):
     start = '{"maxParallel":2,"roles":{"worker":{"model":"first"},"other":{"description":"Stays."}}}'
     s = Session(tmp, "keep", start)
@@ -165,6 +185,6 @@ def broken_file(tmp):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        for test in (add_and_change, add_your_own, keep_and_reset, broken_file):
+        for test in (add_and_change, add_your_own, pick_an_agent_or_a_model, keep_and_reset, broken_file):
             test(tmp)
     print("all team editor tests passed")

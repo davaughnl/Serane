@@ -1822,6 +1822,16 @@ def test_folding():
           "a repeated read sends only serane's note, and asking once more shows the lines", str(r)[:900])
 
 
+def test_effort_command():
+    # Without a terminal to show a list on, /effort prints the levels.
+    out, api = interactive(["done"], ["/effort", "/effort bogus", "/effort low", "/effort", "hi"])
+    check("levels: default, low, medium, high, xhigh, max\nchange with /effort <level>; available levels depend on the model\n"
+          in out and "use /effort followed by default, low, medium, high, xhigh, or max" in out,
+          "/effort names every level", out)
+    check("effort set to low" in out and "reasoning: low\n" in out and api.bodies[0]["output_config"]["effort"] == "low",
+          "/effort sets the level", out)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         work = os.path.realpath(work)
@@ -1831,7 +1841,8 @@ if __name__ == "__main__":
                      test_acp, test_acp_client, test_instructions, test_login_env, test_processes, test_acp_processes,
                      test_stop_reasons, test_retries, test_refusal, test_rejected_results, test_compaction, test_tags,
                      test_mcp_images, test_keys, test_sessions, test_session_crashes, test_session_cuts, test_session_full_disk,
-                     test_session_mcp, test_history, test_fork, test_attach, test_stuck_mcp, test_caching, test_folding):
+                     test_session_mcp, test_history, test_fork, test_attach, test_stuck_mcp, test_caching, test_folding,
+                     test_effort_command):
             with ExitStack() as servers:
                 servers.callback(stop_left)
                 test()

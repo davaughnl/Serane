@@ -44,13 +44,11 @@ struct Reply {
       const std::string& type = block["type"].as_str();
       if (type == "text") text += block["text"].as_str();
       else if (type == "thinking") reasoning += block["thinking"].as_str();
-      else if (type == "tool_use") add_call(block);
+      else if (type == "tool_use") {
+        Object function{{"name", block["name"]}, {"arguments", block["input"].dump()}};
+        calls.emplace_back(Object{{"id", block["id"]}, {"type", "function"}, {"function", Value(std::move(function))}});
+      }
     }
-  }
-
-  void add_call(const Value& block) {
-    Object function{{"name", block["name"]}, {"arguments", block["input"].dump()}};
-    calls.emplace_back(Object{{"id", block["id"]}, {"type", "function"}, {"function", Value(std::move(function))}});
   }
 };
 
@@ -123,14 +121,12 @@ class Messages {
   Array out_;
 };
 
-Value function_definition(const Value& tool) {
-  Object function{{"name", tool["name"]}, {"description", tool["description"]}, {"parameters", tool["input_schema"]}};
-  return Value(Object{{"type", "function"}, {"function", Value(std::move(function))}});
-}
-
 Array function_definitions(const Value& tools) {
   Array out;
-  for (const Value& t : tools.items()) out.push_back(function_definition(t));
+  for (const Value& tool : tools.items()) {
+    Object function{{"name", tool["name"]}, {"description", tool["description"]}, {"parameters", tool["input_schema"]}};
+    out.emplace_back(Object{{"type", "function"}, {"function", Value(std::move(function))}});
+  }
   return out;
 }
 

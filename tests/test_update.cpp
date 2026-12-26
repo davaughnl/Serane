@@ -72,6 +72,16 @@ void installations(const fs::path& root) {
 
   CHECK(find_installation("", "/bin").kind == Kind::Other);
 }
+// Why a step failed is its last line, without the prefix install.sh gives its messages.
+void step_errors() {
+  const std::atomic<bool> cancel{false};
+  const auto why = [&](const char* script) { return run_step({"/bin/sh", "-c", script}, {}, cancel, 10000); };
+  CHECK(why("echo downloading; echo 'serane: no release for riscv64 yet' >&2; exit 1") == "no release for riscv64 yet");
+  CHECK(why("echo 'curl: (6) could not resolve host' >&2; exit 6") == "curl: (6) could not resolve host");
+  CHECK(why("exit 3") == "/bin/sh failed (exit status 3)");
+  CHECK(why("exit 0").empty());
+}
+
 }  // namespace
 
 int main() {
@@ -80,6 +90,7 @@ int main() {
   const fs::path root = fs::canonical(dir);
   versions();
   installations(root);
+  step_errors();
   fs::remove_all(root);
   if (failures) std::fprintf(stderr, "%d failed\n", failures);
   else std::puts("update: all passed");

@@ -60,10 +60,6 @@ bool may_change_files(const std::string& name, const json::Value& input, bool mu
   return mutating || name == "process";
 }
 
-bool contains_path(const std::vector<std::string>& paths, const std::string& path) {
-  return std::find(paths.begin(), paths.end(), path) != paths.end();
-}
-
 // The first files of a change set, each with what happened to it.
 class ChangeList {
  public:
@@ -172,7 +168,7 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
   if (reading && !result.is_error) {
     repeated_ = ledger_.after_read(path, result, with_notes);
   } else if (writing && !result.is_error) {
-    if (editing && contains_path(pending_stale_, path))
+    if (editing && std::ranges::find(pending_stale_, path) != pending_stale_.end())
       notes.add(NoteKind::StaleRead, "[serane] " + rel(path) +
                                          " had changed outside your tools since you read it; the edit matched the current content.");
     bus_.publish({EventKind::FileWritten, path});

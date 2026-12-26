@@ -1,15 +1,11 @@
 """MCP tools on demand, with mock servers and a mock API. argv: ax binary, and optionally the tests to run."""
 import http.server, json, os, pty, re, select, signal, subprocess, sys, tempfile, threading, time
 
+from terminal_test import check, reply
+
 AX = os.path.abspath(sys.argv[1])
 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(sig, signal.SIG_DFL)
-
-
-def check(ok, what, detail=""):
-    if not ok:
-        raise SystemExit(f"FAIL: {what}\n{detail}")
-    print("ok:", what)
 
 
 def text_of(block):
@@ -20,20 +16,12 @@ def text_of(block):
     return "".join(x.get("text", "") for x in content)
 
 
-def reply_blocks(step, n):
-    """The n-th reply, as (content block, delta) pairs and a stop reason: the text of `step`, or the calls it lists."""
-    if isinstance(step, str):
-        return [({"type": "text", "text": ""}, {"type": "text_delta", "text": step})], "end_turn"
-    return [({"type": "tool_use", "id": f"t{n}_{i}", "name": name, "input": {}},
-             {"type": "input_json_delta", "partial_json": json.dumps(arg)}) for i, (name, arg) in enumerate(step)], "tool_use"
-
-
-def event_stream(blocks, stop):
-    events = [("message_start", {"message": {"usage": {"input_tokens": 1}}})]
-    for i, (block, delta) in enumerate(blocks):
-        deltas = [("content_block_delta", {"index": i, "delta": delta})] if delta else []
-        events += [("content_block_start", {"index": i, "content_block": block}), *deltas, ("content_block_stop", {"index": i})]
-    events += [("message_delta", {"delta": {"stop_reason": stop}, "usage": {"output_tokens": 1}}), ("message_stop", {})]
+def compacted():
+    """The reply to a compaction request."""
+    events = [("message_start", {"message": {"usage": {"input_tokens": 1}}}),
+              ("content_block_start", {"index": 0, "content_block": {"type": "compaction", "content": "summary", "signature": "S"}}),
+              ("content_block_stop", {"index": 0}),
+              ("message_delta", {"delta": {"stop_reason": "compaction"}, "usage": {"output_tokens": 1}}), ("message_stop", {})]
     return "".join(f"event: {e}\ndata: {json.dumps({'type': e, **d})}\n\n" for e, d in events).encode()
 
 
@@ -66,12 +54,12 @@ class Api:
 
     def answer(self, body):
         if "compaction" in body:
-            return event_stream([({"type": "compaction", "content": "summary", "signature": "S"}, None)], "compaction")
+            return compacted()
         self.bodies.append(body)
         self.times.append(time.time())
         n = len(self.bodies)
         step = self.script[min(n, len(self.script)) - 1]
-        return event_stream(*reply_blocks(step(body) if callable(step) else step, n))
+        return reply(step(body) if callable(step) else step, n)
 
     def results(self, body=-1):
         """The results in the last message of a request, as text."""

@@ -44,7 +44,8 @@ std::vector<int> numbers(std::string_view version) {
 std::string last_line(std::string s) {
   s.erase(s.find_last_not_of(" \t\r\n") + 1);
   s = s.substr(s.rfind('\n') + 1);
-  return s.rfind("serane: ", 0) == 0 ? s.substr(9) : s;
+  constexpr std::string_view ours = "serane: ";  // install.sh starts its messages with this
+  return s.starts_with(ours) ? s.substr(ours.size()) : s;
 }
 
 // What the last check found.
